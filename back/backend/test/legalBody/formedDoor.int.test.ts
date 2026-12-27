@@ -104,6 +104,7 @@ import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { wyomingDate } from "../../src/util/wyomingCalendar";
 import { filingDateToUnix } from "../../src/workflow/formationProcessor";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
+import { sessionDepsOf } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { type FakeDoola, fakeSandboxDoola } from "../helpers/formationFakes";
@@ -392,6 +393,7 @@ function deploy(): Deployment {
     siweDomain: SIWE_DOMAIN,
     jwtSecret: JWT_SECRET,
     jwtTtlSec: 3_600,
+    ...sessionDepsOf(db),
     chainId: anvilChain.id,
     identityRegistry: stack.registry,
     now,
@@ -561,6 +563,8 @@ const callsOf = (method: string) => d.doola.calls.filter((c) => c.startsWith(`${
 interface Guardian {
   account: PrivateKeyAccount;
   address: Address;
+  /** The account the sign-in opened: its rows are under it. */
+  accountId: string;
   token: string;
 }
 
@@ -583,12 +587,17 @@ async function signIn(account: PrivateKeyAccount): Promise<Guardian> {
   });
   expect(verified.status).toBe(200);
   expect(verified.body).toMatchObject({ token: expect.any(String), address: account.address });
-  return { account, address: account.address, token: verified.body.token };
+  return {
+    account,
+    address: account.address,
+    accountId: verified.body.accountId,
+    token: verified.body.token,
+  };
 }
 
 /** Step 2: the guardian's World verification, as the verify route records a passed one. */
 function verifiedHuman(g: Guardian, nullifier: string): void {
-  recordHuman(d.store, g.address, nullifier, now());
+  recordHuman(d.store, g.accountId, nullifier, now());
 }
 
 /** Step 4: the sandbox's synthetic party, its handle and nothing else. */

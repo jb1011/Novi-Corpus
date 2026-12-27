@@ -15,6 +15,7 @@ import {
   newExceptionReference,
 } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
+import { seedLegacyAccount } from "../helpers/accounts";
 import { arcReads } from "../helpers/hederaApp";
 
 let db: Database.Database;
@@ -202,6 +203,9 @@ describe("an owner Novi Corpus admits without World ID", () => {
   let store: SqliteWorldStore;
 
   beforeEach(() => {
+    // The owner's account of before, as the backfill writes it: an exception record is served
+    // through the wallet table.
+    seedLegacyAccount(db, TENANT);
     store = new SqliteWorldStore(db);
     repo.upsert({ ...base, ownerTenantId: TENANT });
   });

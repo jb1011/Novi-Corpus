@@ -14,8 +14,8 @@ import type Database from "better-sqlite3";
 import { getAddress, verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
 import { TRANSFER_WITH_AUTHORIZATION_TYPES } from "../../src/payments/transferAuthorization";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -26,7 +26,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { Address, Hex } from "../../src/types";
-import { legacyCaller } from "../helpers/accounts";
+import { JWT_SECRET, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   REVENUE,
   USDC_DOMAIN,
@@ -35,7 +35,6 @@ import {
 } from "../helpers/formationPayment";
 import { startMcpTestClient } from "./helpers";
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 const guardian = privateKeyToAccount(`0x${"7".repeat(64)}`);
 const OWNER = getAddress(guardian.address);
 const USDC = "0x3600000000000000000000000000000000000000" as Address;
@@ -47,10 +46,17 @@ let requests: SqliteFormationRepository;
 let parties: SqliteFormationPartyRepository;
 let payments: SqliteFormationPaymentRepository;
 let apiKeys: SqliteApiKeyStore;
+/** The account OWNER signed in to, as a caller, and its session. */
+let caller: Caller;
+let token: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // OWNER signs in first: its companies are under the account it opens.
+  const signedIn = await signInAs(sessionDepsOf(db), { address: OWNER });
+  caller = { accountId: signedIn.accountId, wallet: OWNER };
+  token = signedIn.token;
   repo = new SqliteEntityRepository(db);
   companies = new SqliteCompanyRepository(db);
   requests = new SqliteFormationRepository(db);
@@ -102,13 +108,14 @@ function app(payment: FormationPaymentConfig) {
       feeUsdc: 399,
       paymentExecutor: fakeChain().executor,
     },
+    ...sessionDepsOf(db),
     // biome-ignore lint/suspicious/noExplicitAny: the app deps are wider than this file needs
   } as any);
 }
 
 function seedCompanyWithQuote(): { companyId: string; nonce: Hex } {
   const companyId = companies.create({
-    tenantId: OWNER,
+    tenantId: caller.accountId,
     status: "draft",
     provider: "doola",
     environment: "sandbox",
@@ -138,7 +145,7 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ) {
-  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability });
+  const { key } = apiKeys.mint(caller, { capability });
   const mcp = await startMcpTestClient(application, key);
   try {
     const out = await mcp.client.callTool({ name, arguments: args });
@@ -150,7 +157,7 @@ async function callTool(
 }
 
 async function listToolNames(application: ReturnType<typeof buildApiApp>): Promise<string[]> {
-  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
+  const { key } = apiKeys.mint(caller, { capability: "read" });
   const mcp = await startMcpTestClient(application, key);
   try {
     const { tools } = await mcp.client.listTools();
@@ -242,7 +249,7 @@ test("the create_company description NAMES the fee, the draft state and the four
   // company was created" and leaves a guardian with an unfileable draft and an unexplained quote.
   const mcp = await startMcpTestClient(
     app(paymentCfg(true)),
-    apiKeys.mint(legacyCaller(OWNER), {
+    apiKeys.mint(caller, {
       capability: "provision",
     }).key,
   );
@@ -268,7 +275,7 @@ test("the create_company description NAMES the fee, the draft state and the four
 test("with payment OFF the same description says formation is included, and names no tools", async () => {
   const mcp = await startMcpTestClient(
     app(paymentCfg(false)),
-    apiKeys.mint(legacyCaller(OWNER), {
+    apiKeys.mint(caller, {
       capability: "provision",
     }).key,
   );
@@ -286,7 +293,6 @@ test("PARITY: get_company_payment answers exactly what GET /companies/:id/paymen
   const { companyId } = seedCompanyWithQuote();
   const application = app(paymentCfg(true));
 
-  const { token } = await signSession(OWNER, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
   const rest = await (
     await application.request(`/companies/${companyId}/payment`, {
       headers: { authorization: `Bearer ${token}` },
@@ -370,7 +376,7 @@ test("a READ key cannot spend: submit and cancel need the provisioning rung", as
 });
 
 test("NO PII rides on any payment tool — the whole surface is a handle, a signature, an address", async () => {
-  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
+  const { key } = apiKeys.mint(caller, { capability: "read" });
   const mcp = await startMcpTestClient(app(paymentCfg(true)), key);
   try {
     const { tools } = await mcp.client.listTools();

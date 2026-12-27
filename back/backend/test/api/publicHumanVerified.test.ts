@@ -32,6 +32,7 @@ import {
   SqliteWorldStore,
   newExceptionReference,
 } from "../../src/persistence/worldStore";
+import { seedLegacyAccount } from "../helpers/accounts";
 import { identityOver, passedIdentityRow } from "../helpers/customerCompanyFixtures";
 
 const ACTION = "guardian-verification";
@@ -163,6 +164,12 @@ describe("buildWorldIdDeps", () => {
 describe("automaticIdentityStands", () => {
   const world = (): WorldIdDeps => buildWorldIdDeps(WORLD, store);
   const identity = (): IdentityDeps => identityOver(identityRepo, () => T0);
+
+  // The account of before, as the backfill writes it: an exception record is served through the
+  // wallet table.
+  beforeEach(() => {
+    seedLegacyAccount(db, TENANT);
+  });
 
   /** The account admitted without World ID on production: its human record and its active list
    *  entry, under one reference, which is returned. */

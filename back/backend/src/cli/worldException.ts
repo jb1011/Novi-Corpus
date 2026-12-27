@@ -1,12 +1,12 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
 import type { Address } from "viem";
-import { legacyAccountIdOf } from "../accounts/accountId";
 import { ACCEPTED_CREDENTIALS } from "../adapters/worldid/guardianGate";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import { truncateTenant } from "../formation";
 import { opsLog } from "../observability/opsLog";
 import { SqliteAccessListRepository } from "../persistence/accessListRepository";
+import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -45,11 +45,15 @@ import {
  *   be, and write nothing. With it: the change, and one `world_id_exception_changed` line that
  *   names the account by its first ten characters and never carries the label, the reason or the
  *   reference.
- * - An add writes two rows: the account's human record (`guardian_verifications`, credential
- *   `EXCEPTION_CREDENTIAL`, nullifier the entry's reference, the deployment's environment), then
- *   the list entry. The store serves that record only while the entry is active, so the account
+ * - The list names a sign-in wallet; the person's record is kept under the wallet's account. An
+ *   add finds the account that holds or held the wallet, or opens one for it (origin `operator`),
+ *   which the wallet's first sign-in then finds. It writes two rows: the account's human record
+ *   (`guardian_verifications`, credential `EXCEPTION_CREDENTIAL`, nullifier the entry's
+ *   reference, the deployment's environment), then the list entry. The store serves that record
+ *   only while the entry is active and names a wallet the account holds or held, so the account
  *   reads as having passed World ID exactly as long as it is on the list. No output prints the
- *   reference.
+ *   reference. A removal and the dry runs read the account that holds or held the wallet, and open
+ *   none: a wallet with no account has no record to remove.
  * - On a production deployment an account is on the access list before it is added here.
  * - A removal stops the account at the legal body doors from its next request, its own ways out
  *   (narrow or revoke a grant) among them: it prints the account's legal bodies, for the operator
@@ -192,12 +196,16 @@ export function addWorldException(
   const repo = new SqliteWorldIdExceptionRepository(db);
   const store = new SqliteWorldStore(db);
   const accessList = new SqliteAccessListRepository(db);
+  const accounts = new SqliteAccountRepository(db);
 
-  /** The rules of an add; the account's row, removed or none. */
+  /** The rules of an add; the wallet's row, removed or none. The record looked at is that of the
+   *  account that holds or held the wallet; a wallet with no account has none. */
   const addable = (): WorldIdException | undefined => {
     const current = repo.find(account);
     if (current !== undefined && current.removed === null) alreadyListed(current);
-    const served = store.findByTenant(legacyAccountIdOf(account), world.action);
+    const known = accounts.findByWalletEver(account);
+    const served =
+      known === undefined ? undefined : store.findByTenant(known.accountId, world.action);
     if (worldIdStands(served, environment))
       refuse(
         `${account} already has a World ID verification on record (${served?.credential}): there is nothing to except`,
@@ -211,7 +219,11 @@ export function addWorldException(
   const current = addable();
 
   if (opts.yes !== true) {
-    const firstSeen = new SqliteTenantFirstSeenRepository(db).find(legacyAccountIdOf(account));
+    const known = accounts.findByWalletEver(account);
+    const firstSeen =
+      known === undefined
+        ? undefined
+        : new SqliteTenantFirstSeenRepository(db).find(known.accountId);
     return {
       written: false,
       wouldAdd: { address: account, label, reason, environment },
@@ -227,18 +239,20 @@ export function addWorldException(
   // The OS user is read before the write: an addition that cannot record it writes nothing.
   const operatorOsUser = osUser();
   const at = now();
-  // The rules, the record and the entry in ONE immediate transaction. The record is written under
+  // The rules, the account, the record and the entry in ONE immediate transaction. The account is
+  // the one that holds or held the wallet, or a new one opened for it. The record is written under
   // the row's own reference when the address has a row (the list keeps it through a removal and
   // ignores the one offered), else under a new one: read under the write lock, the reference the
   // record is written under is the one the entry holds.
   const result = db
     .transaction(() => {
       const row = addable();
+      const { accountId } = accounts.openForOperator(account, at).account;
       const reference = row?.reference ?? newExceptionReference();
       const recorded = store.recordVerification({
         nullifier: reference,
         action: world.action,
-        tenantId: legacyAccountIdOf(account),
+        tenantId: accountId,
         issuerSchemaId: null,
         credential: EXCEPTION_CREDENTIAL,
         environment,
@@ -259,12 +273,12 @@ export function addWorldException(
       if (!added.written) alreadyListed(added.entry);
       if (added.entry.reference !== reference)
         throw new Error("world-exception:add: the entry holds another reference than the record");
-      return added;
+      return { ...added, accountId };
     })
     .immediate();
   opsLog("world_id_exception_changed", {
     act: "added",
-    tenant: truncateTenant(legacyAccountIdOf(account)),
+    tenant: truncateTenant(result.accountId),
     operator,
     osUser: operatorOsUser,
   });
@@ -297,12 +311,17 @@ export function removeWorldException(
   const repo = new SqliteWorldIdExceptionRepository(db);
   const current = repo.find(account);
   if (current === undefined || current.removed !== null) notListed(account, current?.removed);
+  // The account the person's record is kept under: the one that holds or held the wallet. A
+  // wallet with no account has no record to remove.
+  const known = new SqliteAccountRepository(db).findByWalletEver(account);
+  if (known === undefined) notListed(account, undefined);
+  const { accountId } = known;
   const environment = legalBodyEnvironment(cfg);
   // The operator revokes these first: once removed, the Guardian can no longer narrow or revoke.
   // Every row is listed, drafts included: an order in flight is still finished after a removal.
   // `revoked` is found as `legal-body:revoke` finds it (`cli/companyChecks.ts`).
   const bodies = new SqliteLegalBodyRepository(db);
-  const legalBodies = bodies.listByTenant(legacyAccountIdOf(account)).map((b) => ({
+  const legalBodies = bodies.listByTenant(accountId).map((b) => ({
     legalBodyId: b.legalBodyId,
     status: b.bindingState,
     revoked: bodies.listEvents(b.legalBodyId).find((e) => e.kind === "revoked") !== undefined,
@@ -315,9 +334,7 @@ export function removeWorldException(
     const after =
       cfg.world === undefined
         ? undefined
-        : (db
-            .prepare(SERVED_AFTER_REMOVAL_SQL)
-            .get(legacyAccountIdOf(account), cfg.world.action) as ServedRow);
+        : (db.prepare(SERVED_AFTER_REMOVAL_SQL).get(accountId, cfg.world.action) as ServedRow);
     return {
       written: false,
       wouldRemove: { address: account, label: current.label, reason },
@@ -335,14 +352,14 @@ export function removeWorldException(
   if (!result.written) notListed(account, result.entry?.removed);
   opsLog("world_id_exception_changed", {
     act: "removed",
-    tenant: truncateTenant(legacyAccountIdOf(account)),
+    tenant: truncateTenant(accountId),
     operator,
     osUser: operatorOsUser,
   });
   const after =
     cfg.world === undefined
       ? undefined
-      : new SqliteWorldStore(db).findByTenant(legacyAccountIdOf(account), cfg.world.action);
+      : new SqliteWorldStore(db).findByTenant(accountId, cfg.world.action);
   return {
     written: true,
     address: account,

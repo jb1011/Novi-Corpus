@@ -76,11 +76,11 @@ import {
   legalBodyFactoryAbi,
   mockIdentityRegistryAbi,
 } from "../../src/abis/generated";
+import { type AccountId, legacyAccountIdOf } from "../../src/accounts/accountId";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { LegalBodyChain } from "../../src/adapters/arc/legalBodyChain";
 import { resetSenderNonces } from "../../src/adapters/arc/senderLock";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { anvilChain } from "../../src/chains";
 import {
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
@@ -136,7 +136,7 @@ import { SqliteLegalBodyNoticeCursorRepository } from "../../src/persistence/leg
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
-import { legacyCaller } from "../helpers/accounts";
+import { JWT_SECRET, seedLegacyAccount, sessionDepsOf, signInAs } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import {
   FORMATION_PROVIDER,
@@ -190,7 +190,6 @@ const FIRST_GUARDIAN_INDEX = 10;
  *  guardian reaches this one. */
 const freshOwner = keyAt(1_000);
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 const COMPANY_NAME = "Example Test Holdings LLC";
 /** The identity-metadata key the factory reads the pointer under, and the pointer's version. */
 const POINTER_KEY = "legalBody";
@@ -429,6 +428,7 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: anvilChain.id,
     identityRegistry: stack.registry,
     repo: new SqliteEntityRepository(db),
@@ -536,19 +536,27 @@ afterEach(() => {
 interface Guardian {
   account: PrivateKeyAccount;
   address: Address;
+  /** The account its sign-in found or opened: its rows are under it. */
+  accountId: AccountId;
   token: string;
   companyId: string;
 }
 
 /**
- * A guardian of its own: the next key, a verified human in the World store, and a customer
- * company declared through the company functions with the guardian's signed statement and then
- * checked, as the operator records a passed check.
+ * A guardian of its own: the next key, signed in first (its account found or opened, its session
+ * for the doors), a verified human in the World store under that account, and a customer company
+ * declared through the company functions with the guardian's signed statement and then checked,
+ * as the operator records a passed check. With `ofBefore`, the key holds an account made before
+ * the accounts table: its rows are seeded as the backfill writes them before the sign-in, which
+ * finds that account.
  */
-async function newGuardian(): Promise<Guardian> {
+async function newGuardian(o: { ofBefore?: boolean } = {}): Promise<Guardian> {
   const n = nextGuardian++;
   const account = keyAt(n);
-  recordHuman(d.store, account.address, String(5_000 + n), now());
+  if (o.ofBefore === true) seedLegacyAccount(d.db, account.address);
+  const { accountId, token } = await signInAs(sessionDepsOf(d.db), account);
+  const caller = { accountId, wallet: account.address };
+  recordHuman(d.store, accountId, String(5_000 + n), now());
 
   const cc = d.customerDeps;
   const declared = {
@@ -556,7 +564,7 @@ async function newGuardian(): Promise<Guardian> {
     filingNumber: `TEST-${String(n).padStart(4, "0")}`,
     synthetic: true,
   };
-  const { fields } = prepareCustomerStatement(cc, legacyCaller(account.address), declared);
+  const { fields } = prepareCustomerStatement(cc, caller, declared);
   const issuedAt = BigInt(Math.floor(now() / 1_000));
   const statement = statementTypedDataWire(
     cc.chainId,
@@ -564,7 +572,7 @@ async function newGuardian(): Promise<Guardian> {
     buildStatementMessage(fields, cc.text, issuedAt),
   );
   const signature = await account.signTypedData(JSON.parse(JSON.stringify(statement)));
-  const { companyId, created } = await createCustomerCompany(cc, legacyCaller(account.address), {
+  const { companyId, created } = await createCustomerCompany(cc, caller, {
     ...declared,
     issuedAt: issuedAt.toString(),
     signature,
@@ -587,14 +595,7 @@ async function newGuardian(): Promise<Guardian> {
     reasonCode: null,
     reason: null,
   });
-
-  const { token } = await signSession(
-    account.address,
-    JWT_SECRET,
-    3_600,
-    Math.floor(Date.now() / 1_000),
-  );
-  return { account, address: account.address, token, companyId };
+  return { account, address: account.address, accountId, token, companyId };
 }
 
 // ── The chain, as the identity's owner and the guardian use it ────────────────────────────────
@@ -1665,6 +1666,31 @@ async function useTool(agent: Agent, name: string, args: Record<string, unknown>
 const outflowRows = () =>
   d.db.prepare("SELECT path, amount, ref FROM platform_outflows ORDER BY id").all();
 
+describe("an account of before, on a local chain", () => {
+  test("an account made before the accounts table, its rows as the backfill writes them, signs in to that account and places an order that is linked on the chain", async () => {
+    const g = await newGuardian({ ofBefore: true });
+    // The sign-in found the account of before: its legacy id, its one row, no other opened.
+    expect(g.accountId).toBe(legacyAccountIdOf(g.address));
+    expect(
+      d.db
+        .prepare(
+          "SELECT a.account_id, a.origin FROM accounts a JOIN account_wallets w ON w.account_id = a.account_id WHERE w.wallet = ?",
+        )
+        .all(g.address),
+    ).toEqual([{ account_id: g.accountId, origin: "backfill" }]);
+
+    const agentId = await identityOfKey();
+    const { id, body } = await linkedOrder(g, agentId, 3_600);
+    await expect(lb.linkedLegalBody(agentId)).resolves.toBe(body);
+    expect(d.legalBodies.findById(id)).toMatchObject({
+      tenantId: g.accountId,
+      guardian: g.address,
+      bodyAddress: body,
+      bindingState: "linked",
+    });
+  });
+});
+
 describe("an agent that holds the identity owner's key, and the gas seed, on a local chain", () => {
   test("an agent with a provision key of the guardian's tenant gets the link message, has the owner's key sign it as served, and submits it: the order is deployed, and get_binding answers the pointer intent, the factory's own pointer for the body", async () => {
     const g = await newGuardian();
@@ -1673,9 +1699,12 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
     // The guardian places the order in the browser and gives its agent a provision key of its
     // tenant. No tool call names a tenant: each tool reads it from the key.
     const { id } = await order(g, agentId);
-    const { key } = new SqliteApiKeyStore(d.db).mint(legacyCaller(g.address), {
-      capability: "provision",
-    });
+    const { key } = new SqliteApiKeyStore(d.db).mint(
+      { accountId: g.accountId, wallet: g.address },
+      {
+        capability: "provision",
+      },
+    );
     const agent = await startMcpTestClient(d.app, key);
     try {
       const served = await useTool(agent, "get_link_message", {
@@ -1859,8 +1888,8 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
     expect(await executorCounts()).toEqual(afterSeed);
     expect(await pub.getBalance({ address: freshOwner.address })).toBe(left);
     expect(outflowRows()).toHaveLength(1);
-    expect(d.legalBodies.countEventsByTenant(g.address, "gas_seed_requested")).toBe(1);
-    expect(d.legalBodies.countEventsByTenant(g.address, "gas_seeded")).toBe(1);
+    expect(d.legalBodies.countEventsByTenant(g.accountId, "gas_seed_requested")).toBe(1);
+    expect(d.legalBodies.countEventsByTenant(g.accountId, "gas_seeded")).toBe(1);
 
     // The next tick reads the pointer the seed paid for: the body is linked.
     await d.sweeper.tick();
@@ -2327,7 +2356,7 @@ describe("the factory's changes on a linked body, told to its Guardian", () => {
 
     const latest = await pub.getBlock({ blockTag: "latest" });
     const guardianEmails = new SqliteGuardianEmailRepository(d.db);
-    guardianEmails.record(g.address, GUARDIAN_EMAIL, Number(latest.timestamp) - 1);
+    guardianEmails.record(g.accountId, GUARDIAN_EMAIL, Number(latest.timestamp) - 1);
     const transaction = <T>(fn: () => T): T => d.legalBodies.transaction(fn);
     const cursor = new SqliteLegalBodyNoticeCursorRepository(d.db);
     const reader: ChangeNoticeDeps = {

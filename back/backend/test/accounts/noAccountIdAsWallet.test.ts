@@ -9,9 +9,11 @@
  * - The compiler: an account id is refused where a guardian's wallet is wanted, and a wallet where
  *   an account is. Those lines are never run; `tsc --noEmit` reads the test files, and a line under
  *   `@ts-expect-error` that it does not refuse fails it.
- * - The last readers: an entity started for a caller whose account id is not its wallet
- *   (`newAccountId()`), at the runner, at the onboard door and at the MCP onboard tool, has that
- *   wallet as its guardian and the account id as its owner.
+ * - The last readers: an entity started for a caller whose account id is not its wallet (an
+ *   account a sign-in opened, `signInAs`), at the runner, at the onboard door and at the MCP
+ *   onboard tool, has that wallet as its guardian and the account id as its owner.
+ * - `legacyAccountIdOf`, the one function that turns a wallet into an account id, is called only by
+ *   the backfill of the accounts the tables of before knew.
  *
  * The database is real (in memory); the saga is a fake that does nothing. Every address but the
  * test signer's is a placeholder, and the passkey an invention.
@@ -22,7 +24,7 @@ import type Database from "better-sqlite3";
 import { Hono } from "hono";
 import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { type AccountId, NEW_ACCOUNT_ID, newAccountId } from "../../src/accounts/accountId";
+import { type AccountId, NEW_ACCOUNT_ID } from "../../src/accounts/accountId";
 import type { Caller } from "../../src/accounts/caller";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
@@ -39,6 +41,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import type { AgentSpec } from "../../src/policy/agentSpec";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "../mcp/helpers";
@@ -149,6 +152,15 @@ describe("the guard", () => {
       scanSource(file, readFileSync(join(BACKEND, file), "utf8")),
     );
     expect(hits).toEqual([]);
+  });
+
+  test("no file under src turns a wallet into an account id but the one that defines it and the backfill", () => {
+    // A sign-in finds or opens the wallet's account; only the accounts filled in from the tables
+    // of before take their wallet's address as their id.
+    const files = sourceFiles().filter((file) =>
+      /\blegacyAccountIdOf\b/.test(readFileSync(join(BACKEND, file), "utf8")),
+    );
+    expect(files).toEqual(["src/accounts/accountId.ts", "src/persistence/db.ts"]);
   });
 });
 
@@ -354,11 +366,12 @@ let repo: SqliteEntityRepository;
 /** An account whose id is not its wallet, and the wallet `W` its session was made with. */
 let caller: Caller;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
-  caller = { accountId: newAccountId(), wallet: W };
+  // Signed in as the API signs a wallet in: an account of its own, whose id is not an address.
+  caller = { accountId: (await signInAs(sessionDepsOf(db), { address: W })).accountId, wallet: W };
 });
 afterEach(() => db.close());
 
@@ -451,7 +464,7 @@ describe("an entity started for a caller whose account id is not its wallet", ()
       platformManagerAddress: PLATFORM_MANAGER,
       fullProductAvailable: true,
     } as never);
-    const handle = passkeys.store(caller.accountId, PASSKEY);
+    const handle = passkeys.store(caller, PASSKEY);
     const { key } = apiKeys.mint(caller, { capability: "provision" });
     const { client, close } = await startMcpTestClient(app, key);
     try {

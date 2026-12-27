@@ -13,6 +13,7 @@
 import type Database from "better-sqlite3";
 import { type Address, type Hex, keccak256, toBytes } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
@@ -37,7 +38,7 @@ import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyReposi
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { formationPaymentDeps, requoteFormationPayment } from "../../src/workflow/formationPayment";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -58,7 +59,6 @@ import {
   customerCompany,
   legalBodyOrderDeps,
   orderViewOf,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. */
@@ -92,8 +92,15 @@ let apiKeys: SqliteApiKeyStore;
 let chain: ReturnType<typeof fakeChain>;
 /** Every console line written in the test: the ops lines among them. */
 let lines: string[];
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let ownerAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
 
-beforeEach(() => {
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
@@ -110,9 +117,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(store, owner.address, "3001", Date.now());
-  recordHuman(store, stranger.address, "3002", Date.now());
-  recordHuman(store, waived.address, "3003", Date.now(), "waiver");
+  ownerAccount = (await signInAs(sessionDepsOf(db), owner)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(store, ownerAccount, "3001", Date.now());
+  recordHuman(store, strangerAccount, "3002", Date.now());
+  recordHuman(store, waivedAccount, "3003", Date.now(), "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -153,6 +163,7 @@ function makeApp(opts: { legalBodyOrders?: LegalBodyOrderDeps; charging?: boolea
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo,
     companies,
@@ -207,7 +218,7 @@ type App = ReturnType<typeof makeApp>;
 
 /** A checked customer company of `who`: its declaration, written straight to its table (the
  *  statement and its signature are placeholders), and one passed check. */
-function checkedCompany(who: Address, status: "draft" | "ready" = "ready"): string {
+function checkedCompany(who: Address | AccountId, status: "draft" | "ready" = "ready"): string {
   return customerCompany({ companies, declarations, checks }, who, { status });
 }
 
@@ -262,7 +273,7 @@ const opsLines = () =>
 describe("with the feature off", () => {
   test("every door is a 404, with a session and without one", async () => {
     const app = makeApp();
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     for (const door of doors("lb_any", "co_any"))
       for (const t of [token, undefined]) {
         const res = await call(
@@ -284,9 +295,9 @@ describe("with the feature off", () => {
 describe("the doors", () => {
   test("order: 201 with the view of a draft whose agreement is frozen, read from the stored row", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const companyId = checkedCompany(owner.address);
+    const companyId = checkedCompany(ownerAccount);
     const res = await answerOf(
-      await call(app, "POST", ORDERS, await sessionOf(owner), { companyId }),
+      await call(app, "POST", ORDERS, await tokenOf(owner), { companyId }),
     );
     expect(res.status).toBe(201);
     const row = legalBodies.findById(res.body.id);
@@ -299,10 +310,10 @@ describe("the doors", () => {
 
   test("list: the tenant's orders, newest first, and nothing of another tenant's", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const first = await ordered(app, token, checkedCompany(owner.address));
-    const second = await ordered(app, token, checkedCompany(owner.address));
-    await ordered(app, await sessionOf(stranger), checkedCompany(stranger.address));
+    const token = await tokenOf(owner);
+    const first = await ordered(app, token, checkedCompany(ownerAccount));
+    const second = await ordered(app, token, checkedCompany(ownerAccount));
+    await ordered(app, await tokenOf(stranger), checkedCompany(strangerAccount));
 
     const res = await answerOf(await call(app, "GET", ORDERS, token));
     expect(res.status).toBe(200);
@@ -317,8 +328,8 @@ describe("the doors", () => {
 
   test("read: the order's view, as stored, with no chain call", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const view = await ordered(app, token, checkedCompany(owner.address));
+    const token = await tokenOf(owner);
+    const view = await ordered(app, token, checkedCompany(ownerAccount));
     link(view.id);
 
     const res = await answerOf(await call(app, "GET", orderPath(view.id), token));
@@ -331,8 +342,8 @@ describe("the doors", () => {
 
   test("agreement: the stored terms and manifest, which re-hash to the frozen hash and to the manifest's terms hash", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const view = await ordered(app, token, checkedCompany(owner.address));
+    const token = await tokenOf(owner);
+    const view = await ordered(app, token, checkedCompany(ownerAccount));
 
     const res = await answerOf(await call(app, "GET", agreementPath(view.id), token));
     expect(res.status).toBe(200);
@@ -372,8 +383,8 @@ describe("the doors", () => {
 
   test("agreement: a corrupted stored manifest answers 500 agreement_unreadable with the fixed sentence, and logs an error", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const view = await ordered(app, token, checkedCompany(owner.address));
+    const token = await tokenOf(owner);
+    const view = await ordered(app, token, checkedCompany(ownerAccount));
     const names = agreementDocNames(view.id);
     const stored = docStore.getBytes(names.manifest);
     const corrupted = Buffer.from(stored);
@@ -398,8 +409,8 @@ describe("the doors", () => {
 
   test("abandon: a draft becomes abandoned, and a second abandon is a 409 that changes nothing", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const view = await ordered(app, token, checkedCompany(owner.address));
+    const token = await tokenOf(owner);
+    const view = await ordered(app, token, checkedCompany(ownerAccount));
 
     const res = await answerOf(await call(app, "POST", abandonPath(view.id), token));
     expect(res.status).toBe(200);
@@ -439,10 +450,10 @@ describe("who may use the doors", () => {
 
   test("another tenant, a verified human too, gets the uniform 404 on every door, and nothing moves", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const companyId = checkedCompany(owner.address);
-    const view = await ordered(app, await sessionOf(owner), companyId);
+    const companyId = checkedCompany(ownerAccount);
+    const view = await ordered(app, await tokenOf(owner), companyId);
     const before = legalBodies.findById(view.id);
-    const theirs = await sessionOf(stranger);
+    const theirs = await tokenOf(stranger);
     const notFound = {
       status: 404,
       body: { error: { code: "not_found", message: LEGAL_BODY_SENTENCES.not_found } },
@@ -463,23 +474,23 @@ describe("who may use the doors", () => {
     expect((await answerOf(await call(app, "GET", ORDERS, theirs))).body).toEqual({ orders: [] });
 
     expect(legalBodies.findById(view.id)).toEqual(before);
-    expect(legalBodies.listByTenant(stranger.address)).toEqual([]);
+    expect(legalBodies.listByTenant(strangerAccount)).toEqual([]);
   });
 
   test("a waiver tenant is refused on every door, the reads of its own order included", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
     // Its company and order are written through the repositories: no door would make them.
-    const companyId = checkedCompany(waived.address);
+    const companyId = checkedCompany(waivedAccount);
     const own = legalBodies.create({
-      tenantId: acct(waived.address),
+      tenantId: waivedAccount,
       guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
       amendmentDelay: 172_800,
     });
-    const token = await sessionOf(waived);
-    const rowsBefore = legalBodies.listByTenant(waived.address);
+    const token = await tokenOf(waived);
+    const rowsBefore = legalBodies.listByTenant(waivedAccount);
 
     for (const door of doors(own.legalBodyId, companyId)) {
       const res = await answerOf(
@@ -490,7 +501,7 @@ describe("who may use the doors", () => {
         body: { error: { code: "waiver_not_accepted" } },
       });
     }
-    expect(legalBodies.listByTenant(waived.address)).toEqual(rowsBefore);
+    expect(legalBodies.listByTenant(waivedAccount)).toEqual(rowsBefore);
   });
 });
 
@@ -499,8 +510,8 @@ describe("who may use the doors", () => {
 describe("each JSON door takes a body of at most 8 KiB", () => {
   test("a 9 KiB body is refused on the order and abandon doors, and writes nothing", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const companyId = checkedCompany(owner.address);
+    const token = await tokenOf(owner);
+    const companyId = checkedCompany(ownerAccount);
     const view = await ordered(app, token, companyId);
     const nine = JSON.stringify({ companyId, padding: "x".repeat(9 * 1024) });
 
@@ -513,7 +524,7 @@ describe("each JSON door takes a body of at most 8 KiB", () => {
         },
       });
     }
-    expect(legalBodies.listByTenant(owner.address).map((r) => r.bindingState)).toEqual(["draft"]);
+    expect(legalBodies.listByTenant(ownerAccount).map((r) => r.bindingState)).toEqual(["draft"]);
   });
 });
 
@@ -522,8 +533,8 @@ describe("each JSON door takes a body of at most 8 KiB", () => {
 describe("an error a door did not choose", () => {
   test("a plain error answers 500 internal_error with the fixed sentence on every door, and one line names the door and the error", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const companyId = checkedCompany(owner.address);
+    const token = await tokenOf(owner);
+    const companyId = checkedCompany(ownerAccount);
     const view = await ordered(app, token, companyId);
     // The real-human check, the first step of every door, reads this store.
     vi.spyOn(store, "findByTenant").mockImplementation(() => {
@@ -553,8 +564,8 @@ describe("an error a door did not choose", () => {
 
   test("an error carrying status 429 and a URL still answers 500, with no http in the body or the log", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const companyId = checkedCompany(owner.address);
+    const token = await tokenOf(owner);
+    const companyId = checkedCompany(ownerAccount);
     const view = await ordered(app, token, companyId);
     vi.spyOn(store, "findByTenant").mockImplementation(() => {
       throw new TransportFailure();
@@ -616,10 +627,10 @@ async function signServed(td: ServedQuote["typedData"]): Promise<Hex> {
 describe("a customer company is quoted and settled only once one of its legal bodies is linked", () => {
   test("its quote is refused until its order is linked, then allowed; a settlement after the link broke is refused, and sends nothing", async () => {
     const app = makeApp({ legalBodyOrders: orderDeps(), charging: true });
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     // A company that owes its payment, as the declaration door writes it where the deployment
     // charges, and has passed its check.
-    const companyId = checkedCompany(owner.address, "draft");
+    const companyId = checkedCompany(ownerAccount, "draft");
     const view = await ordered(app, token, companyId);
 
     const refused = await answerOf(await call(app, "POST", requotePath(companyId), token));
@@ -656,8 +667,8 @@ describe("a customer company is quoted and settled only once one of its legal bo
     const price = config.body.legalBodies.declaredCompanyFeeUsdc;
     expect(typeof price).toBe("number");
 
-    const token = await sessionOf(owner);
-    const companyId = checkedCompany(owner.address, "draft");
+    const token = await tokenOf(owner);
+    const companyId = checkedCompany(ownerAccount, "draft");
     const view = await ordered(app, token, companyId);
     link(view.id);
     const quoted = await answerOf(await call(app, "POST", requotePath(companyId), token));

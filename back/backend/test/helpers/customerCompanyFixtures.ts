@@ -208,10 +208,11 @@ export interface CustomerStores {
   store: SqliteWorldStore;
 }
 
-/** A verification row, recorded as the verify route records one. `verifiedAt` is milliseconds. */
+/** A verification row, recorded as the verify route records one, under the account `tenantId`
+ *  (an account id, or a wallet that is its legacy id). `verifiedAt` is milliseconds. */
 export function recordHuman(
   store: SqliteWorldStore,
-  tenantId: Address,
+  tenantId: string,
   nullifier: string,
   verifiedAt: number,
   credential = "proof_of_human",

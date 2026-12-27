@@ -15,8 +15,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { ConsoleEmailSender } from "../../src/email/sender";
@@ -33,7 +34,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -59,7 +60,6 @@ import {
   noChain,
   openLegalBodyStores,
   passPresenceCheck,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 
 const guardian = ANVIL_ACCOUNT_2;
@@ -75,7 +75,14 @@ let db: Database.Database;
 let s: LegalBodyStores;
 let lines: string[];
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+let waivedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   nowMs = Math.floor(Date.now() / 1000) * 1000;
   db = openDatabase(":memory:");
   migrate(db);
@@ -84,8 +91,10 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, guardian.address, "3001", nowMs);
-  recordHuman(s.store, waived.address, "3003", nowMs, "waiver");
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, guardianAccount, "3001", nowMs);
+  recordHuman(s.store, waivedAccount, "3003", nowMs, "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -129,6 +138,7 @@ function makeApp(legalBodyOrders: LegalBodyOrderDeps) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -157,19 +167,23 @@ function enrolledDraft(): LegalBodyRecord {
   new SqliteGuardianWorldSessionRepository(db).record({
     nullifier: "3001",
     action: ACTION,
-    tenantId: guardian.address,
+    tenantId: guardianAccount,
     sessionId: SESSION_ID,
     environment: "staging",
     createdAt: Math.floor(nowMs / 1000),
   });
-  const companyId = customerCompany(s, guardian.address, {
+  const companyId = customerCompany(s, guardianAccount, {
     filingNumber: "TEST-0001",
     wordingVersion: "2026-11-draft-3",
   });
-  const id = createOrder(orderDeps(), legacyCaller(guardian.address), {
-    companyId,
-    grant: structuredClone(A),
-  }).id;
+  const id = createOrder(
+    orderDeps(),
+    { accountId: guardianAccount, wallet: guardian.address },
+    {
+      companyId,
+      grant: structuredClone(A),
+    },
+  ).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
@@ -183,7 +197,7 @@ describe("the presence routes", () => {
     const fake = fakeWorld();
     const app = makeApp(orderDeps(fake.world));
     const row = enrolledDraft();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     // No body at all: a screen that shows no notice posts none.
     const opened = await answerOf(await call(app, "POST", presencePath(row.legalBodyId), token));
@@ -231,17 +245,21 @@ describe("the presence routes", () => {
 
   test("an account Novi Corpus admits without World ID, World not wired: 200 with the check, no link, admitted; it reads passed at once", async () => {
     const admitted = ANVIL_ACCOUNT_5;
+    const { token, accountId } = await signInAs(sessionDepsOf(db), admitted);
     admitWithoutWorldId(s, admitted.address, nowMs);
     const app = makeApp(orderDeps());
-    const companyId = customerCompany(s, admitted.address, {
+    const companyId = customerCompany(s, accountId, {
       filingNumber: "TEST-0002",
       wordingVersion: "2026-11-draft-3",
     });
-    const row = createOrder(orderDeps(), legacyCaller(admitted.address), {
-      companyId,
-      grant: structuredClone(A),
-    });
-    const token = await sessionOf(admitted);
+    const row = createOrder(
+      orderDeps(),
+      { accountId, wallet: admitted.address },
+      {
+        companyId,
+        grant: structuredClone(A),
+      },
+    );
 
     const opened = await answerOf(await call(app, "POST", presencePath(row.id), token));
     expect(opened.status).toBe(200);
@@ -269,7 +287,7 @@ describe("the presence routes", () => {
   test("refusals are rendered with their code and sentence; no session is 401, a waiver 403, a body over the limit 413", async () => {
     const app = makeApp(orderDeps());
     const row = enrolledDraft();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const path = presencePath(row.legalBodyId);
 
     // No opener wired on this deployment: World cannot be reached.
@@ -290,7 +308,7 @@ describe("the presence routes", () => {
       "payload_too_large",
       413,
     );
-    const waiver = await answerOf(await call(app, "POST", path, await sessionOf(waived), {}));
+    const waiver = await answerOf(await call(app, "POST", path, await tokenOf(waived), {}));
     expect(waiver.status).toBe(403);
     expect(waiver.body.error.code).toBe("waiver_not_accepted");
     expect((await call(app, "POST", path, undefined, {})).status).toBe(401);
@@ -361,8 +379,8 @@ describe("the adoption doors and their view, where the presence check is require
     const app = makeApp(requiredDeps(outbox, fake.world));
     const row = enrolledDraft();
     const id = row.legalBodyId;
-    new SqliteGuardianEmailRepository(db).record(guardian.address, ADDRESS, seconds());
-    const token = await sessionOf(guardian);
+    new SqliteGuardianEmailRepository(db).record(guardianAccount, ADDRESS, seconds());
+    const token = await tokenOf(guardian);
     const texts: string[] = [];
     const viewOf = async () => {
       const read = await answerOf(await call(app, "GET", safetyPath(id), token));
@@ -447,8 +465,8 @@ describe("the adoption doors and their view, where the presence check is require
     const deps = requiredDeps(outbox);
     const app = makeApp(deps);
     const row = enrolledDraft();
-    new SqliteGuardianEmailRepository(db).record(guardian.address, ADDRESS, seconds());
-    const token = await sessionOf(guardian);
+    new SqliteGuardianEmailRepository(db).record(guardianAccount, ADDRESS, seconds());
+    const token = await tokenOf(guardian);
     const check = passPresenceCheck(deps, row, seconds());
     nowMs += 901_000;
     for (const res of await bothDoors(app, row.legalBodyId, token)) {

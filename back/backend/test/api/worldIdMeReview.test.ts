@@ -3,14 +3,15 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
-import { signSession } from "../../src/auth/session";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import type { ScreeningRow } from "../../src/persistence/screeningRepository";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { customerCompanyDeps, recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import {
@@ -34,7 +35,7 @@ import { clearScreening } from "../helpers/screeningFixtures";
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 /** 10 November 2026, 12:00 UTC. */
 const T0 = Date.UTC(2026, 10, 10, 12);
-/** Account ids as the session spells them: EIP-55 checksummed. */
+/** The wallets that sign in, EIP-55 checksummed; their rows are under the accounts they open. */
 const HELD = getAddress("0x00000000000000000000000000000000000000f1");
 const OTHER = getAddress("0x00000000000000000000000000000000000000f2");
 /** The subjects of the hits, and what the operator wrote: none of it may reach the answer. */
@@ -50,14 +51,18 @@ type Door = "legalBodyOrders" | "customerCompanies";
 let db: Database.Database;
 let s: LegalBodyStores;
 let world: WorldIdDeps;
+let heldAccount: AccountId;
+let otherAccount: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  heldAccount = (await signInAs(sessionDepsOf(db), { address: HELD }, JWT_SECRET)).accountId;
+  otherAccount = (await signInAs(sessionDepsOf(db), { address: OTHER }, JWT_SECRET)).accountId;
   s = openLegalBodyStores(db);
   world = worldFor(s.store);
-  recordHuman(s.store, HELD, "0xnullifier-held", T0);
-  recordHuman(s.store, OTHER, "0xnullifier-other", T0);
+  recordHuman(s.store, heldAccount, "0xnullifier-held", T0);
+  recordHuman(s.store, otherAccount, "0xnullifier-other", T0);
 });
 afterEach(() => {
   db.close();
@@ -82,6 +87,7 @@ function makeApp(
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo: new SqliteEntityRepository(db),
     docStore,
     worldId: world,
@@ -96,12 +102,12 @@ function makeApp(
   return buildApiApp(deps as ApiDeps);
 }
 
-/** The account's `GET /world-id/me` answer, and its raw text. */
+/** The `GET /world-id/me` answer to a session of `wallet`, and its raw text. */
 async function me(
   app: ReturnType<typeof makeApp>,
-  tenantId: Address,
+  wallet: Address,
 ): Promise<{ body: Json; text: string }> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+  const { token } = await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   const res = await app.request("/world-id/me", { headers: { authorization: `Bearer ${token}` } });
   expect(res.status).toBe(200);
   const text = await res.text();
@@ -154,10 +160,10 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
       // No row at all.
       expect((await me(app, HELD)).body.review).toEqual({ state: "none" });
       // A clear verdict.
-      verdict(screening, HELD, "clear");
+      verdict(screening, heldAccount, "clear");
       expect((await me(app, HELD)).body.review).toEqual({ state: "none" });
       // A hit an operator cleared.
-      const hit = verdict(screening, OTHER, "hit");
+      const hit = verdict(screening, otherAccount, "hit");
       decide(screening, hit, "cleared");
       expect((await me(app, OTHER)).body.review).toEqual({ state: "none" });
     });
@@ -165,7 +171,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
     test("an open hit reads under_review, a confirmed one not_served", async () => {
       const screening = screeningOn("production");
       const app = makeApp(door, "production", screening);
-      const hit = verdict(screening, HELD, "hit");
+      const hit = verdict(screening, heldAccount, "hit");
       expect((await me(app, HELD)).body.review).toEqual({ state: "under_review" });
       // Another account's hold is not this one's.
       expect((await me(app, OTHER)).body.review).toEqual({ state: "none" });
@@ -179,10 +185,10 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
       const screening = screeningOn("sandbox");
       const app = makeApp(door, "sandbox", screening);
       // Rows written by hand: an open hit on one account, a confirmed one on the other.
-      verdict(screening, HELD, "hit");
-      decide(screening, verdict(screening, OTHER, "hit"), "confirmed");
-      expect(screening.repo.tenantHold(HELD)).toBe("under_review");
-      expect(screening.repo.tenantHold(OTHER)).toBe("not_served");
+      verdict(screening, heldAccount, "hit");
+      decide(screening, verdict(screening, otherAccount, "hit"), "confirmed");
+      expect(screening.repo.tenantHold(heldAccount)).toBe("under_review");
+      expect(screening.repo.tenantHold(otherAccount)).toBe("not_served");
 
       expect((await me(app, HELD)).body.review).toEqual({ state: "none" });
       expect((await me(app, OTHER)).body.review).toEqual({ state: "none" });
@@ -191,8 +197,8 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
     test("a sandbox with the test switch on reads the table", async () => {
       const screening = screeningOn("sandbox", true);
       const app = makeApp(door, "sandbox", screening);
-      verdict(screening, HELD, "hit");
-      decide(screening, verdict(screening, OTHER, "hit"), "confirmed");
+      verdict(screening, heldAccount, "hit");
+      decide(screening, verdict(screening, otherAccount, "hit"), "confirmed");
 
       expect((await me(app, HELD)).body.review).toEqual({ state: "under_review" });
       expect((await me(app, OTHER)).body.review).toEqual({ state: "not_served" });
@@ -201,9 +207,9 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
     test("the block carries the state and nothing else", async () => {
       const screening = screeningOn("production");
       const app = makeApp(door, "production", screening);
-      verdict(screening, HELD, "hit");
-      verdict(screening, HELD, "hit", { kind: "wallet", key: WALLET });
-      decide(screening, verdict(screening, OTHER, "hit"), "confirmed");
+      verdict(screening, heldAccount, "hit");
+      verdict(screening, heldAccount, "hit", { kind: "wallet", key: WALLET });
+      decide(screening, verdict(screening, otherAccount, "hit"), "confirmed");
 
       for (const [tenantId, state] of [
         [HELD, "under_review"],
@@ -239,7 +245,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 describe("GET /world-id/me with neither legal-body door mounted", () => {
   test("the answer carries no review block, as it carries no identity", async () => {
     const screening = screeningOn("production");
-    verdict(screening, HELD, "hit");
+    verdict(screening, heldAccount, "hit");
     const { body } = await me(makeApp(undefined, "production", screening), HELD);
     expect(body).not.toHaveProperty("review");
     expect(body).not.toHaveProperty("identity");

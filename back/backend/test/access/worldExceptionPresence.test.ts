@@ -42,7 +42,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, legacyCaller, seedLegacyAccount } from "../helpers/accounts";
 import { ACTION, ANVIL_ACCOUNT_2, type Signer } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -115,6 +115,9 @@ beforeEach(() => {
   chain.head.mockImplementation(headFollowing(() => clock));
   db = openDatabase(":memory:");
   migrate(db);
+  // The account of before, as the backfill writes it: the commands write its records under it, and
+  // its exception record is served through the wallet table.
+  seedLegacyAccount(db, ADMITTED);
   s = openLegalBodyStores(db);
   outbox = new SqliteEmailOutbox(db, { now: () => clock });
   // World is not wired: the request door never calls it for this account.

@@ -10,10 +10,10 @@
  * guard that fails a half-done rename.
  */
 import type Database from "better-sqlite3";
-import { getAddress } from "viem";
+import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
@@ -24,6 +24,7 @@ import {
 } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   COMPANY_KEY,
   ENTITY_KEY,
@@ -42,19 +43,21 @@ let companies: SqliteCompanyRepository;
 let requests: SqliteFormationRepository;
 let docStore: MemoryDocumentStore;
 
-/** The tenant id IS the controller wallet address, checksummed — `signSession` enforces it. */
+/** The controller wallets, checksummed; OWNER's rows are under the account it signs in to. */
 const OWNER = getAddress("0x000000000000000000000000000000000000000a");
 const OTHER = getAddress("0x000000000000000000000000000000000000000b");
+let ownerAccount: AccountId;
 
-async function token(tenantId: string): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of `wallet`, signed in as the API signs it in. */
+async function token(wallet: Address): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET)).token;
 }
 
 function app() {
   return buildApiApp({
     webOrigin: "https://app.example.com",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     docStore,
     documents,
@@ -63,9 +66,9 @@ function app() {
   } as never);
 }
 
-const get = async (path: string, tenantId?: string) =>
+const get = async (path: string, wallet?: Address) =>
   app().request(path, {
-    headers: tenantId ? { authorization: `Bearer ${await token(tenantId)}` } : {},
+    headers: wallet ? { authorization: `Bearer ${await token(wallet)}` } : {},
   });
 
 /** Index one stored document, under its COMPANY, and put its bytes in the store. */
@@ -85,17 +88,18 @@ function storeDoc(companyId: string, docId: string, docType: string, bytes = PDF
   return documentIndexId(companyId, docId);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  ownerAccount = (await signInAs(sessionDepsOf(db), { address: OWNER }, JWT_SECRET)).accountId;
   repo = new SqliteEntityRepository(db);
   documents = new SqliteDocumentIndexRepository(db);
   requests = new SqliteFormationRepository(db);
   docStore = new MemoryDocumentStore();
   companies = new SqliteCompanyRepository(db);
   // Ownership is the COMPANY's since A3: it is what the route scopes by.
-  seedCompany(companies, { tenantId: OWNER });
-  repo.upsert(formedEntity({ ownerTenantId: OWNER }));
+  seedCompany(companies, { tenantId: ownerAccount });
+  repo.upsert(formedEntity({ ownerTenantId: ownerAccount }));
 });
 afterEach(() => db.close());
 
@@ -141,7 +145,7 @@ test("both routes require authentication", async () => {
 });
 
 test("a document id belonging to ANOTHER company is a 404 even for its rightful owner", async () => {
-  seedCompany(companies, { companyId: "company-2", tenantId: OWNER });
+  seedCompany(companies, { companyId: "company-2", tenantId: ownerAccount });
   const theirs = storeDoc("company-2", "d-oa", "OperatingAgreement");
   // Same tenant, same valid document id — but asked for under another company.
   const res = await get(`/companies/${encodeURIComponent(COMPANY_KEY)}/documents/${theirs}`, OWNER);

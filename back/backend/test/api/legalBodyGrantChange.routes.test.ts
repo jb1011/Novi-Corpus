@@ -18,6 +18,7 @@ import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { type EmailOutbox, SqliteEmailOutbox } from "../../src/email/outbox";
 import {
@@ -56,7 +57,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
@@ -81,7 +82,6 @@ import {
   legalBodyOrderDeps,
   openLegalBodyStores,
   orderViewOf,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { notePot, potBody } from "../helpers/potFixtures";
 
@@ -153,8 +153,15 @@ let s: LegalBodyStores;
 /** Every console line written in the test: the ops lines among them. */
 let lines: string[];
 let made = 0;
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let keyedAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
 
-beforeEach(() => {
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   nowMs = NOW_MS;
   db = openDatabase(":memory:");
   migrate(db);
@@ -163,9 +170,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, keyed.address, "grant-change-guardian", Date.now());
-  recordHuman(s.store, stranger.address, "grant-change-stranger", Date.now());
-  recordHuman(s.store, waived.address, "grant-change-waived", Date.now(), "waiver");
+  keyedAccount = (await signInAs(sessionDepsOf(db), keyed)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, keyedAccount, "grant-change-guardian", Date.now());
+  recordHuman(s.store, strangerAccount, "grant-change-stranger", Date.now());
+  recordHuman(s.store, waivedAccount, "grant-change-waived", Date.now(), "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -179,6 +189,7 @@ function makeApp(over: Partial<LegalBodyOrderDeps> = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -215,6 +226,7 @@ function created(
 ): LegalBodyRecord {
   return potBody(s, {
     tenant: keyed.address,
+    account: keyedAccount,
     grant: structuredClone(o.grant ?? A),
     state: o.state,
     nowMs: o.placedAtMs ?? nowMs,
@@ -223,14 +235,14 @@ function created(
 
 /** A legal body of the Guardian created on the October pair, whose agreement takes no grant. */
 const createdOnOctober = (): LegalBodyRecord =>
-  potBody(s, { tenant: keyed.address, nowMs: NOW_MS });
+  potBody(s, { tenant: keyed.address, account: keyedAccount, nowMs: NOW_MS });
 
 /** A draft of the Guardian, placed through the order's own domain function: on the Charter with
  *  grant A, or on the October pair. No legal body is created for it. */
 function draft(on: "charter" | "october"): LegalBodyRecord {
   made += 1;
   const charter = on === "charter";
-  const companyId = customerCompany(s, keyed.address, {
+  const companyId = customerCompany(s, keyedAccount, {
     filingNumber: `TEST-GC${String(made).padStart(4, "0")}`,
     ...(charter ? { wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version } : {}),
   });
@@ -239,7 +251,7 @@ function draft(on: "charter" | "october"): LegalBodyRecord {
       texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
       now: () => nowMs,
     }),
-    legacyCaller(keyed.address),
+    { accountId: keyedAccount, wallet: keyed.address },
     { companyId, ...(charter ? { grant: structuredClone(A) } : {}) },
   );
   const row = s.repo.findById(view.id);
@@ -266,10 +278,10 @@ function reserved(): LegalBodyRecord {
   return found;
 }
 
-const token = () => sessionOf(keyed);
+const token = () => tokenOf(keyed);
 
 async function post(app: App, path: string, body?: object, who = keyed) {
-  return answerOf(await call(app, "POST", path, await sessionOf(who), body));
+  return answerOf(await call(app, "POST", path, await tokenOf(who), body));
 }
 
 /** The narrowing message served for `choices`, signed as it arrives by `signer` (the Guardian
@@ -1395,7 +1407,7 @@ describe("who may use the four doors", () => {
       expect(res.status, door.path).toBe(401);
     }
     for (const who of [waived, unverified]) {
-      const list = await answerOf(await call(app, "GET", ORDERS, await sessionOf(who)));
+      const list = await answerOf(await call(app, "GET", ORDERS, await tokenOf(who)));
       expect(list.status).toBe(403);
       for (const door of fourDoors("lb_any")) {
         const res = await post(app, door.path, door.body, who);
@@ -1492,7 +1504,7 @@ describe("the notice of a change, to the Guardian's recorded email address", () 
 
   /** The Guardian's address, recorded an hour before the server's clock. */
   const recordAddress = () =>
-    new SqliteGuardianEmailRepository(db).record(keyed.address, ADDRESS, NOW_S - 3_600);
+    new SqliteGuardianEmailRepository(db).record(keyedAccount, ADDRESS, NOW_S - 3_600);
 
   /** The API with the notice's queue over this test's database and `box` (this test's outbox
    *  unless told otherwise), and the pot's notes, as the composition root wires the order deps. */

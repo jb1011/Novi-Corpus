@@ -821,6 +821,34 @@ describe("openForOperator", () => {
   });
 });
 
+describe("isRetired", () => {
+  test("true when the wallet's latest row ended as retired or recovery; false when current, closed, never held, or not an address", () => {
+    const id = accountWith(W1);
+    addWallet(id, W2);
+    expect(accounts.isRetired(W1)).toBe(false);
+    endRow(rowOf(id, W1), "retired");
+    expect(accounts.isRetired(W1)).toBe(true);
+    expect(accounts.isRetired(W1.toLowerCase())).toBe(true);
+
+    const recovered = accountWith(W3);
+    addWallet(recovered, wallet(4));
+    endRow(rowOf(recovered, W3), "recovery");
+    expect(accounts.isRetired(W3)).toBe(true);
+
+    const closed = accountWith(wallet(5));
+    endRow(rowOf(closed, wallet(5)), "account_closed");
+    expect(accounts.isRetired(wallet(5))).toBe(false);
+    // The latest row decides: closed after it was once retired, the wallet is free.
+    closedAfterRetired(wallet(6), wallet(7));
+    expect(accounts.isRetired(wallet(6))).toBe(false);
+
+    expect(accounts.isRetired(W2)).toBe(false);
+    expect(accounts.isRetired(wallet(8))).toBe(false);
+    for (const value of ["", "not-an-address", 42, null] as unknown as string[])
+      expect(accounts.isRetired(value)).toBe(false);
+  });
+});
+
 describe("endWallet", () => {
   test("ends a current wallet of the account once; anything else is false", () => {
     const id = accountWith(W1);

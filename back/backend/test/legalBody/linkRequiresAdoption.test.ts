@@ -20,6 +20,7 @@
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { TokenBucket } from "../../src/api/routes/agentBook";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
@@ -37,7 +38,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -66,7 +67,6 @@ import {
   legalTextsWithStatus,
   linkFor,
   openLegalBodyStores,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 import { startMcpTestClient } from "../mcp/helpers";
@@ -107,12 +107,21 @@ function rowOf(id: string): LegalBodyRecord {
   return row;
 }
 
-/** A draft of the guardian, placed through the order door; not adopted. */
-function draft(): LegalBodyRecord {
-  const companyId = customerCompany(s, tenant, {
+/** A draft of the guardian, placed through the order door; not adopted. Under `account`, the
+ *  guardian's legacy id unless given. */
+function draft(account: AccountId = acct(tenant)): LegalBodyRecord {
+  const companyId = customerCompany(s, account, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(deps(), legacyCaller(tenant), { companyId }).id);
+  return rowOf(createOrder(deps(), { accountId: account, wallet: tenant }, { companyId }).id);
+}
+
+/** The guardian signed in, as a test through the API does first: its session, and the account it
+ *  got, with a human record of its own under it. */
+async function signedInGuardian(): Promise<{ token: string; accountId: AccountId }> {
+  const signedIn = await signInAs(sessionDepsOf(db), guardian);
+  recordHuman(s.store, signedIn.accountId, "3011", Date.now());
+  return signedIn;
 }
 
 /** A create that is never reached: a test that gets past the reserve fails loudly. */
@@ -414,6 +423,7 @@ function appOver(
   const apiDeps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(database),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(database),
     companies: stores.companies,
@@ -462,8 +472,8 @@ async function callTool(
 describe("the doors and the tools answer the same code and sentence", () => {
   test("POST link-message and POST link answer 409 agreement_not_adopted with its sentence", async () => {
     const app = appOver(db, s);
-    const row = draft();
-    const token = await sessionOf(guardian);
+    const { token, accountId } = await signedInGuardian();
+    const row = draft(accountId);
     const message = await answerOf(
       await call(app, "POST", `/legal-body-orders/${row.legalBodyId}/link-message`, token, {
         agentId: "42",
@@ -487,10 +497,14 @@ describe("the doors and the tools answer the same code and sentence", () => {
 
   test("get_link_message and submit_link answer agreement_not_adopted with the same sentence, both descriptions name the step, and there is no adoption tool", async () => {
     const app = appOver(db, s);
-    const row = draft();
-    const key = new SqliteApiKeyStore(db).mint(legacyCaller(tenant), {
-      capability: "provision",
-    }).key;
+    const { accountId } = await signedInGuardian();
+    const row = draft(accountId);
+    const key = new SqliteApiKeyStore(db).mint(
+      { accountId, wallet: tenant },
+      {
+        capability: "provision",
+      },
+    ).key;
     const message = await callTool(app, key, "get_link_message", {
       orderId: row.legalBodyId,
       agentId: "42",
@@ -538,18 +552,22 @@ describe("the guardian's whole path fits the doors' throttles", () => {
       texts: CHARTER_LEGAL_TEXTS,
       now: () => clock,
     });
-    const companyId = customerCompany(s, tenant, {
+    const { token, accountId } = await signedInGuardian();
+    const companyId = customerCompany(s, accountId, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
       wordingVersion: "2026-11-draft-3",
     });
     const row = rowOf(
-      createOrder(deps({ texts: CHARTER_LEGAL_TEXTS }), legacyCaller(tenant), {
-        companyId,
-        grant: structuredClone(A),
-      }).id,
+      createOrder(
+        deps({ texts: CHARTER_LEGAL_TEXTS }),
+        { accountId, wallet: tenant },
+        {
+          companyId,
+          grant: structuredClone(A),
+        },
+      ).id,
     );
     const id = row.legalBodyId;
-    const token = await sessionOf(guardian);
 
     const served = await answerOf(
       await call(app, "POST", `/legal-body-orders/${id}/adoption-message`, token, {
@@ -582,6 +600,6 @@ describe("the guardian's whole path fits the doors' throttles", () => {
     expect(link.body).toMatchObject({ id, state: "reserved" });
     // Four tokens of five, one at each of the four doors: a retry or a refresh of the binding
     // still finds one.
-    expect(tenantBucket(tenant).take()).toBe(true);
+    expect(tenantBucket(accountId).take()).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
@@ -9,7 +10,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -60,20 +61,24 @@ interface RecordedStartCall {
 }
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
+let otherCaller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let jobs: SqliteJobRepository;
 let app: ReturnType<typeof buildApiApp>;
 let startCalls: RecordedStartCall[];
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: OPERATOR,
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -93,9 +98,18 @@ function repoSeed(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
+  otherCaller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: OTHER_TENANT }, "s")).accountId,
+    wallet: OTHER_TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   jobs = new SqliteJobRepository(db);
@@ -135,12 +149,12 @@ afterEach(() => db.close());
 
 test("run_job with a read-capability key is uniform not-found and never starts the saga", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
+  const { key } = apiKeys.mint(caller, { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("not found");
@@ -152,12 +166,12 @@ test("run_job with a read-capability key is uniform not-found and never starts t
 
 test("run_job with an earn-capability key proceeds to the job runner", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     expect(res.isError).toBeFalsy();
     expect(startCalls).toHaveLength(1);
@@ -168,12 +182,12 @@ test("run_job with an earn-capability key proceeds to the job runner", async () 
 
 test("run_job with a spend-capability key proceeds too (spend ⊇ earn)", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT)); // default capability = spend
+  const { key } = apiKeys.mint(caller); // default capability = spend
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     expect(res.isError).toBeFalsy();
     expect(startCalls).toHaveLength(1);
@@ -184,12 +198,12 @@ test("run_job with a spend-capability key proceeds too (spend ⊇ earn)", async 
 
 test("run_job on a cross-tenant entity id is uniform not-found and never starts the saga", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${OTHER_TENANT}:secret` },
+      arguments: { id: `${otherCaller.accountId}:secret` },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("not found");
@@ -201,15 +215,15 @@ test("run_job on a cross-tenant entity id is uniform not-found and never starts 
 
 test("run_job with an entity-scoped key calling a DIFFERENT entity is uniform not-found and never starts the saga", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), {
-    entityId: `${TENANT}:other`,
+  const { key } = apiKeys.mint(caller, {
+    entityId: `${caller.accountId}:other`,
     capability: "earn",
   });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("not found");
@@ -228,12 +242,12 @@ test.each([
   "run_job rejects budgetUsdc=%s without starting the saga (%s)",
   async (budgetUsdc, expectedText) => {
     repoSeed(TENANT, "agent1");
-    const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+    const { key } = apiKeys.mint(caller, { capability: "earn" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const res = await client.callTool({
         name: "run_job",
-        arguments: { id: `${TENANT}:agent1`, budgetUsdc },
+        arguments: { id: `${caller.accountId}:agent1`, budgetUsdc },
       });
       expect(res.isError).toBe(true);
       expect((res.content as { text: string }[])[0]!.text).toBe(expectedText);
@@ -246,19 +260,19 @@ test.each([
 
 test("run_job happy path starts the saga once with the RESOLVED entity's args", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1`, budgetUsdc: "2.00" },
+      arguments: { id: `${caller.accountId}:agent1`, budgetUsdc: "2.00" },
     });
     expect(res.isError).toBeFalsy();
     expect(startCalls).toHaveLength(1);
     const call = startCalls[0]!;
-    expect(call.jobKey.startsWith(`${TENANT}:agent1:`)).toBe(true);
-    expect(call.entityKey).toBe(`${TENANT}:agent1`);
-    expect(call.tenantId).toBe(TENANT);
+    expect(call.jobKey.startsWith(`${caller.accountId}:agent1:`)).toBe(true);
+    expect(call.entityKey).toBe(`${caller.accountId}:agent1`);
+    expect(call.tenantId).toBe(caller.accountId);
     expect(call.budget).toBe(2_000_000n);
     expect(call.description).toBe("agent job (mcp)");
     expect(call.clientAddress).toBe(CLIENT_ADDR);
@@ -274,12 +288,12 @@ test("run_job happy path starts the saga once with the RESOLVED entity's args", 
 
 test("run_job defaults the budget to 1.00 USDC (1_000_000n) when budgetUsdc is omitted", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     expect(res.isError).toBeFalsy();
     expect(startCalls).toHaveLength(1);
@@ -320,7 +334,7 @@ test("run_job reports unavailable naming JOB_CLIENT_PRIVATE_KEY when no job clie
     maxInflightJobsPerTenant: MAX_INFLIGHT_JOBS_PER_TENANT,
   } as never);
 
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(noClientApp, key);
   try {
     const res = await client.callTool({ name: "run_job", arguments: { id: entityId } });
@@ -334,7 +348,13 @@ test("run_job reports unavailable naming JOB_CLIENT_PRIVATE_KEY when no job clie
 
 test("get_job and list_jobs keep answering with no job client configured", async () => {
   const entityId = repoSeed(TENANT, "agent1");
-  jobs.upsert({ ...baseJob, jobKey: `${entityId}:old`, entityKey: entityId, status: "completed" });
+  jobs.upsert({
+    ...baseJob,
+    jobKey: `${entityId}:old`,
+    entityKey: entityId,
+    ownerTenantId: caller.accountId,
+    status: "completed",
+  });
   const noClientApp = buildApiApp({
     webOrigin: "*",
     nonceStore: new SqliteNonceStore(db),
@@ -360,7 +380,7 @@ test("get_job and list_jobs keep answering with no job client configured", async
     maxInflightJobsPerTenant: MAX_INFLIGHT_JOBS_PER_TENANT,
   } as never);
 
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(noClientApp, key);
   try {
     const one = await client.callTool({
@@ -381,13 +401,13 @@ test("get_job and list_jobs keep answering with no job client configured", async
 
 test("run_job rejects a budgetUsdc over MAX_JOB_BUDGET_USDC without starting the saga", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
       // MAX_JOB_BUDGET is 5_000_000n (5 USDC); 5.01 exceeds it.
-      arguments: { id: `${TENANT}:agent1`, budgetUsdc: "5.01" },
+      arguments: { id: `${caller.accountId}:agent1`, budgetUsdc: "5.01" },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe(
@@ -401,12 +421,12 @@ test("run_job rejects a budgetUsdc over MAX_JOB_BUDGET_USDC without starting the
 
 test("run_job accepts a budgetUsdc exactly at MAX_JOB_BUDGET_USDC", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "run_job",
-      arguments: { id: `${TENANT}:agent1`, budgetUsdc: "5.00" },
+      arguments: { id: `${caller.accountId}:agent1`, budgetUsdc: "5.00" },
     });
     expect(res.isError).toBeFalsy();
     expect(startCalls).toHaveLength(1);
@@ -423,10 +443,16 @@ test("run_job rejects when the tenant already has MAX_INFLIGHT_JOBS_PER_TENANT n
   const nonTerminalStatuses = ["pending", "created", "funded"] as const;
   expect(nonTerminalStatuses).toHaveLength(MAX_INFLIGHT_JOBS_PER_TENANT);
   nonTerminalStatuses.forEach((status, i) => {
-    jobs.upsert({ ...baseJob, jobKey: `seed-${i}`, entityKey: entityId, status });
+    jobs.upsert({
+      ...baseJob,
+      jobKey: `seed-${i}`,
+      entityKey: entityId,
+      ownerTenantId: caller.accountId,
+      status,
+    });
   });
 
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -449,10 +475,16 @@ test("run_job ignores terminal jobs when counting in-flight and still starts und
   const terminalStatuses = ["completed", "reputed", "failed"] as const;
   expect(terminalStatuses).toHaveLength(MAX_INFLIGHT_JOBS_PER_TENANT);
   terminalStatuses.forEach((status, i) => {
-    jobs.upsert({ ...baseJob, jobKey: `terminal-${i}`, entityKey: entityId, status });
+    jobs.upsert({
+      ...baseJob,
+      jobKey: `terminal-${i}`,
+      entityKey: entityId,
+      ownerTenantId: caller.accountId,
+      status,
+    });
   });
 
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
+  const { key } = apiKeys.mint(caller, { capability: "earn" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({

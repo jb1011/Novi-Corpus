@@ -43,6 +43,7 @@ import { TurnkeySigner } from "../adapters/turnkey/turnkeySigner";
 import { createAgentBookRegistrar } from "../adapters/worldid/agentBookRegistrar";
 import { arcBatchingConfig } from "../adapters/x402/pocket";
 import { derivePocketKey } from "../adapters/x402/pocketDerivation";
+import { newAccountLimiter } from "../auth/accountLimiter";
 import { SqliteNonceStore } from "../auth/nonceStore";
 import { MULTICALL3_BY_CHAIN } from "../chains";
 import { worldExceptionBootLine } from "../cli/worldException";
@@ -148,6 +149,7 @@ import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
 import { SqliteResidenceRepository } from "../persistence/residenceRepository";
 import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
+import { SqliteSessionStore } from "../persistence/sessionStore";
 import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -625,7 +627,14 @@ async function main() {
   // (the declared company, the order, the formed company and its party, the identity check) and to
   // the app, which refuses to build if a mounted door holds another: where it is required
   // (ACCESS_LIST_REQUIRED, on for mainnet unless set), only an account on the list starts anything.
-  const access = accessDepsOf(cfg.accessList.required, new SqliteAccessListRepository(db));
+  // The accounts and their wallets, one repository for every reader: the sign-in, the sessions,
+  // the access list's gate and the re-check.
+  const accounts = new SqliteAccountRepository(db);
+  const access = accessDepsOf(
+    cfg.accessList.required,
+    new SqliteAccessListRepository(db),
+    accounts,
+  );
   opsLog("access_list_configured", { required: access.required });
   const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
   if (accessWarning) console.warn(accessWarning);
@@ -1401,7 +1410,7 @@ async function main() {
           pots: legalBodyOrders.pots,
           deployment: legalBodyOrders.deployment,
           agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
-          accounts: new SqliteAccountRepository(db),
+          accounts,
         }
       : undefined;
   /**
@@ -1674,6 +1683,11 @@ async function main() {
   const app = buildApiApp({
     webOrigin: cfg.webOrigin,
     nonceStore,
+    // A sign-in finds or opens the wallet's account, at most ten new ones an hour per network,
+    // and each session is a row of its own.
+    accounts,
+    sessions: new SqliteSessionStore(db),
+    newAccountLimiter: newAccountLimiter(),
     // The funnel's first stage: every box records an account's first sign-in.
     tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     // The funnel's last stage, only where FUNNEL_SALT is set: without the salt no statement read

@@ -8,8 +8,9 @@
  * accounts.
  */
 import type Database from "better-sqlite3";
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import {
   LegalBodyChainFaultError,
   LegalBodyGasTooHighError,
@@ -26,7 +27,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -53,7 +54,6 @@ import {
   linkFor,
   openLegalBodyStores,
   orderViewOf,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 
@@ -74,7 +74,15 @@ let chain: FakeLinkChainMembers;
 /** Every console line written in the test: the ops lines among them. */
 let lines: string[];
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
@@ -83,9 +91,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, guardian.address, "3001", Date.now());
-  recordHuman(s.store, stranger.address, "3002", Date.now());
-  recordHuman(s.store, waived.address, "3003", Date.now(), "waiver");
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, guardianAccount, "3001", Date.now());
+  recordHuman(s.store, strangerAccount, "3002", Date.now());
+  recordHuman(s.store, waivedAccount, "3003", Date.now(), "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -103,6 +114,7 @@ function makeApp(legalBodyOrders?: LegalBodyOrderDeps) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -131,12 +143,11 @@ let filings = 0;
 /** A draft of `who` for a checked company of its own, as the order door makes one, its agreement
  *  adopted by its guardian, as every link requires. */
 async function ordered(app: ReturnType<typeof makeApp>, who = guardian): Promise<LegalBodyRecord> {
-  const companyId = customerCompany(s, who.address, {
+  const { token, accountId } = await signInAs(sessionDepsOf(db), who);
+  const companyId = customerCompany(s, accountId, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const res = await answerOf(
-    await call(app, "POST", "/legal-body-orders", await sessionOf(who), { companyId }),
-  );
+  const res = await answerOf(await call(app, "POST", "/legal-body-orders", token, { companyId }));
   expect(res.status).toBe(201);
   adoptFor(s, { legalBodyId: res.body.id });
   const row = s.repo.findById(res.body.id);
@@ -216,7 +227,7 @@ async function doors(
 describe("with the feature off", () => {
   test("both doors are a 404, with a session and without one", async () => {
     const app = makeApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     for (const path of [messagePath("lb_any"), linkPath("lb_any")])
       for (const t of [token, undefined])
         expect((await call(app, "POST", path, t, {})).status, path).toBe(404);
@@ -228,7 +239,7 @@ describe("with the feature off", () => {
 describe("the link doors", () => {
   test("link-message serves the typed data, the owner and the deadline and writes nothing; the owner signs it as served, and link answers 202 with the reserved order", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const before = snapshot();
 
@@ -267,7 +278,7 @@ describe("the link doors", () => {
 
   test("a repeated link on a reserved order is a 202, on a deployed or linked one a 200, each with the order and nothing changed", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const signed = await signedLink(linkFor(row));
     expect((await call(app, "POST", linkPath(row.legalBodyId), token, signed)).status).toBe(202);
@@ -298,7 +309,7 @@ describe("the link doors", () => {
 
   test("a refusal of the link is a 422 with its code, its fixed sentence, its detail as strings and the order, and the draft is kept", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     chain.estimateCreate.mockRejectedValueOnce(new LegalBodyGasTooHighError(30_000_000n));
     const before = snapshot();
@@ -325,7 +336,7 @@ describe("the link doors", () => {
     const row = await ordered(app);
     chain.identityOwner.mockResolvedValueOnce(undefined);
     const res = await answerOf(
-      await call(app, "POST", messagePath(row.legalBodyId), await sessionOf(guardian), {
+      await call(app, "POST", messagePath(row.legalBodyId), await tokenOf(guardian), {
         agentId: "42",
       }),
     );
@@ -346,11 +357,11 @@ describe("identity_not_found at every door, and the link route's 422 for every r
     app: ReturnType<typeof makeApp>,
     issuedAt: bigint,
   ): Promise<LegalBodyRecord> {
-    const companyId = customerCompany(s, guardian.address, {
+    const companyId = customerCompany(s, guardianAccount, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     });
     const res = await answerOf(
-      await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), { companyId }),
+      await call(app, "POST", "/legal-body-orders", await tokenOf(guardian), { companyId }),
     );
     expect(res.status).toBe(201);
     adoptFor(s, { legalBodyId: res.body.id }, Date.now(), { issuedAt });
@@ -374,7 +385,7 @@ describe("identity_not_found at every door, and the link route's 422 for every r
         app,
         "POST",
         linkPath(row.legalBodyId),
-        await sessionOf(guardian),
+        await tokenOf(guardian),
         await signedLink(linkFor(row)),
       ),
     );
@@ -387,7 +398,7 @@ describe("identity_not_found at every door, and the link route's 422 for every r
 
   test("adoption_expired: the doors' hold of the link to the adoption throws a 409; refused by the link check, it is the link route's flat 422, the only status the screen reads a link refusal on: the factory's simulation (BadAdoptionTime), the draft kept, and the create the factory refused after the reserve, the order then lapsed", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     // Older at the link's deadline, by one second, than the factory takes.
     const deadline = LINK_HEAD.timestamp + 3_600n;
@@ -449,7 +460,7 @@ describe("identity_not_found at every door, and the link route's 422 for every r
 
   test("adoption_already_used, refused by the link check, is the link route's flat 422, the only status the screen reads a link refusal on: the factory's simulation (AdoptionAlreadyUsed), the draft kept, and the create the factory refused after the reserve, the order then lapsed", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     const checked = await ordered(app);
     chain.estimateCreate.mockRejectedValueOnce(reverted("AdoptionAlreadyUsed"));
@@ -500,7 +511,7 @@ describe("identity_not_found at every door, and the link route's 422 for every r
 describe("when the chain cannot answer", () => {
   test("a transport error carrying a URL, or a platform fault, is a 503 with no http in the body or the log, and the row is still a draft", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const signed = await signedLink(linkFor(row));
     const failures: [string, string, object, () => void][] = [
@@ -550,7 +561,7 @@ describe("when the chain cannot answer", () => {
 
   test("every 503 chain_unavailable of both doors carries Retry-After: 2; a refusal of another code carries none", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const id = row.legalBodyId;
     const signed = await signedLink(linkFor(row));
@@ -603,16 +614,16 @@ describe("who may use the link doors", () => {
 
   test("a waiver tenant is refused on both doors, its own order included", async () => {
     const app = makeApp(orderDeps());
-    const companyId = customerCompany(s, waived.address, { filingNumber: "TEST-0900" });
+    const companyId = customerCompany(s, waivedAccount, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
-      tenantId: acct(waived.address),
+      tenantId: waivedAccount,
       guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
       amendmentDelay: 172_800,
     });
-    const token = await sessionOf(waived);
+    const token = await tokenOf(waived);
     const before = snapshot();
     for (const path of [messagePath(own.legalBodyId), linkPath(own.legalBodyId)]) {
       const res = await answerOf(await call(app, "POST", path, token, { agentId: "42" }));
@@ -629,11 +640,10 @@ describe("who may use the link doors", () => {
     const row = await ordered(app);
     const signed = await signedLink(linkFor(row));
     expect(
-      (await call(app, "POST", linkPath(row.legalBodyId), await sessionOf(guardian), signed))
-        .status,
+      (await call(app, "POST", linkPath(row.legalBodyId), await tokenOf(guardian), signed)).status,
     ).toBe(202);
     deploy(row.legalBodyId);
-    const theirs = await sessionOf(stranger);
+    const theirs = await tokenOf(stranger);
     const notFound = {
       status: 404,
       body: { error: { code: "not_found", message: LEGAL_BODY_SENTENCES.not_found } },
@@ -658,7 +668,7 @@ describe("who may use the link doors", () => {
 describe("what a request may carry", () => {
   test("a signature of 2,049 bytes and a message with an extra field are 400s, and nothing is written", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const signed = await signedLink(linkFor(row));
     const before = snapshot();
@@ -691,7 +701,7 @@ describe("what a request may carry", () => {
 
   test("a body above 8 KiB is a 413 on both doors", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const nine = JSON.stringify({ agentId: "42", padding: "x".repeat(9 * 1024) });
     for (const path of [messagePath(row.legalBodyId), linkPath(row.legalBodyId)])
@@ -704,7 +714,7 @@ describe("what a request may carry", () => {
 
   test("an error a door did not choose answers 500 internal_error with the fixed sentence, and its line names the door", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const requests = await doors(row);
     // The real-human check, the first step of both doors, reads this store.

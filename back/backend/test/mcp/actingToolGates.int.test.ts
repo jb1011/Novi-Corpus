@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -8,7 +9,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -47,20 +48,23 @@ const VALID_SPEC = {
 };
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let passkeys: SqlitePasskeyStore;
 let app: ReturnType<typeof buildApiApp>;
 
 /** Seed a bound entity owned by TENANT so fund_treasury has something to act on. */
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -86,9 +90,14 @@ function repoSeed(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   passkeys = new SqlitePasskeyStore(db);
@@ -117,8 +126,8 @@ afterEach(() => db.close());
 
 test("read key: fund_treasury and onboard_agent are both denied", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -139,11 +148,11 @@ test("read key: fund_treasury and onboard_agent are both denied", async () => {
 
 test("entity-scoped key (different entity): fund_treasury and onboard_agent are both denied", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
+  const handle = passkeys.store(caller, VALID_PASSKEY);
   // capability: "provision" isolates this test to the ENTITY-SCOPE gate (not the capability gate) —
   // the key has the top capability rung but is scoped to a different entity, so it must still be denied.
-  const { key } = apiKeys.mint(legacyCaller(TENANT), {
-    entityId: `${TENANT}:other`,
+  const { key } = apiKeys.mint(caller, {
+    entityId: `${caller.accountId}:other`,
     capability: "provision",
   });
   const { client, close } = await startMcpTestClient(app, key);
@@ -168,8 +177,8 @@ test("entity-scoped key (different entity): fund_treasury and onboard_agent are 
 
 test("tenant-wide spend key: fund_treasury and onboard_agent are both denied (S1: spend no longer provisions)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -192,8 +201,8 @@ test("tenant-wide spend key: fund_treasury and onboard_agent are both denied (S1
 
 test("tenant-wide provision key: fund_treasury and onboard_agent both succeed (the migrated-bootstrap-key equivalence)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -218,8 +227,8 @@ test("tenant-wide provision key: fund_treasury and onboard_agent both succeed (t
 
 test("entity-scoped provision key: fund_treasury on its own entity passes the gate; onboard_agent is still rejected (tenant-wide gate)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), {
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, {
     entityId: entityA1,
     capability: "provision",
   });
@@ -248,7 +257,7 @@ test("entity-scoped provision key: fund_treasury on its own entity passes the ga
 
 test("fund_treasury rejects a malformed or negative amount before ever calling runner.fund", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const hexRes = await client.callTool({
@@ -275,7 +284,7 @@ test("fund_treasury rejects a malformed or negative amount before ever calling r
 
 test("fund_treasury rejects an amount over the per-call cap (S1 ceiling)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     // TEST_FUND_CAPS.perCall is 25 USDC (25_000_000 atomic) — one unit over must be rejected.

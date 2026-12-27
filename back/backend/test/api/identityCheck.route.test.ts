@@ -28,7 +28,6 @@ import {
 } from "../../src/adapters/stripe/mapSession";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
-import { signSession } from "../../src/auth/session";
 import type { IdentitySessionDeps } from "../../src/identity/sessions";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
@@ -36,6 +35,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../../src/persistence/identitySessionRepository";
 import { TaskTracker } from "../../src/util/taskTracker";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_PII_RING, recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import {
@@ -180,13 +180,16 @@ let identityCheck: IdentitySessionDeps;
 let now: number;
 let output: string[];
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
   sessions = new SqliteIdentitySessionRepository(db);
   world = worldFor(s.store);
-  for (const t of [GUARDIAN, OTHER]) recordHuman(s.store, t, `0xnullifier-${t}`, T0 - DAY);
+  for (const t of [GUARDIAN, OTHER]) {
+    const { accountId } = await signInAs(sessionDepsOf(db), { address: t }, JWT_SECRET);
+    recordHuman(s.store, accountId, `0xnullifier-${t}`, T0 - DAY);
+  }
   provider = new FakeProvider();
   now = T0;
   const identity = {
@@ -232,6 +235,7 @@ function makeApp(check: IdentitySessionDeps | null = identityCheck) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo: new SqliteEntityRepository(db),
     documents: new SqliteDocumentIndexRepository(db),
     docStore: new DeletableMemoryDocumentStore(),
@@ -245,9 +249,9 @@ function makeApp(check: IdentitySessionDeps | null = identityCheck) {
 
 type App = ReturnType<typeof makeApp>;
 
-async function tokenOf(tenantId: Address): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of `wallet`, signed in as the API signs it in. */
+async function tokenOf(wallet: Address): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET)).token;
 }
 
 /** One request, its status, body, raw text and Cache-Control header. */

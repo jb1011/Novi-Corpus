@@ -13,8 +13,8 @@
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -25,7 +25,7 @@ import {
 } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
-import { legacyCaller } from "../helpers/accounts";
+import { JWT_SECRET, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   COMPANY_KEY,
   ENTITY_KEY,
@@ -35,7 +35,6 @@ import {
 } from "../helpers/formationFakes";
 import { startMcpTestClient } from "./helpers";
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 const OWNER = getAddress("0x000000000000000000000000000000000000000a");
 const PDF = Buffer.from("%PDF-1.7\nArticles\n");
 
@@ -46,10 +45,15 @@ let documents: SqliteDocumentIndexRepository;
 let requests: SqliteFormationRepository;
 let apiKeys: SqliteApiKeyStore;
 let docStore: MemoryDocumentStore;
+/** The account OWNER signed in to, and its session. */
+let accountId: AccountId;
+let token: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // OWNER signs in first: its agents are under the account it opens.
+  ({ accountId, token } = await signInAs(sessionDepsOf(db), { address: OWNER }));
   repo = new SqliteEntityRepository(db);
   companies = new SqliteCompanyRepository(db);
   seedCompany(companies);
@@ -78,6 +82,7 @@ function app() {
     docStore,
     apiKeys,
     ...entityViewDeps,
+    ...sessionDepsOf(db),
   } as never);
 }
 
@@ -97,7 +102,7 @@ function storeDoc(docId: string, docType: string) {
 }
 
 test("C8: MCP get_entity lists the SAME documents as REST", async () => {
-  repo.upsert(formedEntity({ ownerTenantId: OWNER }));
+  repo.upsert(formedEntity({ ownerTenantId: accountId }));
   requests.claimAllSteps(COMPANY_KEY);
   requests.transition(COMPANY_KEY, "create_provider", "pending", "confirmed", {
     providerRef: "cmp-1",
@@ -107,14 +112,13 @@ test("C8: MCP get_entity lists the SAME documents as REST", async () => {
 
   const a = app();
 
-  const { token } = await signSession(OWNER, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
   const rest = await (
     await a.request(`/entities/${encodeURIComponent(ENTITY_KEY)}`, {
       headers: { authorization: `Bearer ${token}` },
     })
   ).json();
 
-  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
+  const { key } = apiKeys.mint({ accountId, wallet: OWNER }, { capability: "read" });
   const mcp = await startMcpTestClient(a, key);
   try {
     const out = await mcp.client.callTool({
@@ -143,17 +147,16 @@ test("§7 SHARING LABELS: `sharedWith` is on BOTH read surfaces, and it is the T
   // The three MCP entity tools mirror `EntityView`, which is the whole point of one projection
   // over one dependency object — the asymmetry this file exists for was a MISSING field on the
   // agent surface, and a label the browser has and an agent does not is the same bug again.
-  repo.upsert(formedEntity({ ownerTenantId: OWNER }));
+  repo.upsert(formedEntity({ ownerTenantId: accountId }));
   repo.upsert(
     formedEntity({
       idempotencyKey: "tenant-a:agent-2",
       publicId: "44444444-4444-4444-4444-444444444444",
-      ownerTenantId: OWNER,
+      ownerTenantId: accountId,
     }),
   );
 
   const a = app();
-  const { token } = await signSession(OWNER, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
   const one = await (
     await a.request(`/entities/${encodeURIComponent(ENTITY_KEY)}`, {
       headers: { authorization: `Bearer ${token}` },
@@ -173,7 +176,7 @@ test("§7 SHARING LABELS: `sharedWith` is on BOTH read surfaces, and it is the T
     2, 2,
   ]);
 
-  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
+  const { key } = apiKeys.mint({ accountId, wallet: OWNER }, { capability: "read" });
   const mcp = await startMcpTestClient(a, key);
   try {
     for (const [tool, args] of [

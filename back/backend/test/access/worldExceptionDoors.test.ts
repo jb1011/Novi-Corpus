@@ -35,12 +35,13 @@ import type {
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { buildStatementMessage, statementTypedDataWire } from "../../src/legalBody/statement";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
 import { withScreening } from "../../src/screening/screen";
-import { legacyCaller } from "../helpers/accounts";
+import { legacyCaller, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -139,6 +140,10 @@ let identity: IdentityDeps;
 beforeEach(() => {
   const db = openDatabase(":memory:");
   migrate(db);
+  // The access list, the exception command and its record read the wallet table: both accounts
+  // of before, as the backfill writes them.
+  seedLegacyAccount(db, ADMITTED);
+  seedLegacyAccount(db, WORLD_ID);
   s = openLegalBodyStores(db);
   // The real time, to the second: the database's own clock dates the rows the caps count.
   clock = { now: Math.floor(Date.now() / 1000) * 1000 };
@@ -224,7 +229,11 @@ function automaticRecord(tenantId: Address, nullifier: string, expiresAt: number
 
 /** The deployment's access list, as the composition root wires it: required on production. */
 const accessOf = (environment: Environment): AccessDeps =>
-  accessDepsOf(CFG[environment].accessList.required, accessList());
+  accessDepsOf(
+    CFG[environment].accessList.required,
+    accessList(),
+    new SqliteAccountRepository(s.db),
+  );
 
 /** The declared doors of `environment`: on production a deployment that charges, the checks
  *  answering clear, the identity record read on the test's clock; on a sandbox no identity record

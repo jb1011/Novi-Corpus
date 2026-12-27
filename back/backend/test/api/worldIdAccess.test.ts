@@ -19,15 +19,16 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { AccessDeps } from "../../src/access/access";
+import { type AccessDeps, accessDepsOf } from "../../src/access/access";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
-import { signSession } from "../../src/auth/session";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { listedOnly } from "../helpers/accessFixtures";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import {
@@ -49,7 +50,7 @@ vi.mock("../../src/adapters/worldid/guardianGate", async (importOriginal) => ({
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 /** 7 December 2026, 12:00 UTC. */
 const T0 = Date.UTC(2026, 11, 7, 12);
-/** Account ids as the session spells them: EIP-55 checksummed. */
+/** The wallets that sign in, EIP-55 checksummed; each one's rows are under its account. */
 const LISTED = getAddress("0x00000000000000000000000000000000000000a1");
 const LISTED_TOO = getAddress("0x00000000000000000000000000000000000000a2");
 const UNLISTED = getAddress("0x00000000000000000000000000000000000000b1");
@@ -67,12 +68,14 @@ let db: Database.Database;
 let s: LegalBodyStores;
 let worldDeps: WorldIdDeps;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  for (const wallet of [LISTED, LISTED_TOO, UNLISTED, UNLISTED_VERIFIED, TAKEN_OFF])
+    await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   s = openLegalBodyStores(db);
   worldDeps = worldFor(s.store);
-  recordHuman(s.store, UNLISTED_VERIFIED, "0xnullifier-unlisted-verified", T0);
+  recordHuman(s.store, accountOf(UNLISTED_VERIFIED), "0xnullifier-unlisted-verified", T0);
   world.start.mockReset();
   world.start.mockImplementation(async (_cfg: unknown, tenantId: string) => ({
     requestId: `request-${tenantId.slice(-8)}`,
@@ -106,12 +109,16 @@ afterEach(() => {
   db.close();
 });
 
+/** The account `wallet` signed in to. */
+const accountOf = (wallet: Address) => signedInAccountOf(db, wallet);
+
 /** The API with World ID and `access`, and the order door on production built with the same
  *  list when `door` is set. */
 function makeApp(access: AccessDeps | undefined, door = false) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo: new SqliteEntityRepository(db),
     docStore: new DeletableMemoryDocumentStore(),
     worldId: worldDeps,
@@ -128,10 +135,10 @@ async function call(
   app: ReturnType<typeof makeApp>,
   method: "GET" | "POST",
   path: string,
-  tenantId: Address,
+  wallet: Address,
   body?: object,
 ): Promise<{ status: number; body: Json }> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+  const { token } = await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   const res = await app.request(path, {
     method,
     headers: {
@@ -178,25 +185,25 @@ const unread = () =>
 
 describe("GET /world-id/me", () => {
   test("/world-id/me carries access { required: true, listed: false } for an unlisted account, { required: true, listed: true } for a listed one, and { required: false, listed: true } with no list wired, on an app with no legal-body door mounted too", async () => {
-    recordHuman(s.store, LISTED, "0xnullifier-listed", T0);
-    const list = listedOnly([LISTED, LISTED_TOO]);
+    recordHuman(s.store, accountOf(LISTED), "0xnullifier-listed", T0);
+    const list = listedOnly([accountOf(LISTED), accountOf(LISTED_TOO)]);
     for (const door of [true, false]) {
       const on = makeApp(list, door);
       const off = makeApp(undefined, door);
       // Both answers of the route: an account with a World row, and one without.
-      for (const [tenantId, verified] of [
+      for (const [wallet, verified] of [
         [UNLISTED, false],
         [UNLISTED_VERIFIED, true],
         [LISTED, true],
         [LISTED_TOO, false],
       ] as const) {
-        const label = `${tenantId} door=${door}`;
-        const listed = tenantId === LISTED || tenantId === LISTED_TOO;
-        const read = await call(on, "GET", "/world-id/me", tenantId);
+        const label = `${wallet} door=${door}`;
+        const listed = wallet === LISTED || wallet === LISTED_TOO;
+        const read = await call(on, "GET", "/world-id/me", wallet);
         expect(read.status, label).toBe(200);
         expect(read.body.verified, label).toBe(verified);
         expect(read.body.access, label).toEqual({ required: true, listed });
-        const without = await call(off, "GET", "/world-id/me", tenantId);
+        const without = await call(off, "GET", "/world-id/me", wallet);
         expect(without.status, label).toBe(200);
         expect(without.body.access, label).toEqual({ required: false, listed: true });
       }
@@ -216,7 +223,7 @@ describe("GET /world-id/me", () => {
 describe("the routes that start a verification", () => {
   test("an unlisted account is answered 403 access_by_invitation by POST /world-id/request, GET /world-id/context, POST /world-id/verify and POST /world-id/waiver, and the World store holds no request and no verification afterwards", async () => {
     const code = waiverCode("unlisted");
-    const app = makeApp(listedOnly([LISTED]));
+    const app = makeApp(listedOnly([accountOf(LISTED)]));
     for (const [method, path, body] of starts(code)) {
       const res = await call(app, method, path, UNLISTED, body);
       expect(res.status, path).toBe(403);
@@ -226,30 +233,33 @@ describe("the routes that start a verification", () => {
     expect(world.start).not.toHaveBeenCalled();
     expect(world.verify).not.toHaveBeenCalled();
     // Nothing of the account is stored: no request, no verification, the waiver still open.
-    expect(count("SELECT COUNT(*) AS n FROM world_requests WHERE tenant_id = ?", UNLISTED)).toBe(0);
-    expect(s.store.findByTenant(UNLISTED, worldDeps.cfg.action)).toBeUndefined();
+    const unlisted = accountOf(UNLISTED);
+    expect(count("SELECT COUNT(*) AS n FROM world_requests WHERE tenant_id = ?", unlisted)).toBe(0);
+    expect(s.store.findByTenant(unlisted, worldDeps.cfg.action)).toBeUndefined();
     expect(
-      count("SELECT COUNT(*) AS n FROM guardian_verifications WHERE tenant_id = ?", UNLISTED),
+      count("SELECT COUNT(*) AS n FROM guardian_verifications WHERE tenant_id = ?", unlisted),
     ).toBe(0);
     expect(s.store.listWaivers()).toMatchObject([{ redeemedBy: null, redeemedAt: null }]);
   });
 
   test("a listed account passes the gate at each of the four", async () => {
-    const app = makeApp(listedOnly([LISTED, LISTED_TOO]));
+    const app = makeApp(listedOnly([accountOf(LISTED), accountOf(LISTED_TOO)]));
 
     const requested = await call(app, "POST", "/world-id/request", LISTED);
     expect(requested.status).toBe(200);
-    expect(requested.body.requestId).toBe(`request-${LISTED.slice(-8)}`);
+    expect(requested.body.requestId).toBe(`request-${accountOf(LISTED).slice(-8)}`);
     expect(world.start).toHaveBeenCalledTimes(1);
 
     const context = await call(app, "GET", "/world-id/context", LISTED);
     expect(context.status).toBe(200);
-    expect(context.body.signal).toBe(LISTED);
+    expect(context.body.signal).toBe(accountOf(LISTED));
 
     const verified = await call(app, "POST", "/world-id/verify", LISTED, { proof: { p: 1 } });
     expect(verified.status).toBe(200);
     expect(verified.body.status).toBe("verified");
-    expect(s.store.findByTenant(LISTED, worldDeps.cfg.action)?.credential).toBe("proof_of_human");
+    expect(s.store.findByTenant(accountOf(LISTED), worldDeps.cfg.action)?.credential).toBe(
+      "proof_of_human",
+    );
 
     // The waiver, by another listed account (a verified one is answered already_verified).
     const waived = await call(app, "POST", "/world-id/waiver", LISTED_TOO, {
@@ -270,8 +280,8 @@ describe("the routes that start a verification", () => {
     for (const [label, access, starter, waiving] of cases) {
       const app = makeApp(access);
       for (const [method, path, body] of starts(waiverCode(label.replace(" ", "-")))) {
-        const tenantId = path === "/world-id/waiver" ? waiving : starter;
-        const res = await call(app, method, path, tenantId, body);
+        const wallet = path === "/world-id/waiver" ? waiving : starter;
+        const res = await call(app, method, path, wallet, body);
         expect(res.status, `${path} ${label}`).toBe(200);
       }
     }
@@ -281,12 +291,12 @@ describe("the routes that start a verification", () => {
   });
 
   test("GET /world-id/me and GET /world-id/status/:id are not gated", async () => {
-    const isListed = vi.fn(listedOnly([LISTED]).isListed);
+    const isListed = vi.fn(listedOnly([accountOf(LISTED)]).isListed);
     const app = makeApp({ required: true, isListed });
     // A request the account made before it was removed from the list.
     s.store.createRequest({
       requestId: "request-before-removal",
-      tenantId: UNLISTED,
+      tenantId: accountOf(UNLISTED),
       action: worldDeps.cfg.action,
       createdAt: T0,
       expiresAt: T0 + 600_000,
@@ -307,12 +317,17 @@ describe("the routes that start a verification", () => {
 describe("the attestation routes", () => {
   test("GET /world-id/attest/context and POST /world-id/attest/verify do not read the list: with the list on, an account with no World ID row is answered 403 guardian_not_verified at both and nothing is stored; one verified before it was taken off the list still attests", async () => {
     worldDeps = { ...worldDeps, cfg: { ...worldDeps.cfg, attestAction: "attest-example" } };
-    // The list itself, so an account can be put on it and taken off it.
+    // The list itself, so an account can be put on it and taken off it, read as the API reads it:
+    // through the wallets of the account.
     const list = new SqliteAccessListRepository(db);
-    const isListed = vi.fn((address: string) => list.isListed(address));
+    const gate = accessDepsOf(true, list, new SqliteAccountRepository(db));
+    const isListed = vi.fn((accountId: string) => gate.isListed(accountId));
     const app = makeApp({ required: true, isListed });
-    const attestations = (tenantId: Address) =>
-      count("SELECT COUNT(*) AS n FROM guardian_attestations WHERE tenant_id = ?", tenantId);
+    const attestations = (wallet: Address) =>
+      count(
+        "SELECT COUNT(*) AS n FROM guardian_attestations WHERE tenant_id = ?",
+        accountOf(wallet),
+      );
 
     // No World ID row: refused at both, before World is asked.
     const context = await call(app, "GET", "/world-id/attest/context", UNLISTED);
@@ -340,13 +355,13 @@ describe("the attestation routes", () => {
       osUser: "deploy",
     });
     expect(list.isListed(TAKEN_OFF)).toBe(false);
-    expect(s.store.findByTenant(TAKEN_OFF, worldDeps.cfg.action)).toBeDefined();
+    expect(s.store.findByTenant(accountOf(TAKEN_OFF), worldDeps.cfg.action)).toBeDefined();
     isListed.mockClear();
 
     // A World ID already on record, the account not on the list: it adds to what exists.
     const kept = await call(app, "GET", "/world-id/attest/context", TAKEN_OFF);
     expect(kept.status).toBe(200);
-    expect(kept.body.signal).toBe(TAKEN_OFF);
+    expect(kept.body.signal).toBe(accountOf(TAKEN_OFF));
     const attested = await call(app, "POST", "/world-id/attest/verify", TAKEN_OFF, {
       proof: { example: "proof" },
     });

@@ -19,6 +19,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import type { ExternalRecordAnswer } from "../../src/trackRecord/read";
 import type { ExternalRecordView } from "../../src/trackRecord/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 // Anvil's published test accounts, never real.
@@ -71,6 +72,7 @@ function makeApp(externalRecord?: ExternalRecordDeps) {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,
@@ -103,14 +105,15 @@ async function login(app: ReturnType<typeof buildApiApp>, acct = account) {
   return body.token as string;
 }
 
-function seed(tenant: string, key: string, agentId: string | null = "895447") {
+function seed(wallet: string, key: string, agentId: string | null = "895447") {
+  const tenant = signedInAccountOf(db, wallet);
   const id = `${tenant}:${key}`;
   repo.upsert({
     idempotencyKey: id,
     name: "A",
     status: agentId ? "bound" : "pending",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenant as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: null,
     amendmentDelay: "0",
     ein: "",
@@ -146,9 +149,11 @@ async function get(app: ReturnType<typeof buildApiApp>, id: string, token: strin
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  for (const who of [account, otherAccount]) await signInAs(sessionDepsOf(db), who, "s");
   repo = new SqliteEntityRepository(db);
   clock = Date.parse("2026-11-03T10:00:00Z");
   // The session token's expiry is signed from the injected clock, but the bearer check verifies
@@ -188,7 +193,9 @@ describe("GET /entities/:id/external-record", () => {
   test("an unknown entity is 404", async () => {
     const app = makeApp(stub([{ view: VIEW, definitive: true }]));
     const token = await login(app);
-    expect((await get(app, `${account.address}:nope`, token)).status).toBe(404);
+    expect((await get(app, `${signedInAccountOf(db, account.address)}:nope`, token)).status).toBe(
+      404,
+    );
   });
 
   test("an entity with no identity yet is 409 not_ready", async () => {

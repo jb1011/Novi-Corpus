@@ -12,6 +12,7 @@
  */
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { companyForAgentsUnavailableMessage } from "../../src/custody";
@@ -26,7 +27,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { startMcpTestClient } from "./helpers";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
@@ -41,9 +42,13 @@ let db: Database.Database;
 let parties: SqliteFormationPartyRepository;
 let companies: SqliteCompanyRepository;
 let apiKeys: SqliteApiKeyStore;
-beforeEach(() => {
+/** The account the tenant's wallet signed in to. */
+let accountId: AccountId;
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallet signs in first: its parties and companies are under the account it opens.
+  ({ accountId } = await signInAs(sessionDepsOf(db), { address: TENANT }));
   parties = new SqliteFormationPartyRepository(db);
   companies = new SqliteCompanyRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
@@ -104,7 +109,7 @@ function buildTestApp(over: Partial<ApiDeps> = {}) {
 /** A responsible party of the tenant's, as `create_formation_party` would have registered it. */
 function newParty(): string {
   return parties.create({
-    tenantId: TENANT,
+    tenantId: accountId,
     legalFirstName: "Ada",
     legalLastName: "Lovelace",
     email: "ada@example.com",
@@ -126,7 +131,7 @@ async function withClient<T>(
   fn: (c: Awaited<ReturnType<typeof startMcpTestClient>>["client"]) => Promise<T>,
   over: Partial<ApiDeps> = {},
 ): Promise<T> {
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const { key } = apiKeys.mint({ accountId, wallet: TENANT }, { capability: "provision" });
   const { client, close } = await startMcpTestClient(buildTestApp(over), key);
   try {
     return await fn(client);
@@ -148,9 +153,9 @@ test("create_company refuses `for` by name, whatever its value, and creates noth
       expect(textOf(res), value).toBe(LEGAL_BODY_SENTENCES.create_company_agents_only);
     }
   });
-  expect(companies.listByTenant(TENANT)).toHaveLength(0);
+  expect(companies.listByTenant(accountId)).toHaveLength(0);
   // The party is not spent: the same person can still be filed under a company.
-  expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
+  expect(parties.findOwned(accountId, partyId)!.companyId).toBeNull();
 });
 
 test("create_company without `for` creates a company for agents, and an unknown argument is still let through", async () => {
@@ -188,9 +193,9 @@ test("on a deployment without the full product the tool answers the fixed senten
     text: companyForAgentsUnavailableMessage(),
     isError: true,
   });
-  expect(companies.listByTenant(TENANT)).toHaveLength(0);
+  expect(companies.listByTenant(accountId)).toHaveLength(0);
   // The party is not spent: the same person can still be filed under a company for a legal body.
-  expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
+  expect(parties.findOwned(accountId, partyId)!.companyId).toBeNull();
 });
 
 test("create_company holds the purpose to doola's 50-character limit, says so, and refuses in the REST sentence", async () => {
@@ -214,7 +219,7 @@ test("create_company holds the purpose to doola's 50-character limit, says so, a
     expect(isError(refused)).toBe(true);
     expect(textOf(refused)).toBe(businessPurposeTooLongMessage(PURPOSE_MAX_LENGTH));
     expect(textOf(refused)).toBe("businessPurpose is longer than 50 characters");
-    expect(companies.listByTenant(TENANT)).toHaveLength(0);
+    expect(companies.listByTenant(accountId)).toHaveLength(0);
 
     const exactly = "y".repeat(PURPOSE_MAX_LENGTH);
     const ok = await c.callTool({

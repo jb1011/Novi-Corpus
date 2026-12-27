@@ -26,6 +26,7 @@ import {
   toHex,
 } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { PreparedPlatformTx } from "../../src/adapters/arc/arcAdapter";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { loadConfig } from "../../src/config/env";
@@ -48,7 +49,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import type { ScreeningDeps } from "../../src/screening/wiring";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -69,7 +70,6 @@ import {
   customerCompany,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. #2 and #3 are verified
@@ -155,6 +155,9 @@ afterEach(() => {
   db.close();
 });
 
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
 /** The order doors' deps of a sandbox deployment, with room in every throttle and every cap. */
 function orderDeps(over: Partial<LegalBodyOrderDeps> = {}): LegalBodyOrderDeps {
   return legalBodyOrderDeps(s, { maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50, ...over });
@@ -188,18 +191,29 @@ function rowOf(id: string): LegalBodyRecord {
   return row;
 }
 
-/** A draft of `who`, placed through the order door for a checked company of its own. */
-function draft(who: Address, orders: Partial<LegalBodyOrderDeps> = {}): LegalBodyRecord {
-  const companyId = customerCompany(s, who, {
+/** A draft of `who`, placed through the order door for a checked company of its own: under
+ *  `account`, the legacy id of `who` unless given. */
+function draft(
+  who: Address,
+  orders: Partial<LegalBodyOrderDeps> = {},
+  account: AccountId = acct(who),
+): LegalBodyRecord {
+  const companyId = customerCompany(s, account, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(orderDeps(orders), legacyCaller(who), { companyId }).id);
+  return rowOf(
+    createOrder(orderDeps(orders), { accountId: account, wallet: who }, { companyId }).id,
+  );
 }
 
 /** The draft reserved through the repository, for an identity of its own that `owner` holds. The
  *  signature is a placeholder: nothing here checks it. */
-function reserved(who: Address, orders: Partial<LegalBodyOrderDeps> = {}): LegalBodyRecord {
-  const id = draft(who, orders).legalBodyId;
+function reserved(
+  who: Address,
+  orders: Partial<LegalBodyOrderDeps> = {},
+  account: AccountId = acct(who),
+): LegalBodyRecord {
+  const id = draft(who, orders, account).legalBodyId;
   const n = ++agents;
   expect(
     s.repo.reserve(id, {
@@ -218,8 +232,12 @@ function reserved(who: Address, orders: Partial<LegalBodyOrderDeps> = {}): Legal
 
 /** The body created on chain a minute ago: the order is `deployed`, and only the pointer is
  *  missing. */
-function deployed(who: Address, orders: Partial<LegalBodyOrderDeps> = {}): LegalBodyRecord {
-  const id = reserved(who, orders).legalBodyId;
+function deployed(
+  who: Address,
+  orders: Partial<LegalBodyOrderDeps> = {},
+  account: AccountId = acct(who),
+): LegalBodyRecord {
+  const id = reserved(who, orders, account).legalBodyId;
   expect(
     s.repo.markDeployed(id, {
       txHash: keccak256(toHex(`create-${id}`)),
@@ -229,8 +247,9 @@ function deployed(who: Address, orders: Partial<LegalBodyOrderDeps> = {}): Legal
   return rowOf(id);
 }
 
-/** The tenant's gas-seed events across all its orders, counted by kind. */
-const seedCounts = (who: Address) => ({
+/** The tenant's gas-seed events across all its orders, counted by kind: `who` is the account, or
+ *  a wallet whose legacy id it is. */
+const seedCounts = (who: string) => ({
   requested: s.repo.countEventsByTenant(who, "gas_seed_requested"),
   seeded: s.repo.countEventsByTenant(who, "gas_seeded"),
 });
@@ -784,6 +803,7 @@ function makeApp(d: GasSeedDeps) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -810,9 +830,22 @@ function makeApp(d: GasSeedDeps) {
 }
 
 describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
+  /** The account each signer signed in to before each case: its human record (a nullifier of its
+   *  own) and its orders are made under it. */
+  let guardianAccount: AccountId;
+  let strangerAccount: AccountId;
+  let waivedAccount: AccountId;
+  beforeEach(async () => {
+    guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+    strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+    waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+    recordHuman(s.store, guardianAccount, "5011", Date.now());
+    recordHuman(s.store, strangerAccount, "5012", Date.now());
+    recordHuman(s.store, waivedAccount, "5013", Date.now(), "waiver");
+  });
   test("seeds the owner and answers 200 with the hash; off, it answers 409 gas_seed_disabled", async () => {
-    const row = deployed(tenant);
-    const token = await sessionOf(guardian);
+    const row = deployed(tenant, {}, guardianAccount);
+    const token = await tokenOf(guardian);
 
     const off = await answerOf(
       await call(makeApp(seedDeps({ amountWei: 0n })), "POST", gasSeedPath(row.legalBodyId), token),
@@ -838,12 +871,12 @@ describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
   });
 
   test("a waiver tenant is refused with 403, another tenant's order is the uniform 404, a caller with no session is a 401, and nobody is seeded", async () => {
-    const row = deployed(tenant);
+    const row = deployed(tenant, {}, guardianAccount);
     // The waiver's own order is written through the repository: no door would make one.
     const own = s.repo.create({
-      tenantId: acct(waived.address),
+      tenantId: waivedAccount,
       guardian: waived.address,
-      companyId: customerCompany(s, waived.address, { filingNumber: "TEST-9001" }),
+      companyId: customerCompany(s, waivedAccount, { filingNumber: "TEST-9001" }),
       chainId: CHAIN_ID,
       factory: FACTORY,
       amendmentDelay: 172_800,
@@ -851,13 +884,11 @@ describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
     const app = makeApp(seedDeps());
 
     expect(
-      await answerOf(
-        await call(app, "POST", gasSeedPath(own.legalBodyId), await sessionOf(waived)),
-      ),
+      await answerOf(await call(app, "POST", gasSeedPath(own.legalBodyId), await tokenOf(waived))),
     ).toMatchObject({ status: 403, body: { error: { code: "waiver_not_accepted" } } });
     expect(
       await answerOf(
-        await call(app, "POST", gasSeedPath(row.legalBodyId), await sessionOf(stranger)),
+        await call(app, "POST", gasSeedPath(row.legalBodyId), await tokenOf(stranger)),
       ),
     ).toMatchObject({
       status: 404,
@@ -867,14 +898,14 @@ describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
 
     expect(ownerChain.readCode).not.toHaveBeenCalled();
     expect(ownerChain.sendPrepared).not.toHaveBeenCalled();
-    for (const who of [tenant, other, waived.address])
+    for (const who of [guardianAccount, strangerAccount, waivedAccount])
       expect(seedCounts(who)).toEqual({ requested: 0, seeded: 0 });
   });
 
   test("a balance read that throws an error carrying a URL answers 503 chain_unavailable, with no http in the answer or the log, and records nothing", async () => {
-    const row = deployed(tenant);
+    const row = deployed(tenant, {}, guardianAccount);
     ownerChain.readBalance.mockRejectedValue(new TransportFailure());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     lines.length = 0;
 
     const res = await answerOf(
@@ -897,7 +928,7 @@ describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
       }),
     ]);
     expect(lines.join("\n")).not.toContain("http");
-    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
+    expect(seedCounts(guardianAccount)).toEqual({ requested: 0, seeded: 0 });
     expect(ownerChain.sendPrepared).not.toHaveBeenCalled();
   });
 });
@@ -935,8 +966,9 @@ describe("the account's hold", () => {
     };
   });
 
-  /** An undecided hit on the identity's owner, written under `who` by a re-check: `who` is held. */
-  const hold = (who: Address) =>
+  /** An undecided hit on the identity's owner, written under the account `who` (or a wallet whose
+   *  legacy id it is) by a re-check: `who` is held. */
+  const hold = (who: string) =>
     screening.repo.appendScreened({
       tenantId: who,
       kind: "wallet",
@@ -1092,14 +1124,16 @@ describe("the account's hold", () => {
   });
 
   test("the door answers a held account 409 with the code and the sentence, on a sandbox with the test switch on", async () => {
-    const row = deployed(tenant);
-    hold(tenant);
+    // The guardian signs in first: its human record (a nullifier of its own), its order and the
+    // hold are under the account it gets.
+    const { token, accountId } = await signInAs(sessionDepsOf(db), guardian);
+    recordHuman(s.store, accountId, "5011", Date.now());
+    const row = deployed(tenant, {}, accountId);
+    hold(accountId);
     const app = makeApp(seedDeps({}, { screening: { ...screening, environment: "sandbox" } }));
 
     expect(
-      await answerOf(
-        await call(app, "POST", gasSeedPath(row.legalBodyId), await sessionOf(guardian)),
-      ),
+      await answerOf(await call(app, "POST", gasSeedPath(row.legalBodyId), token)),
     ).toMatchObject({
       status: 409,
       body: {
@@ -1111,7 +1145,7 @@ describe("the account's hold", () => {
     });
     expect(ownerChain.readCode).not.toHaveBeenCalled();
     expect(ownerChain.sendPrepared).not.toHaveBeenCalled();
-    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
+    expect(seedCounts(accountId)).toEqual({ requested: 0, seeded: 0 });
   });
 });
 

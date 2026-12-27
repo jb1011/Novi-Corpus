@@ -13,12 +13,15 @@ export function newExceptionReference(): string {
 }
 
 /** `SqliteWorldStore.findByTenant`'s query: an exception record counts only while an entry with its
- *  account and its reference has no removal. */
+ *  reference has no removal and names a wallet the record's account holds or held, read from the
+ *  wallet table (`account_wallets`, ended rows included). The list names wallets, the record an
+ *  account: an entry naming a wallet of another account serves nothing. */
 const FIND_BY_TENANT_SQL = `SELECT v.* FROM guardian_verifications v
  WHERE v.tenant_id = ? AND v.action = ?
    AND (v.credential IS NOT '${EXCEPTION_CREDENTIAL}'
         OR EXISTS (SELECT 1 FROM world_id_exceptions e
-                    WHERE e.address = v.tenant_id AND e.reference = v.nullifier
+                     JOIN account_wallets w ON lower(w.wallet) = lower(e.address)
+                    WHERE lower(w.account_id) = lower(v.tenant_id) AND e.reference = v.nullifier
                       AND e.removed_at IS NULL))
  ORDER BY v.verified_at DESC LIMIT 1`;
 
@@ -262,10 +265,12 @@ export class SqliteWorldStore implements WorldStore {
   }
 
   /** The account's latest record for `action`. An exception record (`EXCEPTION_CREDENTIAL`) whose
-   *  list entry is not active is not served: removed, never added, or under another account or
-   *  reference, it is as if absent, and the account's latest other record is served in its place.
-   *  So every reader of the human record follows the list. The query reads `world_id_exceptions`,
-   *  so it needs a migrated database. */
+   *  list entry is not active is not served: removed, never added, under another reference, or
+   *  naming a wallet the account never held, it is as if absent, and the account's latest other
+   *  record is served in its place. While the entry is active and names a wallet the account
+   *  holds or held (a wallet retired since included), it is served. So every reader of the human
+   *  record follows the list. The query reads `world_id_exceptions` and `account_wallets`, so it
+   *  needs a migrated database. */
   findByTenant(tenantId: string, action: string): GuardianVerification | undefined {
     return this.toVerification(
       this.db.prepare(FIND_BY_TENANT_SQL).get(tenantId, action) as

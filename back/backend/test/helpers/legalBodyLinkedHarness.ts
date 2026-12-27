@@ -20,11 +20,13 @@ import {
   legalBodyAbi,
   mockIdentityRegistryAbi,
 } from "../../src/abis/generated";
+import type { AccountId } from "../../src/accounts/accountId";
+import type { Caller } from "../../src/accounts/caller";
 import {
   assertLegalBodyContractFacts,
   assertStartVersionOffered,
 } from "../../src/adapters/arc/bootVerify";
-import { signSession } from "../../src/auth/session";
+import type { SessionStores } from "../../src/auth/session";
 import { anvilChain } from "../../src/chains";
 import {
   type CustomerCompanyDeps,
@@ -45,7 +47,7 @@ import type {
 } from "../../src/persistence/companyCheckRepository";
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { addDays, wyomingDate } from "../../src/util/wyomingCalendar";
-import { legacyCaller } from "./accounts";
+import { JWT_SECRET, signInAs } from "./accounts";
 import { recordHuman } from "./customerCompanyFixtures";
 import { A } from "./grantFixtures";
 import { type Json, type RequestTarget, answerOf, call } from "./legalBodyFixtures";
@@ -86,7 +88,8 @@ export function keyAt(addressIndex: number): PrivateKeyAccount {
   return privateKeyToAccount(toHex(privateKey));
 }
 
-export const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
+/** The session secret of the files' apps: the tests' own. */
+export { JWT_SECRET };
 /** The name every guardian here declares for its company. */
 export const COMPANY_NAME = "Example Test Holdings LLC";
 /** The Charter pair, by its agreement's version, as a deployment names it: the Charter of the
@@ -115,6 +118,8 @@ export interface LinkedHarness {
   tick: () => Promise<void>;
   checks: CompanyCheckRepository;
   store: SqliteWorldStore;
+  /** The accounts and the sessions the app reads: a guardian signs in through them. */
+  sessionStores: SessionStores;
   customerDeps: CustomerCompanyDeps;
   /** The clock the app, the sweeper and the chain adapter share, in milliseconds. */
   now: () => number;
@@ -123,6 +128,8 @@ export interface LinkedHarness {
 export interface Guardian {
   account: PrivateKeyAccount;
   address: Address;
+  /** The account its sign-in found or opened: its rows are under it. */
+  accountId: AccountId;
   /** A session for the order doors. */
   token: string;
   companyId: string;
@@ -227,9 +234,10 @@ export function recordPassedCheck(
 }
 
 /**
- * A guardian of its own: the key at `index`, a verified human in the World store, and a customer
- * company declared through the company functions with the guardian's signed statement, then
- * checked as the operator records a passed check with `filings`.
+ * A guardian of its own: the key at `index`, signed in first (its account found or opened, its
+ * session for the order doors), a verified human in the World store under that account, and a
+ * customer company declared through the company functions with the guardian's signed statement,
+ * then checked as the operator records a passed check with `filings`.
  */
 export async function newGuardian(
   h: LinkedHarness,
@@ -237,12 +245,14 @@ export async function newGuardian(
   filings: CheckedFilings = {},
 ): Promise<Guardian> {
   const account = keyAt(index);
-  recordHuman(h.store, account.address, String(5_000 + index), h.now());
+  const { accountId, token } = await signInAs(h.sessionStores, account);
+  const caller: Caller = { accountId, wallet: account.address };
+  recordHuman(h.store, accountId, String(5_000 + index), h.now());
 
   const cc = h.customerDeps;
   const filingNumber = `TEST-${String(index).padStart(4, "0")}`;
   const declared = { companyName: COMPANY_NAME, filingNumber, synthetic: true };
-  const { fields } = prepareCustomerStatement(cc, legacyCaller(account.address), declared);
+  const { fields } = prepareCustomerStatement(cc, caller, declared);
   const issuedAt = BigInt(Math.floor(h.now() / 1_000));
   const statement = statementTypedDataWire(
     cc.chainId,
@@ -250,21 +260,14 @@ export async function newGuardian(
     buildStatementMessage(fields, cc.text, issuedAt),
   );
   const signature = await account.signTypedData(JSON.parse(JSON.stringify(statement)));
-  const { companyId, created } = await createCustomerCompany(cc, legacyCaller(account.address), {
+  const { companyId, created } = await createCustomerCompany(cc, caller, {
     ...declared,
     issuedAt: issuedAt.toString(),
     signature,
   });
   expect(created).toBe(true);
   recordPassedCheck(h, companyId, filingNumber, filings);
-
-  const { token } = await signSession(
-    account.address,
-    JWT_SECRET,
-    3_600,
-    Math.floor(Date.now() / 1_000),
-  );
-  return { account, address: account.address, token, companyId, filingNumber };
+  return { account, address: account.address, accountId, token, companyId, filingNumber };
 }
 
 /** The identity id the registry minted in this receipt. */

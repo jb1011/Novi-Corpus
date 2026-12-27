@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { newAccountId } from "../../src/accounts/accountId";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, legacyCaller, seedLegacyAccount } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const OTHER = "0x000000000000000000000000000000000000000B";
@@ -15,6 +15,9 @@ let store: SqliteApiKeyStore;
 beforeEach(() => {
   db = openDatabase(":memory:");
   migrate(db);
+  // A key counts only while its wallet is current in its account: TENANT's account of before, as
+  // the backfill writes it.
+  seedLegacyAccount(db, TENANT);
   store = new SqliteApiKeyStore(db);
 });
 afterEach(() => db.close());
@@ -114,8 +117,11 @@ test("list() defaults a legacy NULL capability row to 'spend'", () => {
 });
 
 test("a key minted for a caller verifies with that caller's account and wallet", () => {
-  const accountId = newAccountId();
   const wallet = getAddress("0x000000000000000000000000000000000000c0de");
+  // A new-style account holding the wallet, opened as a first sign-in opens one.
+  const opened = new SqliteAccountRepository(db).openForSignIn(wallet, Date.now());
+  if ("refused" in opened) throw new Error("the wallet was refused");
+  const { accountId } = opened.account;
   const { id, key } = store.mint({ accountId, wallet }, { label: "laptop" });
   expect(store.verify(key)).toEqual({
     tenantId: accountId,

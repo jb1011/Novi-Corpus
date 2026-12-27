@@ -55,6 +55,12 @@ export interface AccountRepository {
   wallets(accountId: string): AccountWallet[];
   currentWallets(accountId: string): AccountWallet[];
   holdsCurrent(accountId: string, wallet: string): boolean;
+  /**
+   * True when the wallet's latest row ended as `retired` or `recovery`: tied to that account for
+   * good, it no longer signs in. A current wallet, one whose account was closed, one never held,
+   * or a value that is not an address: false.
+   */
+  isRetired(wallet: string): boolean;
   /** The account of a wallet that signs in: found, or opened with this wallet as its first. */
   openForSignIn(
     wallet: Address,
@@ -188,6 +194,15 @@ export class SqliteAccountRepository implements AccountRepository {
     const key = walletKey(wallet);
     if (id === null || key === null) return false;
     return this.stmts.holds.get(id, key) !== undefined;
+  }
+
+  isRetired(wallet: string): boolean {
+    const key = walletKey(wallet);
+    if (key === null) return false;
+    const latest = this.stmts.latest.get(key) as WalletRow | undefined;
+    return (
+      latest !== undefined && latest.ended_at !== null && latest.end_reason !== "account_closed"
+    );
   }
 
   openForSignIn(

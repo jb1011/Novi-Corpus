@@ -21,9 +21,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
-import { signSession } from "../../src/auth/session";
 import {
   type CustomerCompanyDeps,
   type CustomerCompanyInput,
@@ -46,7 +46,7 @@ import { ensureScreened, withScreening } from "../../src/screening/screen";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
-import { legacyCaller } from "../helpers/accounts";
+import { JWT_SECRET, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   APPROVED,
@@ -68,7 +68,6 @@ import {
 } from "../helpers/legalBodyFixtures";
 
 const DAY = 24 * 60 * 60 * 1000;
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 
 /** The Guardian: anvil's published account #2, a test key. */
 const guardian = ANVIL_ACCOUNT_2;
@@ -432,6 +431,20 @@ describe("the order", () => {
 // ── the routes ───────────────────────────────────────────────────────────────────────────────
 
 describe("the routes", () => {
+  /** The World row's nullifier of the account the Guardian signs in to: one nullifier is one
+   *  tenant's, and the account of before holds `NULLIFIER`. */
+  const SIGNED_IN_NULLIFIER = "6002";
+  /** The account the Guardian signed in to, and its session. */
+  let accountId: AccountId;
+  let token: string;
+
+  // The Guardian signs in first: its World row, its companies and its checks are under the
+  // account it opens.
+  beforeEach(async () => {
+    ({ accountId, token } = await signInAs(sessionDepsOf(s.db), guardian));
+    recordHuman(s.store, accountId, SIGNED_IN_NULLIFIER, clock.now);
+  });
+
   function app() {
     return buildApiApp({
       webOrigin: "*",
@@ -439,12 +452,12 @@ describe("the routes", () => {
       companies: s.companies,
       customerCompanies: declaredDeps(),
       legalBodyOrders: orderDeps(),
+      ...sessionDepsOf(s.db),
       // biome-ignore lint/suspicious/noExplicitAny: the app deps are wider than this file needs
     } as any);
   }
 
   async function post(application: ReturnType<typeof app>, path: string, body: object) {
-    const { token } = await signSession(T, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
     return application.request(path, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -482,7 +495,7 @@ describe("the routes", () => {
     // Fifty names asked at the doors within the day, as the checks would have written them.
     for (let i = 0; i < 50; i += 1)
       screening.repo.appendScreened({
-        tenantId: T,
+        tenantId: accountId,
         kind: "company_name",
         key: `example asked ${i} holdings llc`,
         moment: "door",
@@ -507,11 +520,14 @@ describe("the routes", () => {
   });
 
   test("POST /legal-body-orders runs the order through its two passes", async () => {
-    const companyId = checkedCompany();
+    const companyId = customerCompany(s, accountId, {
+      companyName: TYPED.companyName,
+      humanNullifier: SIGNED_IN_NULLIFIER,
+    });
     const res = await post(app(), "/legal-body-orders", { companyId });
     expect(res.status).toBe(201);
     expect([fake.wallets.calls, fake.names.calls]).toEqual([1, 1]);
-    expect(s.repo.listByTenant(T)).toHaveLength(1);
+    expect(s.repo.listByTenant(accountId)).toHaveLength(1);
   });
 });
 

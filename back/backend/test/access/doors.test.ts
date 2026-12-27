@@ -54,7 +54,7 @@ import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
 import { TaskTracker } from "../../src/util/taskTracker";
 import { listedOnly } from "../helpers/accessFixtures";
-import { legacyCaller } from "../helpers/accounts";
+import { legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -81,7 +81,6 @@ import {
   legalBodyOrderDeps,
   legalTextsWithStatus,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { clearScreening, runWithClearChecks } from "../helpers/screeningFixtures";
 
@@ -152,13 +151,14 @@ afterEach(() => {
   s.db.close();
 });
 
-/** The account is a real human with a passed identity record. */
-function verified(account: Address): void {
-  recordHuman(s.store, account, NULLIFIER[account]!, clock.now - DAY);
+/** The account of `wallet` (its legacy id unless `account` is given) is a real human with a
+ *  passed identity record. */
+function verified(wallet: Address, account: string = wallet): void {
+  recordHuman(s.store, account, NULLIFIER[wallet]!, clock.now - DAY);
   recordIdentity(identityRepo, account, {
     at: clock.now - 30 * DAY,
     expiresAt: clock.now + 3 * 365 * DAY,
-    nullifier: NULLIFIER[account]!,
+    nullifier: NULLIFIER[wallet]!,
   });
 }
 
@@ -238,7 +238,7 @@ async function productionBody(signer: Signer): Promise<CustomerCompanyInput> {
 }
 
 /** A party of the account, written straight to its table. */
-function newParty(tenantId: Address): string {
+function newParty(tenantId: string): string {
   return parties.create({
     tenantId,
     legalFirstName: "Ada",
@@ -634,6 +634,7 @@ function appOf(access: AccessDeps | undefined, doors: Partial<ApiDeps>) {
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(s.db),
     repo: new SqliteEntityRepository(s.db),
     companies: s.companies,
     apiKeys: new SqliteApiKeyStore(s.db),
@@ -644,26 +645,29 @@ function appOf(access: AccessDeps | undefined, doors: Partial<ApiDeps>) {
 
 describe("a removed account", () => {
   test("a removed account: its next new request is refused at the four doors, while its company's party is edited and its order read without the list", async () => {
-    verified(LISTED);
-    const listed = listedOnly([LISTED]);
+    // The account signs in first, and everything of it is made under the account it gets.
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), LISTED_SIGNER);
+    const caller = { accountId, wallet: LISTED };
+    verified(LISTED, accountId);
+    const listed = listedOnly([accountId]);
 
     // While listed: a declared company, checked, and an order for it; a formed company.
     const declared = declaredDeps(listed);
-    const { companyId: declaredId } = await withScreening(declared.screening, LISTED, async () =>
-      createCustomerCompany(declared, legacyCaller(LISTED), await productionBody(LISTED_SIGNER)),
+    const { companyId: declaredId } = await withScreening(declared.screening, accountId, async () =>
+      createCustomerCompany(declared, caller, await productionBody(LISTED_SIGNER)),
     );
     appendCheck(s.checks, declaredId, "passed");
     const ordered = orderDeps(listed);
-    const order = await withScreening(ordered.screening, LISTED, () =>
-      createOrder(ordered, legacyCaller(LISTED), { companyId: declaredId }),
+    const order = await withScreening(ordered.screening, accountId, () =>
+      createOrder(ordered, caller, { companyId: declaredId }),
     );
     const formedWhileListed = formedDeps(listed);
-    const party = createFormationParty(formedWhileListed, LISTED, {
+    const party = createFormationParty(formedWhileListed, accountId, {
       parsed: FormationPartySchema.parse(PARTY),
     });
     if (!("partyId" in party)) throw new Error(party.error);
-    const formed = await withScreening(formedWhileListed.screening, LISTED, () =>
-      createCompany(formedWhileListed, legacyCaller(LISTED), formedIntake(party.partyId)),
+    const formed = await withScreening(formedWhileListed.screening, accountId, () =>
+      createCompany(formedWhileListed, caller, formedIntake(party.partyId)),
     );
     if (!("companyId" in formed)) throw new Error(formed.error);
 
@@ -672,37 +676,29 @@ describe("a removed account", () => {
     const removed: AccessDeps = { required: true, isListed };
 
     expect(
-      thrown(() => prepareCustomerStatement(declaredDeps(removed), legacyCaller(LISTED), TYPED)),
+      thrown(() => prepareCustomerStatement(declaredDeps(removed), caller, TYPED)),
     ).toMatchObject(REFUSED);
     await expect(
-      createCustomerCompany(
-        declaredDeps(removed),
-        legacyCaller(LISTED),
-        await productionBody(LISTED_SIGNER),
-      ),
+      createCustomerCompany(declaredDeps(removed), caller, await productionBody(LISTED_SIGNER)),
     ).rejects.toMatchObject(REFUSED);
     expect(
-      thrown(() =>
-        createOrder(orderDeps(removed), legacyCaller(LISTED), { companyId: declaredId }),
-      ),
+      thrown(() => createOrder(orderDeps(removed), caller, { companyId: declaredId })),
+    ).toMatchObject(REFUSED);
+    expect(
+      thrown(() => createCompany(formedDeps(removed), caller, formedIntake(newParty(accountId)))),
     ).toMatchObject(REFUSED);
     expect(
       thrown(() =>
-        createCompany(formedDeps(removed), legacyCaller(LISTED), formedIntake(newParty(LISTED))),
-      ),
-    ).toMatchObject(REFUSED);
-    expect(
-      thrown(() =>
-        createFormationParty(formedDeps(removed), LISTED, {
+        createFormationParty(formedDeps(removed), accountId, {
           parsed: FormationPartySchema.parse(PARTY),
         }),
       ),
     ).toMatchObject(REFUSED);
-    expect(s.repo.listByTenant(LISTED)).toHaveLength(1);
+    expect(s.repo.listByTenant(accountId)).toHaveLength(1);
 
     // What exists goes on as before, and reads nothing of the list.
     isListed.mockClear();
-    const edited = updateCompanyParty(formedDeps(removed), LISTED, formed.companyId, {
+    const edited = updateCompanyParty(formedDeps(removed), accountId, formed.companyId, {
       email: "other@example.com",
       phone: PARTY.phone,
       line1: PARTY.address.line1,
@@ -719,9 +715,7 @@ describe("a removed account", () => {
       legalBodyOrders: orderDeps(removed),
       formation: formationOf(formedDeps(removed)),
     });
-    const read = await answerOf(
-      await call(app, "GET", `/legal-body-orders/${order.id}`, await sessionOf(LISTED_SIGNER)),
-    );
+    const read = await answerOf(await call(app, "GET", `/legal-body-orders/${order.id}`, token));
     expect(read.status).toBe(200);
     expect(read.body.id).toBe(order.id);
     expect(isListed).not.toHaveBeenCalled();

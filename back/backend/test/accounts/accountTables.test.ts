@@ -346,7 +346,7 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
     return stored("api_keys", "owner_tenant");
   },
   "passkeys.owner_tenant": (id) => {
-    new SqlitePasskeyStore(db).store(id, {
+    new SqlitePasskeyStore(db).store(legacyCaller(id), {
       challenge: "Y2hhbGxlbmdl",
       attestation: {
         credentialId: "Y3JlZA",
@@ -362,7 +362,7 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
     return stored("webauthn_challenges", "owner_tenant");
   },
   "link_codes.owner_tenant": (id) => {
-    new SqliteLinkCodeStore(db).issue(id, MS, 300_000);
+    new SqliteLinkCodeStore(db).issue(legacyCaller(id), MS, 300_000);
     return stored("link_codes", "owner_tenant");
   },
   "tenant_first_seen.account_id": (id) => {

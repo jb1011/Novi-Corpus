@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
+import { type AccountId, accountIdFromStored } from "../../src/accounts/accountId";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
-import { signSession } from "../../src/auth/session";
 import type { EmailOutbox } from "../../src/email/outbox";
 import { recordAdoption } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
@@ -39,6 +39,7 @@ import {
   adoptionStatementOfVersion,
   octoberLegalTexts,
 } from "../../src/legalBody/texts/sets";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import {
@@ -73,7 +74,7 @@ import {
   SqliteWorldStore,
   newExceptionReference,
 } from "../../src/persistence/worldStore";
-import { acct } from "./accounts";
+import { JWT_SECRET } from "./accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_4,
@@ -340,19 +341,21 @@ export function passPresenceCheck(
 }
 
 /**
- * An account Novi Corpus admits without World ID, as the operator's add writes it
- * (`addWorldException`), at `atMs` (unix milliseconds): its human record (credential
- * `EXCEPTION_CREDENTIAL`, nullifier a new reference, recorded under production) and its active
- * entry on the list, through the real store and the real list, so the store serves the record as
- * the doors read it. Answers the reference. The label and the reason are an operator's own words,
- * made up.
+ * A person Novi Corpus admits without World ID, as the operator's add writes it
+ * (`addWorldException`), at `atMs` (unix milliseconds): the account of `address` found (ever) or
+ * opened, as the command opens it (`openForOperator`); its human record under that account
+ * (credential `EXCEPTION_CREDENTIAL`, nullifier a new reference, recorded under production); and
+ * its active entry on the list, naming `address`, through the real store and the real list, so the
+ * store serves the record as the doors read it. Answers the reference. The label and the reason
+ * are an operator's own words, made up.
  */
 export function admitWithoutWorldId(s: LegalBodyStores, address: Address, atMs: number): string {
   const reference = newExceptionReference();
+  const { accountId } = new SqliteAccountRepository(s.db).openForOperator(address, atMs).account;
   const recorded = s.store.recordVerification({
     nullifier: reference,
     action: ACTION,
-    tenantId: address,
+    tenantId: accountId,
     issuerSchemaId: null,
     credential: EXCEPTION_CREDENTIAL,
     environment: "production",
@@ -376,22 +379,24 @@ export function admitWithoutWorldId(s: LegalBodyStores, address: Address, atMs: 
 }
 
 /**
- * The account's entry on the list moved to a new reference, with a human record of its own under
- * it, at `atMs`: written straight to the tables, since the operator's commands never make it (the
- * list keeps an account's reference through a removal and a new add). For the rule that a check
- * passed by the exception counts only under the reference it was written for. Answers the new
- * reference.
+ * The entry of `address` on the list moved to a new reference, with a human record of its own
+ * under it, at `atMs`, under the account of `address` (ever): written straight to the tables, since
+ * the operator's commands never make it (the list keeps an entry's reference through a removal
+ * and a new add). For the rule that a check passed by the exception counts only under the
+ * reference it was written for. Answers the new reference.
  */
 export function exceptionUnderNewReference(
   s: LegalBodyStores,
   address: Address,
   atMs: number,
 ): string {
+  const account = new SqliteAccountRepository(s.db).findByWalletEver(address);
+  if (account === undefined) throw new Error("the wallet has no account");
   const reference = newExceptionReference();
   s.store.recordVerification({
     nullifier: reference,
     action: ACTION,
-    tenantId: address,
+    tenantId: account.accountId,
     issuerSchemaId: null,
     credential: EXCEPTION_CREDENTIAL,
     environment: "production",
@@ -542,7 +547,8 @@ export function appendCheck(
 }
 
 /**
- * A company of `owner`, with the checks given (one pass unless told otherwise). A customer company
+ * A company of `owner` (an account id, or a wallet whose legacy id is the account), with the checks
+ * given (one pass unless told otherwise). A customer company
  * carries its declaration, written straight to its table: the statement and its signature are
  * placeholders, since the order doors read only the company's name, its filing number and the
  * version of the wording it was declared under (the October statement's unless told otherwise).
@@ -553,7 +559,7 @@ export function customerCompany(
     declarations: CompanyDeclarationRepository;
     checks: CompanyCheckRepository;
   },
-  owner: Address,
+  owner: Address | AccountId,
   opts: {
     checks?: CompanyCheckResult[];
     companyName?: string;
@@ -582,7 +588,7 @@ export function customerCompany(
   if (provider === CUSTOMER_PROVIDER)
     s.declarations.insert({
       companyId,
-      tenantId: acct(owner),
+      tenantId: accountOf(owner),
       humanNullifier: opts.humanNullifier ?? `nullifier-${companyId}`,
       declarantName: "Novi Sandbox Declarant",
       declarantTitle: "Manager",
@@ -601,6 +607,13 @@ export function customerCompany(
     });
   for (const result of opts.checks ?? ["passed"]) appendCheck(s.checks, companyId, result);
   return companyId;
+}
+
+/** The account id `owner` names: itself, or the legacy id of a wallet. */
+function accountOf(owner: string): AccountId {
+  const id = accountIdFromStored(owner);
+  if (id === null) throw new Error(`${owner} names no account`);
+  return id;
 }
 
 /** A transport failure as a node client throws one: a numeric status and the node's URL. */
@@ -725,12 +738,9 @@ export async function signedLink(
 
 // ── A request to the API ────────────────────────────────────────────────────────────────────
 
-export const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
-
-export async function sessionOf(who: Signer): Promise<string> {
-  const { token } = await signSession(who.address, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
-}
+/** The session secret of the tests' apps (`test/helpers/accounts.ts`); a test signs in with
+ *  `signInAs`. */
+export { JWT_SECRET };
 
 /** What `call` needs of an app: Hono's `request`. */
 export interface RequestTarget {

@@ -89,6 +89,7 @@ import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyReposi
 import { SqliteLegalBodyStatementRepository } from "../../src/persistence/legalBodyStatementRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { addDays, wyomingDate } from "../../src/util/wyomingCalendar";
+import { sessionDepsOf } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { sandboxCustomerCompanyDeps, worldFor } from "../helpers/customerCompanyFixtures";
 import type { Json } from "../helpers/legalBodyFixtures";
@@ -416,6 +417,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: anvilChain.id,
     identityRegistry: stack.registry,
     now,
@@ -466,6 +468,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
       tick: () => sweeper.tick(),
       checks,
       store,
+      sessionStores: sessionDepsOf(db),
       customerDeps,
       now,
     },

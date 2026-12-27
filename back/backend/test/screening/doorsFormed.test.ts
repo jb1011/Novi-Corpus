@@ -20,9 +20,9 @@ import { join } from "node:path";
 import type DatabaseType from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
-import { signSession } from "../../src/auth/session";
 import {
   type CompanyIntakeInput,
   type CreateCompanyDeps,
@@ -65,7 +65,7 @@ import {
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
-import { legacyCaller } from "../helpers/accounts";
+import { JWT_SECRET, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   identityOver,
   recordHuman,
@@ -80,7 +80,6 @@ import { startMcpTestClient } from "../mcp/helpers";
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
 const RING = { current: parsePiiKey(Buffer.alloc(32, 4).toString("base64"), "FORMATION_PII_KEY") };
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 
 /** The Guardian: a key of our own, so a payment can be signed as the served quote asks. */
 const guardian = privateKeyToAccount(`0x${"7".repeat(64)}`);
@@ -235,19 +234,19 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   });
 }
 
-/** The Guardian is a real human with a passed identity record. */
-function everyGateMet(): void {
-  recordHuman(store, T, NULLIFIER, NOW - DAY);
-  recordIdentity(identityRepo, T, {
+/** The Guardian is a real human with a passed identity record, under `tenant`'s account. */
+function everyGateMet(tenant: string = T): void {
+  recordHuman(store, tenant, NULLIFIER, NOW - DAY);
+  recordIdentity(identityRepo, tenant, {
     at: NOW - 30 * DAY,
     expiresAt: NOW + 3 * 365 * DAY,
     nullifier: NULLIFIER,
   });
 }
 
-function newParty(): string {
+function newParty(tenant: string = T): string {
   return parties.create({
-    tenantId: T,
+    tenantId: tenant,
     legalFirstName: "Ada",
     legalLastName: "Example",
     email: "person@example.com",
@@ -293,10 +292,10 @@ function opsLines(): Record<string, unknown>[] {
     .filter((l) => typeof l.opslog === "string");
 }
 
-/** A legal-body company created through the door's two passes, with its quote. */
-async function formedCompany(): Promise<string> {
-  const res = await withScreening(screening, T, () =>
-    createCompany(deps(), legacyCaller(T), formedIntake(newParty())),
+/** A legal-body company of `caller` created through the door's two passes, with its quote. */
+async function formedCompany(caller: Caller = legacyCaller(T)): Promise<string> {
+  const res = await withScreening(screening, caller.accountId, () =>
+    createCompany(deps(), caller, formedIntake(newParty(caller.accountId))),
   );
   if (!("companyId" in res)) throw new Error(res.error);
   return res.companyId;
@@ -654,6 +653,18 @@ describe("the payment", () => {
 // ── the doors as the routes and the tools answer them ───────────────────────────────────────
 
 describe("the routes and the payment tool", () => {
+  /** The account the Guardian signed in to, and its session. */
+  let caller: Caller;
+  let token: string;
+
+  // The Guardian signs in first: its World row, identity record, parties, companies and checks
+  // are under the account it opens.
+  beforeEach(async () => {
+    const signedIn = await signInAs(sessionDepsOf(db), guardian);
+    caller = { accountId: signedIn.accountId, wallet: T };
+    token = signedIn.token;
+  });
+
   function app() {
     const { transaction: _transaction, ...companyDeps } = deps();
     const chain = fakeChain({ blockTimestamp: Math.floor(clock.now / 1000) });
@@ -685,17 +696,17 @@ describe("the routes and the payment tool", () => {
         paymentExecutor: chain.executor,
       },
       now: () => clock.now,
+      ...sessionDepsOf(db),
       // biome-ignore lint/suspicious/noExplicitAny: the app deps are wider than this file needs
     } as any);
   }
 
   async function bearer(): Promise<Record<string, string>> {
-    const { token } = await signSession(T, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
     return { authorization: `Bearer ${token}`, "content-type": "application/json" };
   }
 
   test("POST /companies runs the create through its two passes: 201 when clear, 409 on a possible match", async () => {
-    everyGateMet();
+    everyGateMet(caller.accountId);
     const application = app();
     const post = async (partyId: string) =>
       application.request("/companies", {
@@ -704,7 +715,7 @@ describe("the routes and the payment tool", () => {
         body: JSON.stringify(formedIntake(partyId)),
       });
 
-    const created = await post(newParty());
+    const created = await post(newParty(caller.accountId));
     expect(created.status).toBe(201);
     expect(fake.wallets.calls).toBe(1);
     expect(fake.names.calls).toBe(3);
@@ -712,7 +723,7 @@ describe("the routes and the payment tool", () => {
     // A second company, a name now a possible match: refused with its code and sentence.
     fake.names.hitOn = "Acme Three";
     clock.now = NOW + 2 * DAY;
-    const refused = await post(newParty());
+    const refused = await post(newParty(caller.accountId));
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({
       error: {
@@ -720,12 +731,12 @@ describe("the routes and the payment tool", () => {
         message: LEGAL_BODY_SENTENCES.request_under_review,
       },
     });
-    expect(companies.listByTenant(T)).toHaveLength(1);
+    expect(companies.listByTenant(caller.accountId)).toHaveLength(1);
   });
 
   test("PATCH /companies/:companyId checks the new names before it writes", async () => {
-    everyGateMet();
-    const companyId = await formedCompany();
+    everyGateMet(caller.accountId);
+    const companyId = await formedCompany(caller);
     fake.names.hitOn = "Acme Five";
     const res = await app().request(`/companies/${companyId}`, {
       method: "PATCH",
@@ -744,11 +755,11 @@ describe("the routes and the payment tool", () => {
   });
 
   test("a held payment: REST answers the code, the MCP tool the fixed sentence, and nothing is paid", async () => {
-    everyGateMet();
-    const companyId = await formedCompany();
+    everyGateMet(caller.accountId);
+    const companyId = await formedCompany(caller);
     const signature = await signServed(companyId);
     fake.wallets.hitOn = T;
-    await ensureScreened(screening, T, [{ kind: "wallet", address: T }], "operator");
+    await ensureScreened(screening, caller.accountId, [{ kind: "wallet", address: T }], "operator");
     const application = app();
 
     const rest = await application.request(`/companies/${companyId}/payment/settle`, {
@@ -762,7 +773,7 @@ describe("the routes and the payment tool", () => {
     );
 
     const apiKeys = new SqliteApiKeyStore(db);
-    const { key } = apiKeys.mint(legacyCaller(T), { capability: "provision" });
+    const { key } = apiKeys.mint(caller, { capability: "provision" });
     const mcp = await startMcpTestClient(application, key);
     try {
       const out = (await mcp.client.callTool({

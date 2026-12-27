@@ -29,7 +29,8 @@ import type { ScreeningDeps } from "./wiring";
  *   agent's wallet as the registry names it now, and the pot while a declared note of it is the
  *   body's latest; and, while the account has one such company or body, each wallet the account
  *   holds now, read from the wallet table (`currentWallets`). An account with no wallet there
- *   gets no wallet subject, and the run counts it (`accountsWithoutWallets`). No person is a
+ *   gets no wallet subject, and the run counts it (`accountsWithoutWallets`); above zero, one
+ *   CRITICAL line, `screening_accounts_without_wallets`, with the count only. No person is a
  *   subject here: the Guardian's name is checked at the identity check and at each renewal of it.
  *   A registry read that fails is counted (`unread`) and the rest is still returned; so is an
  *   account whose read throws. The accounts are those with a row of this deployment in the table
@@ -45,7 +46,8 @@ import type { ScreeningDeps } from "./wiring";
  *   (`unread`), one CRITICAL line, `screening_stale`, with the counts only: a subject the run
  *   could not read is a subject nobody checks. The failed reads are counted by what failed: an
  *   agent's wallet from the registry, an account. A run the stop signal ended counts nothing
- *   stale and writes no such line: what it did not send is not late.
+ *   stale and writes no such line, nor the line of the accounts with no wallet: what it did not
+ *   send is not late, and what it did not read is not counted whole.
  * - First of all, a run erases the sealed names of undecided company-name hits older than
  *   `SEALED_NAME_MAX_DAYS`, and any copy of a cleared hit that is still there, with one
  *   count-only line, `screening_names_expired`. A cleared hit's name is erased by its clearance
@@ -342,6 +344,14 @@ export async function recheckScreenings(
     if (period === "name") counts.staleNames += 1;
     else counts.staleWallets += 1;
   }
+  // An account in use with no current wallet has no wallet checked at all: its own line, at the
+  // same level, with the count only.
+  if (counts.accountsWithoutWallets > 0)
+    opsLog("screening_accounts_without_wallets", {
+      level: "error",
+      severity: "CRITICAL",
+      count: counts.accountsWithoutWallets,
+    });
   if (counts.stale > 0 || counts.unread > 0)
     opsLog("screening_stale", {
       level: "error",

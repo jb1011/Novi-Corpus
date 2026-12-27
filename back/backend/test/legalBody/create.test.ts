@@ -12,6 +12,7 @@
 import type Database from "better-sqlite3";
 import { type Address, type Hex, type PublicClient, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { PreparedRelayedCall, RelayedCall } from "../../src/adapters/arc/arcAdapter";
 import {
   type CreateOutcome,
@@ -50,7 +51,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -78,7 +79,6 @@ import {
   linkFor,
   openLegalBodyStores,
   orderViewOf,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 
@@ -163,14 +163,15 @@ function rowOf(id: string): LegalBodyRecord {
   return row;
 }
 
-/** A draft of `who`, placed through the order door for a company of its own, not adopted yet. */
-function placed(who: Address = tenant): LegalBodyRecord {
-  const companyId = customerCompany(s, who, {
+/** A draft of `who`, placed through the order door for a company of its own, not adopted yet:
+ *  under `account`, the legacy id of `who` unless given. */
+function placed(who: Address = tenant, account: AccountId = acct(who)): LegalBodyRecord {
+  const companyId = customerCompany(s, account, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const view = createOrder(
     deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
-    legacyCaller(who),
+    { accountId: account, wallet: who },
     {
       companyId,
     },
@@ -181,8 +182,12 @@ function placed(who: Address = tenant): LegalBodyRecord {
 /** A draft of `who`, placed through the order door for a company of its own, its agreement
  *  adopted by its guardian for `agentId` (an identity no other test order holds unless one is
  *  given), as every link requires. */
-function draft(who: Address = tenant, agentId: bigint = BigInt(++agents)): LegalBodyRecord {
-  const row = placed(who);
+function draft(
+  who: Address = tenant,
+  agentId: bigint = BigInt(++agents),
+  account: AccountId = acct(who),
+): LegalBodyRecord {
+  const row = placed(who, account);
   adoptFor(s, row, Date.now(), { agentId });
   return rowOf(row.legalBodyId);
 }
@@ -903,6 +908,7 @@ function makeApp(legalBodyOrders: LegalBodyOrderDeps) {
   const apiDeps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -929,10 +935,18 @@ function makeApp(legalBodyOrders: LegalBodyOrderDeps) {
 
 describe("the link door on REST, with the create", () => {
   const linkPath = (id: string) => `/legal-body-orders/${id}/link`;
+  /** The tenant's session and its account: it signs in first, and its human record and orders are
+   *  made under the account it gets. */
+  let token: string;
+  let account: AccountId;
+  beforeEach(async () => {
+    ({ token, accountId: account } = await signInAs(sessionDepsOf(db), { address: tenant }));
+    recordHuman(s.store, account, "3011", Date.now());
+  });
 
   test("a create mined on the first read is a 200 with the deployed order", async () => {
     const app = makeApp(deps());
-    const row = draft();
+    const row = draft(tenant, undefined, account);
     chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
       createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
     );
@@ -942,7 +956,7 @@ describe("the link door on REST, with the create", () => {
         app,
         "POST",
         linkPath(row.legalBodyId),
-        await sessionOf(ANVIL_ACCOUNT_2),
+        token,
         await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
@@ -954,7 +968,7 @@ describe("the link door on REST, with the create", () => {
 
   test("a receipt read that fails with a URL is a 202 with the reserved order, and neither the answer nor the log carries http", async () => {
     const app = makeApp(deps());
-    const row = draft();
+    const row = draft(tenant, undefined, account);
     chain.createOutcome.mockRejectedValueOnce(new TransportFailure());
 
     const res = await answerOf(
@@ -962,7 +976,7 @@ describe("the link door on REST, with the create", () => {
         app,
         "POST",
         linkPath(row.legalBodyId),
-        await sessionOf(ANVIL_ACCOUNT_2),
+        token,
         await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
@@ -976,7 +990,7 @@ describe("the link door on REST, with the create", () => {
 
   test("a create refused after the reserve is a 422 whose message adds the lapsed order's sentence, with the lapsed order", async () => {
     const app = makeApp(deps());
-    const row = draft();
+    const row = draft(tenant, undefined, account);
     chain.submitCreate.mockRejectedValueOnce(revert("BadSignature"));
 
     const res = await answerOf(
@@ -984,7 +998,7 @@ describe("the link door on REST, with the create", () => {
         app,
         "POST",
         linkPath(row.legalBodyId),
-        await sessionOf(ANVIL_ACCOUNT_2),
+        token,
         await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
@@ -1001,13 +1015,12 @@ describe("the link door on REST, with the create", () => {
 
   test("a fault from the submission after the reserve answers 202 with the order reserved, and the body holds no http", async () => {
     const app = makeApp(deps());
-    const token = await sessionOf(ANVIL_ACCOUNT_2);
     const faults: [string, Error][] = [
       ["a transport error carrying a URL", new TransportFailure()],
       ["a platform fault", new LegalBodyChainFaultError("NotAuthorized")],
     ];
     for (const [what, fault] of faults) {
-      const row = draft();
+      const row = draft(tenant, undefined, account);
       chain.submitCreate.mockRejectedValueOnce(fault);
       lines.length = 0;
 

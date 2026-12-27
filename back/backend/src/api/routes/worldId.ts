@@ -10,7 +10,7 @@ import {
   verifyAttestation,
   verifyProof,
 } from "../../adapters/worldid/guardianGate";
-import { type AuthVars, requireAuth } from "../../auth/middleware";
+import { type AuthVars, requireAuth, sessionAuthOf } from "../../auth/middleware";
 import { identityView } from "../../identity/state";
 import {
   EXCEPTION_CREDENTIAL,
@@ -149,8 +149,10 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // `access_by_invitation` before World is asked and before anything is stored. The status of a
   // request and the state (`/world-id/me`) are read as before.
   const listed = requireListed(deps.access);
+  // The session, on every route here.
+  const auth = requireAuth(sessionAuthOf(deps));
 
-  app.post("/world-id/request", requireAuth(deps.jwtSecret), listed, async (c) => {
+  app.post("/world-id/request", auth, listed, async (c) => {
     const tenantId = c.get("tenantId");
     const started = await startGuardianVerification(world.cfg, tenantId);
     const now = Date.now();
@@ -174,7 +176,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     });
   });
 
-  app.get("/world-id/status/:requestId", requireAuth(deps.jwtSecret), async (c) => {
+  app.get("/world-id/status/:requestId", auth, async (c) => {
     const tenantId = c.get("tenantId");
     const requestId = c.req.param("requestId");
     const row = world.store.getRequest(requestId);
@@ -245,7 +247,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // also keeps the web path free of the Node/WASM constraints of the headless (MCP) flow above.
 
   /** Everything the browser widget needs, including the v4-mandatory signed request context. */
-  app.get("/world-id/context", requireAuth(deps.jwtSecret), listed, (c) => {
+  app.get("/world-id/context", auth, listed, (c) => {
     const tenantId = c.get("tenantId");
     return c.json({
       appId: world.cfg.appId,
@@ -259,7 +261,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   });
 
   /** Verify a proof produced by the browser widget, then apply our sybil gate + cap. */
-  app.post("/world-id/verify", requireAuth(deps.jwtSecret), listed, async (c) => {
+  app.post("/world-id/verify", auth, listed, async (c) => {
     const tenantId = c.get("tenantId");
     let body: { proof?: unknown };
     try {
@@ -312,7 +314,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // via the CLI, single-use, and recorded as credential "waiver" so nothing downstream can mistake
   // access for verification: the metadata block publishes humanVerified: false for waived
   // guardians.
-  app.post("/world-id/waiver", requireAuth(deps.jwtSecret), listed, async (c) => {
+  app.post("/world-id/waiver", auth, listed, async (c) => {
     const tenantId = c.get("tenantId");
     let body: { code?: unknown };
     try {
@@ -382,7 +384,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     return action;
   };
 
-  app.get("/world-id/attest/context", requireAuth(deps.jwtSecret), (c) => {
+  app.get("/world-id/attest/context", auth, (c) => {
     const tenantId = c.get("tenantId");
     const action = attestPreconditions(tenantId);
     return c.json({
@@ -396,7 +398,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     });
   });
 
-  app.post("/world-id/attest/verify", requireAuth(deps.jwtSecret), async (c) => {
+  app.post("/world-id/attest/verify", auth, async (c) => {
     const tenantId = c.get("tenantId");
     const action = attestPreconditions(tenantId);
     let body: { proof?: unknown };
@@ -442,7 +444,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   });
 
   // Current guardian-verification state for the caller's tenant (drives UI + the onboarding gate).
-  app.get("/world-id/me", requireAuth(deps.jwtSecret), (c) => {
+  app.get("/world-id/me", auth, (c) => {
     const tenantId = c.get("tenantId");
     const attestAvailable = Boolean(world.cfg.attestAction);
     // `realHuman`: whether the legal-body doors' real-human gate accepts this row, by that gate's

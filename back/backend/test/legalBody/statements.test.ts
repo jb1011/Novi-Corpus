@@ -41,7 +41,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL, newExceptionReference } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   CHAIN_ID,
@@ -972,6 +972,9 @@ describe("on a sandbox, what the guardian's verified human rests on", () => {
   /** The tenant admitted without World ID on this sandbox deployment: its human record and its
    *  active entry on the list, under one reference. */
   function admitted(): void {
+    // The account of before, as the backfill writes it: an exception record is served through
+    // the wallet table.
+    seedLegacyAccount(s.db, TENANT);
     const reference = newExceptionReference();
     const recorded = s.store.recordVerification({
       nullifier: reference,

@@ -17,6 +17,7 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
@@ -33,7 +34,7 @@ import {
   SqliteGuardianEmailRepository,
 } from "../../src/persistence/guardianEmailRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct } from "../helpers/accounts";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -49,7 +50,6 @@ import {
   customerCompany,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 
 /** anvil's published accounts #2 and #3, both verified humans; #4 holds no verification unless a
@@ -77,7 +77,15 @@ let clock: number;
 /** Every console line written in the test: the ops lines among them. */
 let printed: string[];
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let ownerAccount: AccountId;
+let strangerAccount: AccountId;
+let unverifiedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
@@ -89,8 +97,11 @@ beforeEach(() => {
     vi.spyOn(console, stream).mockImplementation((...args: unknown[]) => {
       printed.push(args.map(String).join(" "));
     });
-  recordHuman(s.store, owner.address, "4101", Date.now());
-  recordHuman(s.store, stranger.address, "4102", Date.now());
+  ownerAccount = (await signInAs(sessionDepsOf(db), owner)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  unverifiedAccount = (await signInAs(sessionDepsOf(db), unverified)).accountId;
+  recordHuman(s.store, ownerAccount, "4101", Date.now());
+  recordHuman(s.store, strangerAccount, "4102", Date.now());
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -130,6 +141,7 @@ function makeApp(
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -164,7 +176,7 @@ const read = async (app: App, who = owner, orderId?: string) =>
   answerOf(
     await app.request(
       orderId === undefined ? PATH : `${PATH}?orderId=${encodeURIComponent(orderId)}`,
-      { headers: { authorization: `Bearer ${await sessionOf(who)}` } },
+      { headers: { authorization: `Bearer ${await tokenOf(who)}` } },
     ),
   );
 
@@ -174,7 +186,7 @@ const record = async (app: App, body: unknown, who = owner) =>
       method: "PUT",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${await sessionOf(who)}`,
+        authorization: `Bearer ${await tokenOf(who)}`,
       },
       body: typeof body === "string" ? body : JSON.stringify(body),
     }),
@@ -188,14 +200,15 @@ const refused = (status: number, code: string) => ({
   body: { error: { code, message: LEGAL_BODY_SENTENCES[code] } },
 });
 
-/** A company formed through Novi Corpus for `who`, its party holding `email` (or the party left
- *  out), and a draft order of `who` for it. */
+/** A company formed through Novi Corpus for the account `who` signed in to, its party holding
+ *  `email` (or the party left out), and a draft order of that account, `who` its guardian, for it. */
 function formedOrder(
   who: Address,
   party: { email: string; synthetic?: boolean } | undefined = { email: PARTY_ADDRESS },
 ) {
+  const account = signedInAccountOf(db, who);
   const companyId = s.companies.create({
-    tenantId: who,
+    tenantId: account,
     status: "ready",
     provider: "doola",
     environment: "sandbox",
@@ -209,7 +222,7 @@ function formedOrder(
   let partyId: string | undefined;
   if (party !== undefined) {
     partyId = parties.create({
-      tenantId: who,
+      tenantId: account,
       legalFirstName: "Ada",
       legalLastName: "Example",
       email: party.email,
@@ -222,10 +235,10 @@ function formedOrder(
       country: "USA",
       synthetic: party.synthetic ?? false,
     });
-    expect(parties.bindToCompany(partyId, companyId, who)).toBe(true);
+    expect(parties.bindToCompany(partyId, companyId, account)).toBe(true);
   }
   const order = s.repo.create({
-    tenantId: acct(who),
+    tenantId: account,
     guardian: who,
     companyId,
     chainId: CHAIN_ID,
@@ -235,11 +248,13 @@ function formedOrder(
   return { orderId: order.legalBodyId, partyId };
 }
 
-/** A draft order of `who` for a company `who` declared, which has no party. */
+/** A draft order of the account `who` signed in to, `who` its guardian, for a company that account
+ *  declared, which has no party. */
 function declaredOrder(who: Address): string {
-  const companyId = customerCompany(s, who);
+  const account = signedInAccountOf(db, who);
+  const companyId = customerCompany(s, account);
   return s.repo.create({
-    tenantId: acct(who),
+    tenantId: account,
     guardian: who,
     companyId,
     chainId: CHAIN_ID,
@@ -259,7 +274,7 @@ describe("where the doors are mounted", () => {
   });
 
   test("only beside the order doors, and only where the deployment wires the address: else a 404", async () => {
-    const authorization = `Bearer ${await sessionOf(owner)}`;
+    const authorization = `Bearer ${await tokenOf(owner)}`;
     for (const app of [makeApp({ guardianEmail: false }), makeApp({ withOrders: false })]) {
       expect((await app.request(PATH, { headers: { authorization } })).status).toBe(404);
       const put = await app.request(PATH, {
@@ -279,7 +294,7 @@ describe("PUT /guardian-email", () => {
     const res = await record(app, { email: `  ${FIRST}\t` });
     expect(res).toMatchObject({ status: 200 });
     expect(res.body).toEqual({ email: FIRST, recordedAt: CLOCK_S, alsoNotifiedUntil: null });
-    expect(emails.find(owner.address)).toMatchObject({ email: FIRST, version: 1 });
+    expect(emails.find(ownerAccount)).toMatchObject({ email: FIRST, version: 1 });
     const again = await read(app);
     expect(again.status).toBe(200);
     expect(again.body).toEqual({
@@ -327,9 +342,11 @@ describe("PUT /guardian-email", () => {
       alsoNotifiedUntil: null,
       proposed: null,
     });
-    expect(emails.recipientsAt(owner.address, changedAt + GUARDIAN_EMAIL_PREVIOUS_SECONDS)).toEqual(
-      { version: 2, current: SECOND, previous: null },
-    );
+    expect(emails.recipientsAt(ownerAccount, changedAt + GUARDIAN_EMAIL_PREVIOUS_SECONDS)).toEqual({
+      version: 2,
+      current: SECOND,
+      previous: null,
+    });
   });
 
   test("each Guardian records its own address: another tenant's recording changes nothing of this one's", async () => {
@@ -400,7 +417,7 @@ describe("PUT /guardian-email", () => {
     const notVerified = await record(app, { email: "not an address" }, unverified);
     expect(notVerified.status).toBe(403);
     expect(notVerified.body.error.code).toBe("guardian_not_verified");
-    recordHuman(s.store, unverified.address, "4103", Date.now(), "waiver");
+    recordHuman(s.store, unverifiedAccount, "4103", Date.now(), "waiver");
     const waived = await record(app, { email: FIRST }, unverified);
     expect(waived.status).toBe(403);
     expect(waived.body.error.code).toBe("waiver_not_accepted");
@@ -450,13 +467,13 @@ describe("the budget of changes of the address", () => {
     );
     expect(refusedChange.text).not.toContain("example.test");
     expect(rows()).toEqual(before);
-    expect(emails.find(owner.address)).toMatchObject({ email: address(3), version: 4 });
+    expect(emails.find(ownerAccount)).toMatchObject({ email: address(3), version: 4 });
     expect(opsLines("guardian_email_recorded")).toHaveLength(4);
     // The same address again still answers as the record stands.
     expect((await record(app, { email: address(3) })).status).toBe(200);
   });
 
-  test("a first recording and the same address again spend nothing; a change spends one token, by the wallet in lower case", async () => {
+  test("a first recording and the same address again spend nothing; a change spends one token, by the account in lower case", async () => {
     const asked: string[] = [];
     const app = makeApp({
       changeBucket: (key) => {
@@ -468,7 +485,7 @@ describe("the budget of changes of the address", () => {
     for (let i = 0; i < 5; i += 1) await record(app, { email: ` ${FIRST} ` });
     expect(asked).toEqual([]);
     await record(app, { email: SECOND });
-    expect(asked).toEqual([owner.address.toLowerCase()]);
+    expect(asked).toEqual([ownerAccount.toLowerCase()]);
     // With the budget main.ts wires: the first recording and the same address again, as often as
     // asked, leave the three changes whole.
     const wired = makeApp();
@@ -499,7 +516,7 @@ describe("the budget of changes of the address", () => {
       refused(429, "guardian_email_too_many_changes"),
     );
     expect(asked).toBe(1);
-    expect(emails.find(owner.address)).toMatchObject({ email: FIRST, version: 1 });
+    expect(emails.find(ownerAccount)).toMatchObject({ email: FIRST, version: 1 });
   });
 
   test("each Guardian has a bucket of its own", async () => {
@@ -546,7 +563,7 @@ describe("GET /guardian-email", () => {
     const notVerified = await read(app, unverified);
     expect(notVerified.status).toBe(403);
     expect(notVerified.body.error.code).toBe("guardian_not_verified");
-    recordHuman(s.store, unverified.address, "4103", Date.now(), "waiver");
+    recordHuman(s.store, unverifiedAccount, "4103", Date.now(), "waiver");
     const waived = await read(app, unverified);
     expect(waived.status).toBe(403);
     expect(waived.body.error.code).toBe("waiver_not_accepted");
@@ -632,8 +649,8 @@ describe("the ops line", () => {
     await record(app, { email: "not an address" });
     await read(app);
     expect(opsLines("guardian_email_recorded")).toEqual([
-      { level: "info", tenant: owner.address.slice(0, 10), version: 1 },
-      { level: "info", tenant: owner.address.slice(0, 10), version: 2 },
+      { level: "info", tenant: ownerAccount.slice(0, 10), version: 1 },
+      { level: "info", tenant: ownerAccount.slice(0, 10), version: 2 },
     ]);
     expect(printed.length).toBeGreaterThan(0);
     for (const line of printed) {

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -8,7 +9,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -21,20 +22,24 @@ interface RecordedFundCall {
 }
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
+let otherCaller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let app: ReturnType<typeof buildApiApp>;
 let fundCalls: RecordedFundCall[];
 let fundResult: string[] | (() => string[]);
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -60,9 +65,18 @@ function repoSeed(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
+  otherCaller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: OTHER_TENANT }, "s")).accountId,
+    wallet: OTHER_TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   fundCalls = [];
@@ -96,12 +110,12 @@ afterEach(() => db.close());
 
 test("fund_pocket with a read-capability key is denied and never reaches pocketFunding", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
+  const { key } = apiKeys.mint(caller, { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "fund_pocket",
-      arguments: { id: `${TENANT}:agent1`, amountUsdc: "500000" },
+      arguments: { id: `${caller.accountId}:agent1`, amountUsdc: "500000" },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("not found");
@@ -113,12 +127,12 @@ test("fund_pocket with a read-capability key is denied and never reaches pocketF
 
 test("fund_pocket on a cross-tenant entity id is uniform not-found and never calls pocketFunding", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "fund_pocket",
-      arguments: { id: `${OTHER_TENANT}:secret`, amountUsdc: "500000" },
+      arguments: { id: `${otherCaller.accountId}:secret`, amountUsdc: "500000" },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("not found");
@@ -130,15 +144,15 @@ test("fund_pocket on a cross-tenant entity id is uniform not-found and never cal
 
 test("fund_pocket with an entity-scoped key calling a DIFFERENT entity is uniform not-found and never calls pocketFunding", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), {
-    entityId: `${TENANT}:other`,
+  const { key } = apiKeys.mint(caller, {
+    entityId: `${caller.accountId}:other`,
     capability: "spend",
   });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "fund_pocket",
-      arguments: { id: `${TENANT}:agent1`, amountUsdc: "500000" },
+      arguments: { id: `${caller.accountId}:agent1`, amountUsdc: "500000" },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("not found");
@@ -160,12 +174,12 @@ test.each([
   "fund_pocket rejects amountUsdc=%s without calling pocketFunding (%s)",
   async (amountUsdc, expectedText) => {
     repoSeed(TENANT, "agent1");
-    const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+    const { key } = apiKeys.mint(caller, { capability: "spend" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const res = await client.callTool({
         name: "fund_pocket",
-        arguments: { id: `${TENANT}:agent1`, amountUsdc },
+        arguments: { id: `${caller.accountId}:agent1`, amountUsdc },
       });
       expect(res.isError).toBe(true);
       expect((res.content as { text: string }[])[0]!.text).toBe(expectedText);
@@ -178,17 +192,17 @@ test.each([
 
 test("fund_pocket happy path calls pocketFunding ONCE with the RESOLVED entity + amount", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "fund_pocket",
-      arguments: { id: `${TENANT}:agent1`, amountUsdc: "500000" },
+      arguments: { id: `${caller.accountId}:agent1`, amountUsdc: "500000" },
     });
     expect(res.isError).toBeFalsy();
     expect(fundCalls).toHaveLength(1);
     const call = fundCalls[0]!;
-    expect(call.entity.idempotencyKey).toBe(`${TENANT}:agent1`);
+    expect(call.entity.idempotencyKey).toBe(`${caller.accountId}:agent1`);
     expect(call.amount).toBe(500000n);
     const out = JSON.parse((res.content as { text: string }[])[0]!.text);
     expect(out).toEqual({ ok: true, txHashes: ["0xabc"] });
@@ -202,12 +216,12 @@ test("fund_pocket surfaces a thrown pocketFunding error as isError with the reas
   fundResult = () => {
     throw new Error("insufficient treasury available");
   };
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "fund_pocket",
-      arguments: { id: `${TENANT}:agent1`, amountUsdc: "500000" },
+      arguments: { id: `${caller.accountId}:agent1`, amountUsdc: "500000" },
     });
     expect(res.isError).toBe(true);
     const out = JSON.parse((res.content as { text: string }[])[0]!.text);
@@ -237,12 +251,12 @@ test("fund_pocket reports unavailable when pocketFunding is not configured, with
     apiKeys,
     passkeys: new SqlitePasskeyStore(db),
   } as never);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(appNoFunding, key);
   try {
     const res = await client.callTool({
       name: "fund_pocket",
-      arguments: { id: `${TENANT}:agent1`, amountUsdc: "500000" },
+      arguments: { id: `${caller.accountId}:agent1`, amountUsdc: "500000" },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("pocket funding unavailable");

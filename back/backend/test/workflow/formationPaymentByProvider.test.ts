@@ -20,8 +20,8 @@ import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
@@ -40,7 +40,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import type { Hex } from "../../src/types";
 import { formationPaymentDeps } from "../../src/workflow/formationPayment";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { startMcpTestClient } from "../mcp/helpers";
 
@@ -69,10 +69,13 @@ let legalBodies: SqliteLegalBodyRepository;
 let linkedBodies = 0;
 let apiKeys: SqliteApiKeyStore;
 let chain: ReturnType<typeof fakeChain>;
+/** The account the guardian signed in to: its companies, parties, bodies and keys are under it. */
+let ownerAccount: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  ownerAccount = (await signInAs(sessionDepsOf(db), guardian, JWT_SECRET)).accountId;
   repo = new SqliteEntityRepository(db);
   companies = new SqliteCompanyRepository(db);
   requests = new SqliteFormationRepository(db);
@@ -109,6 +112,7 @@ function app(opts: { customerFacts?: boolean; customerFee?: boolean } = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     apiKeys,
@@ -158,7 +162,7 @@ type App = ReturnType<typeof app>;
  *  deployment charges. */
 function customerCompany(): string {
   return companies.create({
-    tenantId: OWNER,
+    tenantId: ownerAccount,
     status: "draft",
     provider: "customer",
     environment: "sandbox",
@@ -185,7 +189,7 @@ const LEGAL_BODY_FACTORY = getAddress("0x00000000000000000000000000000000000fac7
 function linkBody(companyId: string): void {
   linkedBodies += 1;
   const id = legalBodies.create({
-    tenantId: acct(OWNER),
+    tenantId: ownerAccount,
     guardian: OWNER,
     companyId,
     chainId: 5042002,
@@ -252,9 +256,9 @@ function notPassed(
   };
 }
 
-async function token(tenantId = OWNER): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of the guardian's wallet, signed in as the API signs it in. */
+async function token(): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), guardian, JWT_SECRET)).token;
 }
 
 async function post(application: App, path: string, body: unknown = {}): Promise<Response> {
@@ -338,7 +342,7 @@ test("REST: a formation company is quoted the formation fee at its creation and 
   const application = app();
   const created = await post(application, "/companies", {
     partyId: parties.create({
-      tenantId: OWNER,
+      tenantId: ownerAccount,
       legalFirstName: "Ada",
       legalLastName: "Example",
       email: "ada@example.com",
@@ -412,7 +416,7 @@ test("MCP: requote_company_payment refuses a customer company before its pass, a
   const requote = async () => {
     const mcp = await startMcpTestClient(
       application,
-      apiKeys.mint(legacyCaller(OWNER), { capability: "provision" }).key,
+      apiKeys.mint({ accountId: ownerAccount, wallet: OWNER }, { capability: "provision" }).key,
     );
     try {
       const out = (await mcp.client.callTool({
@@ -456,7 +460,7 @@ test("a verified customer company on a deployment with no customer fee is never 
 
   const mcp = await startMcpTestClient(
     application,
-    apiKeys.mint(legacyCaller(OWNER), { capability: "provision" }).key,
+    apiKeys.mint({ accountId: ownerAccount, wallet: OWNER }, { capability: "provision" }).key,
   );
   try {
     const out = (await mcp.client.callTool({

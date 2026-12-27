@@ -10,6 +10,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { usdToUnits } from "../../src/policy/units";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const account = privateKeyToAccount(
@@ -58,6 +59,7 @@ function makeApp() {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,
@@ -88,14 +90,15 @@ async function login(app: ReturnType<typeof buildApiApp>, acct = account) {
   return body.token as string;
 }
 
-function seedBound(tenant: string, key: string, withTreasury = true) {
+function seedBound(wallet: string, key: string, withTreasury = true) {
+  const tenant = signedInAccountOf(db, wallet);
   const id = `${tenant}:${key}`;
   repo.upsert({
     idempotencyKey: id,
     name: "A",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenant as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: null,
     amendmentDelay: "0",
     ein: "",
@@ -121,9 +124,11 @@ function seedBound(tenant: string, key: string, withTreasury = true) {
   return id;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  for (const who of [account, otherAccount]) await signInAs(sessionDepsOf(db), who, "s");
   repo = new SqliteEntityRepository(db);
   vi.clearAllMocks();
   lastScheduleArgs = undefined;
@@ -165,16 +170,19 @@ test("POST /entities/:id/policy cross-tenant → 404", async () => {
   seedBound(account.address, "p1");
   const otherToken = await login(app, otherAccount);
 
-  const res = await app.request(`/entities/${encodeURIComponent(`${account.address}:p1`)}/policy`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${otherToken}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      capUsdc: "200.00",
-      periodSeconds: 86400,
-      allowlistOn: false,
-      payoutAddress: PAYOUT_ADDR,
-    }),
-  });
+  const res = await app.request(
+    `/entities/${encodeURIComponent(`${signedInAccountOf(db, account.address)}:p1`)}/policy`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${otherToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        capUsdc: "200.00",
+        periodSeconds: 86400,
+        allowlistOn: false,
+        payoutAddress: PAYOUT_ADDR,
+      }),
+    },
+  );
   expect(res.status).toBe(404);
 });
 

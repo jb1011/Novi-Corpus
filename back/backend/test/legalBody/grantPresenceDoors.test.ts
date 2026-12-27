@@ -44,7 +44,7 @@ import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guar
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, legacyCaller, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -823,6 +823,9 @@ describe("an account Novi Corpus admits without World ID: the request door passe
   let lines: string[];
 
   beforeEach(() => {
+    // The exception record is served through the wallet table: the account of before, as the
+    // backfill writes it.
+    seedLegacyAccount(db, admitted.address);
     reference = admitWithoutWorldId(s, admitted.address, clock);
     lines = [];
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {

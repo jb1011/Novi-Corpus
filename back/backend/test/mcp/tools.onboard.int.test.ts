@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -8,7 +9,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -54,6 +55,8 @@ const VALID_SPEC = {
 };
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let passkeys: SqlitePasskeyStore;
@@ -85,9 +88,14 @@ function buildTestApp(overrides: Record<string, unknown> = {}) {
   } as never);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   passkeys = new SqlitePasskeyStore(db);
@@ -99,8 +107,8 @@ afterEach(() => db.close());
 // its argument handling, not the capability gate itself (see actingToolGates.int.test.ts for that).
 
 test("onboard_agent with a stored passkey handle starts the saga and returns pending", async () => {
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -116,8 +124,8 @@ test("onboard_agent with a stored passkey handle starts the saga and returns pen
 });
 
 test("onboard_agent overrides a caller-supplied wrong manager with the platform manager address", async () => {
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     // VALID_SPEC.roles.manager is MANAGER — a wrong guess. The tool must override it with
@@ -137,8 +145,8 @@ test("onboard_agent overrides a caller-supplied wrong manager with the platform 
 });
 
 test("onboard_agent with an omitted manager still resolves to the platform manager address", async () => {
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const { manager: _omit, ...rolesWithoutManager } = VALID_SPEC.roles;
@@ -157,7 +165,7 @@ test("onboard_agent with an omitted manager still resolves to the platform manag
 });
 
 test("onboard_agent with an unknown passkey handle returns isError", async () => {
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -178,8 +186,8 @@ test("onboard_agent custody=turnkey on a turnkey-less deployment (mainnet shape)
     fullProductAvailable: true,
     turnkeyCustodyAvailable: false,
   });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(circleOnlyApp, key);
   try {
     const res = await client.callTool({
@@ -190,14 +198,14 @@ test("onboard_agent custody=turnkey on a turnkey-less deployment (mainnet shape)
     expect((res.content as { text: string }[])[0]!.text).toMatch(
       /turnkey custody is not available/,
     );
-    expect(repo.listByTenant(TENANT)).toHaveLength(0);
+    expect(repo.listByTenant(caller.accountId)).toHaveLength(0);
   } finally {
     await close();
   }
 });
 
 test("a Minimal-only deployment does not advertise onboard_agent or its spec schema", async () => {
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const names = async (target: ReturnType<typeof buildApiApp>) => {
     const { client, close } = await startMcpTestClient(target, key);
     try {

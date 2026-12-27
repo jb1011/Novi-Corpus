@@ -35,7 +35,7 @@ import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyReposi
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, seedLegacyAccount } from "../helpers/accounts";
 import { seedCompany } from "../helpers/formationFakes";
 
 /** Invented addresses, in lower case: each one's checksummed spelling has capital letters. */
@@ -112,6 +112,9 @@ beforeEach(() => {
     Reflect.deleteProperty(process.env, name);
   db = openDatabase(join(dir, "legalbody.db"));
   migrate(db);
+  // The commands find each wallet's account in the wallet table: A's and B's, as the backfill
+  // writes them for accounts of before.
+  for (const address of [A, B]) seedLegacyAccount(db, getAddress(address));
   list = new SqliteWorldIdExceptionRepository(db);
   printed = [];
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -497,6 +500,7 @@ describe("what an add refuses", () => {
   test("each credential World ID verifies with is refused the same way", () => {
     [...ACCEPTED_CREDENTIALS].forEach((credential, i) => {
       const account = getAddress(`0xacce55${"0".repeat(32)}${String(i).padStart(2, "0")}`);
+      seedLegacyAccount(db, account);
       worldRow(account, credential, `0x${String(i).padStart(64, "5")}`, T0 - HOUR);
       expect(
         refusalOf(() =>

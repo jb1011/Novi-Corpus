@@ -8,6 +8,7 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -16,6 +17,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { computePolicyId } from "../../src/policy/policyId";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 // Anvil's published test account, never real.
@@ -36,6 +38,8 @@ const NOW = Date.parse("2026-11-12T09:00:00Z");
 
 let db: Database.Database;
 let repo: SqliteEntityRepository;
+/** The account `account` signed in to: its agent is under it. */
+let owner: AccountId;
 
 const STUB_ARC = {
   schedulePolicyUpdate: vi.fn(async () => TX),
@@ -54,6 +58,7 @@ function makeApp() {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,
@@ -85,8 +90,9 @@ async function login(app: ReturnType<typeof buildApiApp>) {
   return body.token as string;
 }
 
+/** An agent of the account `account` signed in to, with `account` as its guardian. */
 function seed() {
-  const id = `${account.address}:s1`;
+  const id = `${owner}:s1`;
   repo.upsert({
     idempotencyKey: id,
     name: "A",
@@ -113,7 +119,7 @@ function seed() {
     createTxHash: null,
     bindTxHash: null,
     fundTxHash: null,
-    ownerTenantId: account.address,
+    ownerTenantId: owner,
   });
   return id;
 }
@@ -152,10 +158,12 @@ async function entityView(app: ReturnType<typeof buildApiApp>, token: string, id
   return (await res.json()) as { scheduledPolicy: unknown };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
+  // The wallet signs in first: its agent is under the account it opens.
+  owner = (await signInAs(sessionDepsOf(db), account, "s")).accountId;
   vi.clearAllMocks();
   // The session token's expiry is signed from the injected clock, but the bearer check verifies
   // it against Date.now(). Pin Date to the same instant, or every token is expired on arrival

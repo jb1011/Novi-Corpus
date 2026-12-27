@@ -280,17 +280,19 @@ export type ByAgentAnswer =
 type Memoised = MemoEntry<ByAgentAnswer>;
 
 /**
- * The tenant of the request's session, when it carries a valid one: read, never required. The
- * header is parsed as `requireAuth` parses it. A missing, malformed, expired or foreign bearer is
- * no session at all, and fails nothing.
+ * The tenant of the request's session, when it carries one that counts (`verifySession`): read,
+ * never required. The header is parsed as `requireAuth` parses it. A missing, malformed, expired,
+ * ended or foreign bearer, or one made before this build, is no session at all, and fails nothing.
  */
-async function sessionTenantOf(c: Context, secret: string): Promise<AccountId | undefined> {
+async function sessionTenantOf(c: Context, deps: ApiDeps): Promise<AccountId | undefined> {
   const header = c.req.header("authorization");
   if (header === undefined) return undefined;
   const [scheme, token] = header.split(" ");
   if (scheme !== "Bearer" || !token) return undefined;
   try {
-    return (await verifySession(token, secret)).tenantId;
+    // Read on the real clock, as `requireAuth` reads a session (`sessionAuthOf`).
+    const nowSec = Math.floor(Date.now() / 1000);
+    return (await verifySession(deps, token, deps.jwtSecret, nowSec)).tenantId;
   } catch {
     return undefined;
   }
@@ -338,7 +340,7 @@ export function mountLegalBodyStatementRoutes(
     try {
       const at = now();
       const day = utcDay(at);
-      const tenant = await sessionTenantOf(c, deps.jwtSecret);
+      const tenant = await sessionTenantOf(c, deps);
       const callerKind: StatementReadCaller =
         tenant !== undefined && st.repo.findOwned(tenant, legalBodyId) !== undefined
           ? "owner"

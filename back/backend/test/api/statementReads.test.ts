@@ -20,16 +20,19 @@
  * client address a documentation address (RFC 5737).
  */
 import { createHash } from "node:crypto";
+import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
 import { StatementReadLines } from "../../src/api/routes/legalBodyStatements";
-import { signSession } from "../../src/auth/session";
+import { openSession } from "../../src/auth/session";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import {
   SqliteStatementReadRepository,
   type StatementReadRepository,
   callerDayHash,
 } from "../../src/persistence/statementReadRepository";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_3 } from "../helpers/customerCompanyFixtures";
 import {
   CLOCK_MS,
@@ -55,9 +58,12 @@ let s: StatementStores;
 let chain: FakeStatementChain;
 let clock: number;
 let printed: string[];
+/** The account TENANT signed in to: its company and its body are under it. */
+let account: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   s = openStatementStores();
+  account = (await signInAs(sessionDepsOf(s.db), { address: TENANT }, SECRET)).accountId;
   chain = new FakeStatementChain();
   clock = CLOCK_MS;
   printed = [];
@@ -83,6 +89,7 @@ function makeApp(o: AppOptions = {}) {
   return buildApiApp({
     webOrigin: "https://www.example.test",
     jwtSecret: SECRET,
+    ...sessionDepsOf(s.db),
     now: () => clock,
     legalBodyStatements: statementDeps(s, chain, { now: () => clock }),
     statementReads: repo === null ? undefined : { repo, salt: SALT, lines: o.lines },
@@ -139,16 +146,17 @@ const opsLines = (event: string) =>
 
 /** A linked body of agent 42 on chain, of the shared tenant. */
 function linkedBody(): LegalBodyRecord {
-  const companyId = readyCompany(s);
+  const companyId = readyCompany(s, { account });
   s.checks.append(passedCheck(companyId));
-  const row = bodyIn("linked", s, companyId, { agentId: "42" });
+  const row = bodyIn("linked", s, companyId, { agentId: "42", account });
   chain.link(row);
   return row;
 }
 
-/** A session bearer of `tenant`, valid against the real clock (the JWT check reads it). */
-async function bearerOf(tenant: string): Promise<string> {
-  const { token } = await signSession(tenant, SECRET, 3600, Math.floor(Date.now() / 1000));
+/** A session bearer of `wallet`, signed in as the API signs it in, valid against the real clock
+ *  (the JWT check reads it). */
+async function bearerOf(wallet: string): Promise<string> {
+  const { token } = await signInAs(sessionDepsOf(s.db), { address: wallet as Address }, SECRET);
   return `Bearer ${token}`;
 }
 
@@ -280,11 +288,17 @@ describe("what is recorded", () => {
     linkedBody();
     const app = makeApp();
     const plain = await (await read(app, { client: CLIENT_A })).text();
-    const expired = (await signSession(TENANT, SECRET, 1, Math.floor(Date.now() / 1000) - 3600))
-      .token;
-    const foreign = (
-      await signSession(TENANT, "another-secret", 3600, Math.floor(Date.now() / 1000))
+    const expired = (
+      await openSession(
+        sessionDepsOf(s.db),
+        { accountId: account, wallet: TENANT },
+        SECRET,
+        1,
+        Math.floor(Date.now() / 1000) - 3600,
+      )
     ).token;
+    const foreign = (await signInAs(sessionDepsOf(s.db), { address: TENANT }, "another-secret"))
+      .token;
     for (const authorization of [
       "Bearer not-a-jwt",
       "Bearer",

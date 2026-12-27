@@ -10,8 +10,9 @@
  * accounts.
  */
 import type Database from "better-sqlite3";
-import { type Hex, getAddress, keccak256, toHex } from "viem";
+import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
@@ -34,7 +35,7 @@ import type {
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -57,7 +58,6 @@ import {
   linkFor,
   openLegalBodyStores,
   orderViewOf,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 import { notePot, potOf } from "../helpers/potFixtures";
@@ -100,11 +100,15 @@ const ORDER_VIEW_KEYS = [
 let db: Database.Database;
 let s: LegalBodyStores;
 let made = 0;
+/** The account the fixtures write under: the tenant's legacy id, or, in a case through the API,
+ *  the account its sign-in opened (`signIn`). */
+let account: AccountId;
 
 beforeEach(() => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
+  account = acct(tenant.address);
   recordHuman(s.store, tenant.address, "5001", Date.now());
   // The doors' ops lines are not what these tests read.
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -115,6 +119,15 @@ afterEach(() => {
 });
 
 const nowSeconds = () => Math.floor(Date.now() / 1_000);
+
+/** The tenant signs in, as a case through the API does first: the fixtures then write under the
+ *  account it got, which holds a human record of its own. Answers the session. */
+async function signIn(): Promise<string> {
+  const { token, accountId } = await signInAs(sessionDepsOf(db), tenant);
+  account = accountId;
+  recordHuman(s.store, accountId, "5011", Date.now());
+  return token;
+}
 
 function rowOf(id: string): LegalBodyRecord {
   const row = s.repo.findById(id);
@@ -129,7 +142,7 @@ const companyNameOf = (n: number) => `Example Test Holdings ${n} LLC`;
 function company(): { companyId: string; companyName: string } {
   const n = ++made;
   const companyName = companyNameOf(n);
-  const companyId = customerCompany(s, tenant.address, {
+  const companyId = customerCompany(s, account, {
     companyName,
     filingNumber: `TEST-${String(n).padStart(4, "0")}`,
   });
@@ -140,7 +153,7 @@ function company(): { companyId: string; companyName: string } {
 function draft(): LegalBodyRecord {
   const { companyId } = company();
   const row = s.repo.create({
-    tenantId: acct(tenant.address),
+    tenantId: account,
     guardian: tenant.address,
     companyId,
     chainId: CHAIN_ID,
@@ -518,6 +531,7 @@ function makeApp(legalBodyOrders: LegalBodyOrderDeps) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -542,8 +556,11 @@ function makeApp(legalBodyOrders: LegalBodyOrderDeps) {
   return buildApiApp(deps as ApiDeps);
 }
 
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
 async function get(app: ReturnType<typeof makeApp>, path: string) {
-  return answerOf(await call(app, "GET", path, await sessionOf(tenant)));
+  return answerOf(await call(app, "GET", path, await tokenOf(tenant)));
 }
 
 /** A tool's answer, read as JSON. */
@@ -552,9 +569,12 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ isError: boolean; body: Json }> {
-  const key = new SqliteApiKeyStore(db).mint(legacyCaller(tenant.address), {
-    capability: "provision",
-  }).key;
+  const key = new SqliteApiKeyStore(db).mint(
+    { accountId: account, wallet: tenant.address },
+    {
+      capability: "provision",
+    },
+  ).key;
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const out = (await client.callTool({ name, arguments: args })) as {
@@ -587,6 +607,9 @@ function oneRowPerState(): Record<BindingState, LegalBodyRecord> {
 }
 
 describe("every door that answers a view carries the facts", () => {
+  beforeEach(async () => {
+    await signIn();
+  });
   test("the list door carries companyName and revoked on every row, and each row is the view of the row as stored", async () => {
     const rows = oneRowPerState();
     revoke(rows.linked.legalBodyId);
@@ -661,7 +684,7 @@ describe("every door that answers a view carries the facts", () => {
         app,
         "POST",
         `/legal-body-orders/${first.legalBodyId}/binding/refresh`,
-        await sessionOf(tenant),
+        await tokenOf(tenant),
       ),
     );
     expect(refreshed.status).toBe(200);
@@ -674,7 +697,7 @@ describe("every door that answers a view carries the facts", () => {
     const deps = legalBodyOrderDeps(s, { chain: asChainPort(chain) });
     const app = makeApp(deps);
     const { companyId, companyName } = company();
-    const view = createOrder(deps, legacyCaller(tenant.address), { companyId });
+    const view = createOrder(deps, { accountId: account, wallet: tenant.address }, { companyId });
     const adoptedAt = adoptFor(s, rowOf(view.id));
     const signed = await signedLink(linkFor(rowOf(view.id)));
 
@@ -740,6 +763,7 @@ describe("the reads a view makes per row", () => {
   });
 
   test("the list door makes the same reads, row by row, and no more", async () => {
+    await signIn();
     oneRowPerState();
     const events: Counts = {};
     const finds: Counts = {};

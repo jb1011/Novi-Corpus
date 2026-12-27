@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { MCP_TOOL_DEP_KEYS } from "../../src/mcp/server";
@@ -9,18 +10,25 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
 let apiKeys: SqliteApiKeyStore;
 let app: ReturnType<typeof buildApiApp>;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
   const repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   const runner = new OnboardingRunner({
@@ -45,13 +53,13 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 test("a valid api key connects and whoami returns the tenant", async () => {
-  const { key } = apiKeys.mint(legacyCaller(TENANT));
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const tools = await client.listTools();
     expect(tools.tools.map((t) => t.name)).toContain("whoami");
     const res = await client.callTool({ name: "whoami", arguments: {} });
-    expect((res.content as { text: string }[])[0]!.text).toBe(TENANT);
+    expect((res.content as { text: string }[])[0]!.text).toBe(caller.accountId);
   } finally {
     await close();
   }

@@ -19,7 +19,9 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
+import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { GrantNoticeDoorDeps } from "../../src/api/routes/legalBodyNotices";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
@@ -38,7 +40,7 @@ import {
 } from "../../src/persistence/grantNoticeLinkRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, CHAIN_ID, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -52,7 +54,6 @@ import {
   fakeLinkChainMembers,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { potBody } from "../helpers/potFixtures";
 
@@ -72,7 +73,13 @@ let links: SqliteGrantNoticeLinkRepository;
 let lines: string[];
 let made = 0;
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   nowMs = Date.now();
   db = openDatabase(":memory:");
   migrate(db);
@@ -82,7 +89,8 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, guardian.address, "notice-doors-guardian", Date.now());
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  recordHuman(s.store, guardianAccount, "notice-doors-guardian", Date.now());
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -108,6 +116,7 @@ function makeApp(
   const deps: Partial<ApiDeps> = {
     webOrigin: "https://www.example.com",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -139,14 +148,18 @@ type App = ReturnType<typeof makeApp>;
 /** A draft of the Guardian on the Charter with grant A. */
 function draft(): LegalBodyRecord {
   made += 1;
-  const companyId = customerCompany(s, guardian.address, {
+  const companyId = customerCompany(s, guardianAccount, {
     filingNumber: `TEST-R${String(made).padStart(4, "0")}`,
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
-  const view = createOrder(orderDeps(), legacyCaller(guardian.address), {
-    companyId,
-    grant: structuredClone(A),
-  });
+  const view = createOrder(
+    orderDeps(),
+    { accountId: guardianAccount, wallet: guardian.address },
+    {
+      companyId,
+      grant: structuredClone(A),
+    },
+  );
   const row = s.repo.findById(view.id);
   if (row === undefined) throw new Error("the draft is not stored");
   return row;
@@ -225,7 +238,7 @@ describe("the three doors, without a session", () => {
 
   test("cancel in adopted abandons the draft; a second cancel answers the first; then the link door and both adoption doors refuse the order as closed", async () => {
     const app = makeApp();
-    const session = await sessionOf(guardian);
+    const session = await tokenOf(guardian);
     const row = draft();
     adoptFor(s, row, nowMs);
     // Before the cancel, the link door serves the draft's message.
@@ -265,7 +278,12 @@ describe("the three doors, without a session", () => {
 
   test("cancel once the legal body is created: 409 notice_cannot_cancel, with the state", async () => {
     const app = makeApp();
-    const body = potBody(s, { tenant: guardian.address, grant: structuredClone(A), nowMs });
+    const body = potBody(s, {
+      tenant: guardian.address,
+      account: guardianAccount,
+      grant: structuredClone(A),
+      nowMs,
+    });
     const refused = await post(app, CANCEL, { token: token(body) });
     expect(refused.status).toBe(409);
     expect(refused.cacheControl).toBe("no-store");
@@ -303,7 +321,7 @@ describe("the three doors, without a session", () => {
     const app = makeApp();
     const t = token(draft());
     const withSession = await answerOf(
-      await call(app, "POST", READ, await sessionOf(guardian), { token: t }),
+      await call(app, "POST", READ, await tokenOf(guardian), { token: t }),
     );
     const without = await post(app, READ, { token: t });
     expect(withSession.status).toBe(200);

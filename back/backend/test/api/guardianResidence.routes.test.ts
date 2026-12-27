@@ -18,7 +18,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
+import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { loadConfig } from "../../src/config/env";
 import {
@@ -38,6 +40,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { listedOnly } from "../helpers/accessFixtures";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -53,7 +56,6 @@ import {
   answerOf,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { recordException } from "../helpers/residenceFixtures";
 
@@ -87,7 +89,15 @@ let clock: number;
 /** Every console line written in the test: the ops lines among them. */
 let printed: string[];
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let ownerAccount: AccountId;
+let otherAccount: AccountId;
+let unverifiedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
@@ -99,8 +109,11 @@ beforeEach(() => {
     vi.spyOn(console, stream).mockImplementation((...args: unknown[]) => {
       printed.push(args.map(String).join(" "));
     });
-  recordHuman(s.store, owner.address, OWNER_NULLIFIER, T0);
-  recordHuman(s.store, other.address, "0xnullifier-other", T0);
+  ownerAccount = (await signInAs(sessionDepsOf(db), owner)).accountId;
+  otherAccount = (await signInAs(sessionDepsOf(db), other)).accountId;
+  unverifiedAccount = (await signInAs(sessionDepsOf(db), unverified)).accountId;
+  recordHuman(s.store, ownerAccount, OWNER_NULLIFIER, T0);
+  recordHuman(s.store, otherAccount, "0xnullifier-other", T0);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -144,6 +157,7 @@ function makeApp(deps: GuardianResidenceDoorDeps | undefined, extra: Partial<Api
   return buildApiApp({
     webOrigin: "https://app.example",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     guardianResidence: deps,
     ...extra,
   } as ApiDeps);
@@ -152,7 +166,7 @@ type App = ReturnType<typeof makeApp>;
 
 async function read(app: App, who = owner) {
   const res = await app.request(PATH, {
-    headers: { authorization: `Bearer ${await sessionOf(who)}` },
+    headers: { authorization: `Bearer ${await tokenOf(who)}` },
   });
   return { ...(await answerOf(res)), cache: res.headers.get("cache-control") };
 }
@@ -162,7 +176,7 @@ async function post(app: App, body: unknown, who = owner) {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      authorization: `Bearer ${await sessionOf(who)}`,
+      authorization: `Bearer ${await tokenOf(who)}`,
     },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -188,7 +202,7 @@ const refused = (status: number, code: string) => ({
   body: { error: { code, message: LEGAL_BODY_SENTENCES[code] } },
 });
 
-const rows = () => residences.declarations(owner.address);
+const rows = () => residences.declarations(ownerAccount);
 
 /** The one sentence of a place out of scope. */
 const NOT_SERVED = LEGAL_BODY_SENTENCES.residence_not_served;
@@ -254,7 +268,7 @@ describe("GET /guardian-residence", () => {
     expect((await app.request(PATH)).status).toBe(401);
     expect((await app.request(PATH, { method: "POST", body: "{}" })).status).toBe(401);
     const bare = makeApp(undefined);
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     expect(
       (await bare.request(PATH, { headers: { authorization: `Bearer ${token}` } })).status,
     ).toBe(404);
@@ -275,7 +289,7 @@ describe("GET /guardian-residence", () => {
     });
 
     // A pass completed after the declaration asks for it again at the next start.
-    recordIdentity(identities, owner.address, { at: T0 + 1_000, expiresAt: T0 + 365 * DAY_MS });
+    recordIdentity(identities, ownerAccount, { at: T0 + 1_000, expiresAt: T0 + 365 * DAY_MS });
     expect((await read(app)).body.declared.toConfirm).toBe(true);
     clock = T0 + 2_000;
     expect((await post(app, declaring("USA", "TX"))).status).toBe(200);
@@ -283,7 +297,7 @@ describe("GET /guardian-residence", () => {
 
     // A declaration made with a notice no longer served.
     residences.appendDeclaration({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       nullifier: OWNER_NULLIFIER,
       country: "GBR",
       region: null,
@@ -304,7 +318,7 @@ describe("GET /guardian-residence", () => {
     const app = makeApp(residenceDeps());
     await post(app, declaring("USA", "TX"), other);
     residences.appendDeclaration({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       nullifier: OWNER_NULLIFIER,
       country: "GBR",
       region: null,
@@ -341,7 +355,7 @@ describe("GET /guardian-residence", () => {
 
     // Refused by an operator: the read says not served at once, as the next post does.
     residences.appendDecision({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       declarationId: 4,
       decision: "refused",
       reason: "the answers do not agree",
@@ -358,7 +372,7 @@ describe("GET /guardian-residence", () => {
 
     // Accepted: no sentence on the read. No post follows: the day's five declarations are taken.
     residences.appendDecision({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       declarationId: 5,
       decision: "accepted",
       reason: "a slip in the first answer",
@@ -386,7 +400,7 @@ describe("POST /guardian-residence, in its order", () => {
         refused(409, "residence_not_asked"),
       );
     }
-    expect(residences.declarations(unverified.address)).toEqual([]);
+    expect(residences.declarations(unverifiedAccount)).toEqual([]);
   });
 
   test("an account with no World row is refused by the real-human check, and nothing is written", async () => {
@@ -394,7 +408,7 @@ describe("POST /guardian-residence, in its order", () => {
     expect(answer.status).toBe(403);
     expect(answer.body.error.code).toBe("guardian_not_verified");
     expect(answer.cache).toBe("private, no-store");
-    expect(residences.declarations(unverified.address)).toEqual([]);
+    expect(residences.declarations(unverifiedAccount)).toEqual([]);
   });
 
   test("five declarations in 24 hours; the sixth is 429 residence_declared_too_often, before its words are read; the count frees itself", async () => {
@@ -523,12 +537,12 @@ describe("POST /guardian-residence, in its order", () => {
     expect(await post(app, declaring("USA", "TX"), unverified)).toMatchObject(
       refused(403, "access_by_invitation"),
     );
-    expect(residences.declarations(unverified.address)).toEqual([]);
+    expect(residences.declarations(unverifiedAccount)).toEqual([]);
     expect(rows()).toEqual([]);
   });
 
   test("an account on the list declares as before: 200 and one row", async () => {
-    const app = makeApp(residenceDeps(), { access: listedOnly([owner.address]) });
+    const app = makeApp(residenceDeps(), { access: listedOnly([ownerAccount]) });
     expect((await post(app, declaring("USA", "TX"))).status).toBe(200);
     expect(rows()).toHaveLength(1);
   });
@@ -563,7 +577,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     expect(rows()).toEqual([
       {
         declarationId: 1,
-        tenantId: owner.address.toLowerCase(),
+        tenantId: ownerAccount.toLowerCase(),
         nullifier: OWNER_NULLIFIER,
         country: "USA",
         region: "TX",
@@ -575,7 +589,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       },
     ]);
     expect(opsLines("guardian_residence_declared")).toEqual([
-      { tenant: owner.address.slice(0, 10), served: true },
+      { tenant: ownerAccount.slice(0, 10), served: true },
     ]);
   });
 
@@ -598,8 +612,8 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       sentence: NOT_SERVED,
     });
     expect(opsLines("guardian_residence_declared")).toEqual([
-      { tenant: owner.address.slice(0, 10), served: false },
-      { tenant: owner.address.slice(0, 10), served: false },
+      { tenant: ownerAccount.slice(0, 10), served: false },
+      { tenant: ownerAccount.slice(0, 10), served: false },
     ]);
   });
 
@@ -636,7 +650,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       {
         level: "error",
         severity: "CRITICAL",
-        tenant: owner.address.slice(0, 10),
+        tenant: ownerAccount.slice(0, 10),
         declarationId: 2,
       },
     ]);
@@ -649,7 +663,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
 
     // Accepted: GET reads it not held, and a further served post writes no such line.
     residences.appendDecision({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       declarationId: 3,
       decision: "accepted",
       reason: "a slip in the first answer",
@@ -673,7 +687,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     clock += 60_000;
     await post(app, declaring("USA", "TX"));
     residences.appendDecision({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       declarationId: 2,
       decision: "refused",
       reason: "the answers do not agree",
@@ -700,7 +714,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
 
   test("with an operator's live exception for Spain: the post answers served, not held, with no sentence; the row keeps served false; the line says excepted; GET reads it served", async () => {
     // The deployment's environment: the doors read only the rows written with it.
-    recordException(residences, owner.address, { country: "ESP" }, "granted", {
+    recordException(residences, ownerAccount, { country: "ESP" }, "granted", {
       environment: "sandbox",
     });
     const app = makeApp(residenceDeps());
@@ -716,7 +730,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     });
     expect(rows()).toMatchObject([{ country: "ESP", region: null, served: false }]);
     expect(opsLines("guardian_residence_declared")).toStrictEqual([
-      { tenant: owner.address.slice(0, 10), served: false, excepted: true },
+      { tenant: ownerAccount.slice(0, 10), served: false, excepted: true },
     ]);
     expect(opsLines("guardian_residence_held")).toEqual([]);
     expect((await read(app)).body.declared).toMatchObject({
@@ -738,7 +752,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       held: false,
       sentence: NOT_SERVED,
     });
-    recordException(residences, owner.address, { country: "ESP" }, "granted", {
+    recordException(residences, ownerAccount, { country: "ESP" }, "granted", {
       environment: "sandbox",
     });
     clock += 60_000;
@@ -749,24 +763,24 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     });
     expect(rows().map((r) => r.served)).toEqual([false, false]);
     expect(opsLines("guardian_residence_declared")).toStrictEqual([
-      { tenant: owner.address.slice(0, 10), served: false },
-      { tenant: owner.address.slice(0, 10), served: false, excepted: true },
+      { tenant: ownerAccount.slice(0, 10), served: false },
+      { tenant: ownerAccount.slice(0, 10), served: false, excepted: true },
     ]);
     expect(opsLines("guardian_residence_held")).toEqual([]);
   });
 
   test("without a live exception for the place declared, on this environment, the post and the read answer as before, and the line carries no excepted key", async () => {
     // One for another place, one withdrawn, one written on another environment.
-    recordException(residences, owner.address, { country: "FRA" }, "granted", {
+    recordException(residences, ownerAccount, { country: "FRA" }, "granted", {
       environment: "sandbox",
     });
-    recordException(residences, owner.address, { country: "ESP" }, "granted", {
+    recordException(residences, ownerAccount, { country: "ESP" }, "granted", {
       environment: "production",
     });
-    recordException(residences, other.address, { country: "ESP" }, "granted", {
+    recordException(residences, otherAccount, { country: "ESP" }, "granted", {
       environment: "sandbox",
     });
-    recordException(residences, other.address, { country: "ESP" }, "withdrawn", {
+    recordException(residences, otherAccount, { country: "ESP" }, "withdrawn", {
       environment: "sandbox",
     });
     const app = makeApp(residenceDeps());
@@ -787,8 +801,8 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       });
     }
     expect(opsLines("guardian_residence_declared")).toStrictEqual([
-      { tenant: owner.address.slice(0, 10), served: false },
-      { tenant: other.address.slice(0, 10), served: false },
+      { tenant: ownerAccount.slice(0, 10), served: false },
+      { tenant: otherAccount.slice(0, 10), served: false },
     ]);
     // A served place, with an exception for another place: as before, no key.
     clock += 60_000;
@@ -797,7 +811,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       held: true,
     });
     expect(opsLines("guardian_residence_declared").at(-1)).toStrictEqual({
-      tenant: other.address.slice(0, 10),
+      tenant: otherAccount.slice(0, 10),
       served: true,
     });
   });
@@ -815,7 +829,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       {
         level: "error",
         severity: "CRITICAL",
-        tenant: owner.address.slice(0, 10),
+        tenant: ownerAccount.slice(0, 10),
         declarationId: 2,
       },
     ]);
@@ -904,7 +918,7 @@ test("/world-id/me gains no key from a declaration", async () => {
   const me = async () =>
     answerOf(
       await app.request("/world-id/me", {
-        headers: { authorization: `Bearer ${await sessionOf(owner)}` },
+        headers: { authorization: `Bearer ${await tokenOf(owner)}` },
       }),
     );
   const before = await me();

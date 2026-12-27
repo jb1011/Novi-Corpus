@@ -15,10 +15,12 @@
  */
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { TokenBucket } from "../../src/api/routes/agentBook";
 import { PaymentLedger } from "../../src/payments/ledger";
+import { migrate, openDatabase } from "../../src/persistence/db";
 import type { EntityRecord } from "../../src/types";
-import { legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   METADATA_BASE,
   TENANT,
@@ -50,7 +52,8 @@ const HEDERA_CFG = {
 } as const;
 
 const USDC = HEDERA_CFG.usdcTokenId;
-const ID = `${TENANT}:FormationE2E_1`;
+/** The demo entity's id: under the account its wallet signed in to, set by `signedInDb`. */
+let ID: string;
 const OTHER_TENANT = "0x000000000000000000000000000000000000000B";
 const ACCOUNT = "0.0.7162784";
 const PAYEE = "0.0.800";
@@ -105,7 +108,18 @@ afterEach(() => {
   while (openDbs.length) openDbs.pop()?.close();
 });
 
-function setup(
+/** The demo entity's database, its wallet signed in first: the entity is under the account the
+ *  sign-in opened, and the agent's keys are minted by that account and wallet. */
+async function signedInDb(over: Partial<EntityRecord> = {}) {
+  const db = openDatabase(":memory:");
+  migrate(db);
+  const { accountId } = await signInAs(sessionDepsOf(db), { address: TENANT }, "s");
+  const caller: Caller = { accountId, wallet: TENANT };
+  ID = `${accountId}:FormationE2E_1`;
+  return { ...hederaDb({ idempotencyKey: ID, ownerTenantId: accountId, ...over }, db), caller };
+}
+
+async function setup(
   o: {
     over?: Partial<EntityRecord>;
     mirror?: Parameters<typeof fakeMirror>[0];
@@ -118,7 +132,7 @@ function setup(
     arc?: unknown;
   } = {},
 ) {
-  const { db, repo, rec, apiKeys } = hederaDb(o.over);
+  const { db, repo, rec, apiKeys, caller } = await signedInDb(o.over);
   openDbs.push(db);
   // Through the setter, never `upsert`: `upsert`'s ON CONFLICT list overwrites the Hedera columns.
   if (o.link)
@@ -148,7 +162,7 @@ function setup(
       network: "testnet" as const,
     },
   });
-  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   return { db, repo, rec, ledger, mirror, app, key };
 }
 
@@ -228,7 +242,7 @@ const settledTx = (
 // ── link_hedera_account ───────────────────────────────────────────────────────────────────────
 
 test("link_hedera_account records a 1-of-2 account and names the guardian", async () => {
-  const { app, key, repo } = setup({ mirror: { account: acct(ONE_OF_TWO) } });
+  const { app, key, repo } = await setup({ mirror: { account: acct(ONE_OF_TWO) } });
   expect(parse(await call(app, key, "link_hedera_account", linkArgs()))).toEqual({
     ok: true,
     accountId: ACCOUNT,
@@ -250,7 +264,7 @@ for (const [label, keyHex] of [
   ["a 1-of-2 that lists the same key twice", ONE_OF_TWO_SAME_KEY],
 ] as const) {
   test(`link_hedera_account refuses ${label}`, async () => {
-    const { app, key, repo } = setup({ mirror: { account: acct(keyHex) } });
+    const { app, key, repo } = await setup({ mirror: { account: acct(keyHex) } });
     expect(parse(await call(app, key, "link_hedera_account", linkArgs()))).toEqual({
       ok: false,
       reason: "not-a-1-of-2-list",
@@ -260,7 +274,7 @@ for (const [label, keyHex] of [
 }
 
 test("link_hedera_account refuses a public key that is not one of the two", async () => {
-  const { app, key, repo } = setup({ mirror: { account: acct(ONE_OF_TWO) } });
+  const { app, key, repo } = await setup({ mirror: { account: acct(ONE_OF_TWO) } });
   const res = await call(
     app,
     key,
@@ -272,7 +286,7 @@ test("link_hedera_account refuses a public key that is not one of the two", asyn
 });
 
 test("link_hedera_account refuses an account the mirror node has never seen", async () => {
-  const { app, key } = setup({ mirror: { account: null } });
+  const { app, key } = await setup({ mirror: { account: null } });
   expect(parse(await call(app, key, "link_hedera_account", linkArgs()))).toEqual({
     ok: false,
     reason: "account-not-found-or-hollow",
@@ -280,7 +294,7 @@ test("link_hedera_account refuses an account the mirror node has never seen", as
 });
 
 test("link_hedera_account repeated with the same values is idempotent", async () => {
-  const { app, key } = setup({ mirror: { account: acct(ONE_OF_TWO) } });
+  const { app, key } = await setup({ mirror: { account: acct(ONE_OF_TWO) } });
   await call(app, key, "link_hedera_account", linkArgs());
   expect(parse(await call(app, key, "link_hedera_account", linkArgs()))).toEqual({
     ok: true,
@@ -290,7 +304,7 @@ test("link_hedera_account repeated with the same values is idempotent", async ()
 });
 
 test("link_hedera_account refuses to repoint an already-linked entity", async () => {
-  const { app, key, repo } = setup({ mirror: { account: acct(ONE_OF_TWO) } });
+  const { app, key, repo } = await setup({ mirror: { account: acct(ONE_OF_TWO) } });
   await call(app, key, "link_hedera_account", linkArgs());
   const res = await call(app, key, "link_hedera_account", linkArgs({ accountId: "0.0.999999" }));
   expect(parse(res)).toEqual({ ok: false, reason: "already-linked" });
@@ -300,7 +314,7 @@ test("link_hedera_account refuses to repoint an already-linked entity", async ()
 // ── check_policy ──────────────────────────────────────────────────────────────────────────────
 
 test("check_policy refuses an entity with no linked Hedera account", async () => {
-  const { app, key } = setup({ mirror: { tokenBalance: 5000n } });
+  const { app, key } = await setup({ mirror: { tokenBalance: 5000n } });
   expect(parse(await call(app, key, "check_policy", policyArgs()))).toEqual({
     ok: false,
     reason: "not-linked",
@@ -308,13 +322,13 @@ test("check_policy refuses an entity with no linked Hedera account", async () =>
 });
 
 test("check_policy refuses a network other than hedera:testnet", async () => {
-  const { app, key } = setup({ link: true, mirror: { tokenBalance: 5000n } });
+  const { app, key } = await setup({ link: true, mirror: { tokenBalance: 5000n } });
   const res = await call(app, key, "check_policy", policyArgs({ network: "eip155:5042002" }));
   expect(parse(res)).toEqual({ ok: false, reason: "unsupported-network" });
 });
 
 test("check_policy denies while the Arc treasury is paused", async () => {
-  const { app, key } = setup({ link: true, paused: true, mirror: { tokenBalance: 5000n } });
+  const { app, key } = await setup({ link: true, paused: true, mirror: { tokenBalance: 5000n } });
   expect(parse(await call(app, key, "check_policy", policyArgs()))).toEqual({
     ok: false,
     reason: "paused",
@@ -322,7 +336,7 @@ test("check_policy denies while the Arc treasury is paused", async () => {
 });
 
 test("check_policy denies when the treasury allowlist is on", async () => {
-  const { app, key } = setup({
+  const { app, key } = await setup({
     link: true,
     mirror: { tokenBalance: 5000n },
     over: {
@@ -345,7 +359,7 @@ test("check_policy reads the allowlist LIVE — the chain overrules the entity r
   // The row says the allowlist is off, because that is what it said at onboarding; the guardian
   // has since turned it on. Arc reads it on every authorize, so this rail must too, or one switch
   // means two things. The scaffold's row carries `allowlistEnabled: false`.
-  const { app, key } = setup({
+  const { app, key } = await setup({
     link: true,
     mirror: { tokenBalance: 5000n },
     arc: arcReads({ allowlistEnabled: true }),
@@ -357,7 +371,11 @@ test("check_policy reads the allowlist LIVE — the chain overrules the entity r
 });
 
 test("check_policy denies above the allowlist threshold — a Hedera payee is never allowlisted", async () => {
-  const { app, key } = setup({ link: true, threshold: 500n, mirror: { tokenBalance: 5000n } });
+  const { app, key } = await setup({
+    link: true,
+    threshold: 500n,
+    mirror: { tokenBalance: 5000n },
+  });
   expect(parse(await call(app, key, "check_policy", policyArgs()))).toEqual({
     ok: false,
     reason: "over-threshold-needs-allowlist",
@@ -365,7 +383,7 @@ test("check_policy denies above the allowlist threshold — a Hedera payee is ne
 });
 
 test("check_policy denies an amount above the float balance", async () => {
-  const { app, key } = setup({ link: true, mirror: { tokenBalance: 500n } });
+  const { app, key } = await setup({ link: true, mirror: { tokenBalance: 500n } });
   expect(parse(await call(app, key, "check_policy", policyArgs()))).toEqual({
     ok: false,
     reason: "over-cap",
@@ -373,7 +391,7 @@ test("check_policy denies an amount above the float balance", async () => {
 });
 
 test("check_policy allows within the float and reports it", async () => {
-  const { app, key, mirror } = setup({ link: true, mirror: { tokenBalance: 5000n } });
+  const { app, key, mirror } = await setup({ link: true, mirror: { tokenBalance: 5000n } });
   expect(parse(await call(app, key, "check_policy", policyArgs()))).toEqual({
     ok: true,
     available: "5000",
@@ -384,7 +402,7 @@ test("check_policy allows within the float and reports it", async () => {
 // ── report_payment ────────────────────────────────────────────────────────────────────────────
 
 test("report_payment settles a confirmed transfer and writes one ledger row", async () => {
-  const { app, key, db } = setup({ link: true, mirror: { transaction: settledTx() } });
+  const { app, key, db } = await setup({ link: true, mirror: { transaction: settledTx() } });
   const body = parse(await call(app, key, "report_payment", reportArgs()));
   expect(body.status).toBe("settled");
   expect(typeof body.ledgerId).toBe("number");
@@ -399,7 +417,7 @@ test("report_payment settles a confirmed transfer and writes one ledger row", as
 });
 
 test("report_payment reported twice settles once", async () => {
-  const { app, key, db } = setup({ link: true, mirror: { transaction: settledTx() } });
+  const { app, key, db } = await setup({ link: true, mirror: { transaction: settledTx() } });
   await call(app, key, "report_payment", reportArgs());
   expect(parse(await call(app, key, "report_payment", reportArgs()))).toEqual({
     status: "settled",
@@ -409,7 +427,7 @@ test("report_payment reported twice settles once", async () => {
 });
 
 test("report_payment records a consensus failure as failed with the network's own reason", async () => {
-  const { app, key, db } = setup({
+  const { app, key, db } = await setup({
     link: true,
     mirror: {
       transaction: [
@@ -433,7 +451,7 @@ test("report_payment records a consensus failure as failed with the network's ow
 });
 
 test("report_payment is pending while the mirror node has nothing, and writes no row", async () => {
-  const { app, key, db } = setup({ link: true, mirror: { transaction: null } });
+  const { app, key, db } = await setup({ link: true, mirror: { transaction: null } });
   expect(parse(await call(app, key, "report_payment", reportArgs()))).toEqual({
     status: "pending",
   });
@@ -444,7 +462,7 @@ test("report_payment is pending while the mirror node has nothing, and writes no
 // that is wrong, so burning the transaction id on a failed row would let one mistyped payee
 // permanently block the correct report of a payment that really happened.
 test("report_payment refuses a transfer that credited somebody else, and writes no row", async () => {
-  const { app, key, db } = setup({
+  const { app, key, db } = await setup({
     link: true,
     mirror: { transaction: settledTx({ payee: "0.0.999" }) },
   });
@@ -460,7 +478,7 @@ test("report_payment names the debit leg when the payer is not the linked accoun
   // is a misconfigured `AGENT_ACCOUNT_ID`, and it is the one mismatch a client can diagnose on
   // its own — so it gets its own reason rather than the generic one, which would send the
   // operator looking at the payee and the amount.
-  const { app, key, db } = setup({
+  const { app, key, db } = await setup({
     link: true,
     mirror: { transaction: settledTx({ debitAccount: "0.0.31337" }) },
   });
@@ -472,7 +490,7 @@ test("report_payment names the debit leg when the payer is not the linked accoun
 });
 
 test("report_payment refuses a credit leg paid in some other token", async () => {
-  const { app, key, db } = setup({
+  const { app, key, db } = await setup({
     link: true,
     mirror: { transaction: settledTx({ creditToken: "0.0.999999" }) },
   });
@@ -484,7 +502,7 @@ test("report_payment refuses a credit leg paid in some other token", async () =>
 });
 
 test("report_payment refuses a transfer whose amount is not the reported one", async () => {
-  const { app, key, db } = setup({
+  const { app, key, db } = await setup({
     link: true,
     mirror: { transaction: settledTx({ credit: 999n }) },
   });
@@ -496,14 +514,14 @@ test("report_payment refuses a transfer whose amount is not the reported one", a
 });
 
 test("report_payment refuses a network other than hedera:testnet, keyed on status", async () => {
-  const { app, key, db } = setup({ link: true, mirror: { transaction: settledTx() } });
+  const { app, key, db } = await setup({ link: true, mirror: { transaction: settledTx() } });
   const res = await call(app, key, "report_payment", reportArgs({ network: "eip155:5042002" }));
   expect(parse(res)).toEqual({ status: "failed", reason: "unsupported-network" });
   expect(ledgerRows(db)).toHaveLength(0);
 });
 
 test("report_payment on an unlinked entity refuses, keyed on status", async () => {
-  const { app, key, db } = setup({ mirror: { transaction: settledTx() } });
+  const { app, key, db } = await setup({ mirror: { transaction: settledTx() } });
   expect(parse(await call(app, key, "report_payment", reportArgs()))).toEqual({
     status: "failed",
     reason: "not-linked",
@@ -526,13 +544,13 @@ async function toolNames(app: App, key: string) {
 }
 
 test("the three Hedera tools exist only where a Hedera config does", async () => {
-  const off = hederaDb();
+  const off = await signedInDb();
   openDbs.push(off.db);
   const withoutHedera = await toolNames(
     hederaApp({ repo: off.repo, apiKeys: off.apiKeys }),
-    off.apiKeys.mint(legacyCaller(TENANT), { capability: "spend" }).key,
+    off.apiKeys.mint(off.caller, { capability: "spend" }).key,
   );
-  const { app, key } = setup();
+  const { app, key } = await setup();
   const withHedera = await toolNames(app, key);
 
   expect(withoutHedera).not.toContain("link_hedera_account");
@@ -546,7 +564,7 @@ test("the three Hedera tools exist only where a Hedera config does", async () =>
 // ── tenant isolation ──────────────────────────────────────────────────────────────────────────
 
 test("every Hedera tool is a uniform not-found on another tenant's entity", async () => {
-  const { app, key } = setup({
+  const { app, key } = await setup({
     over: { ownerTenantId: OTHER_TENANT },
     link: true,
     mirror: { account: acct(ONE_OF_TWO), tokenBalance: 5000n, transaction: settledTx() },

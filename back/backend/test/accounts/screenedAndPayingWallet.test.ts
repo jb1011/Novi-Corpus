@@ -952,6 +952,42 @@ describe("6.6 the re-check screens each current wallet of the account, from the 
     expect(fake.wallets.asked).toEqual([]);
     expect(fake.names.asked).toEqual([COMPANY_NAME]);
   });
+
+  /** The ops lines of `event` the run wrote, without their time. */
+  const linesOf = (event: string) =>
+    vi
+      .mocked(console.log)
+      .mock.calls.map((c) => {
+        try {
+          return JSON.parse(String(c[0])) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      })
+      .filter((line) => line.opslog === event)
+      .map(({ at: _at, ...rest }) => rest);
+
+  test("accounts in use with no wallet: one screening_accounts_without_wallets line with their count, at the level of screening_stale", async () => {
+    inUse(newAccountId());
+    inUse(newAccountId());
+    const run = await recheckScreenings(recheck, clock.now);
+    expect(run.accountsWithoutWallets).toBe(2);
+    expect(linesOf("screening_accounts_without_wallets")).toEqual([
+      {
+        opslog: "screening_accounts_without_wallets",
+        level: "error",
+        severity: "CRITICAL",
+        count: 2,
+      },
+    ]);
+  });
+
+  test("no account without a wallet: no such line", async () => {
+    inUse(caller.accountId);
+    const run = await recheckScreenings(recheck, clock.now);
+    expect(run.accountsWithoutWallets).toBe(0);
+    expect(linesOf("screening_accounts_without_wallets")).toEqual([]);
+  });
 });
 
 // ── 6.7 a live quote with no payer ───────────────────────────────────────────────────────────

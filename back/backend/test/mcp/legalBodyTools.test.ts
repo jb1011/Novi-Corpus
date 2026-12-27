@@ -20,7 +20,6 @@ import {
 } from "../../src/adapters/arc/legalBodyChain";
 import { ContractRevertError } from "../../src/adapters/arc/relay";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
@@ -34,7 +33,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -65,7 +64,6 @@ import {
   linkFor,
   openLegalBodyStores,
   orderViewOf,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 import {
@@ -151,6 +149,7 @@ function worldOver(
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -179,19 +178,29 @@ function worldOver(
   return { db, s, chain, app: buildApiApp(deps as ApiDeps), pot };
 }
 
-/** A fresh database where the guardian and the stranger are verified humans and #4 holds a
- *  waiver. */
-function world(
+/** A fresh database where every wallet of the file signed in first (`signInAs`), the guardian and
+ *  the stranger are verified humans and #4 holds a waiver, each under the account it signed in
+ *  to. */
+async function world(
   opts: { feature?: boolean; over?: Partial<LegalBodyOrderDeps>; pot?: PotOf } = {},
-): World {
+): Promise<World> {
   const db = openDatabase(":memory:");
   migrate(db);
   const w = worldOver(db, undefined, opts);
-  recordHuman(w.s.store, guardian.address, "3001", Date.now());
-  recordHuman(w.s.store, stranger.address, "3002", Date.now());
-  recordHuman(w.s.store, waived.address, "3003", Date.now(), "waiver");
+  for (const address of [guardian.address, stranger.address, waived.address, UNVERIFIED, G])
+    await signInAs(sessionDepsOf(db), { address });
+  recordHuman(w.s.store, accountIn(w, guardian.address), "3001", Date.now());
+  recordHuman(w.s.store, accountIn(w, stranger.address), "3002", Date.now());
+  recordHuman(w.s.store, accountIn(w, waived.address), "3003", Date.now(), "waiver");
   return w;
 }
+
+/** The account `wallet` signed in to in `w`. */
+const accountIn = (w: World, wallet: Address) => signedInAccountOf(w.db, wallet);
+
+/** A session of `who` in `w`, signed in as the API signs a wallet in. */
+const tokenIn = async (w: World, who: { address: Address }) =>
+  (await signInAs(sessionDepsOf(w.db), who)).token;
 
 /** A second world over a copy of `w`'s database as it is now: the same orders, keys and
  *  verifications, and the same stored agreements. The door acts in one, the tool in the other. */
@@ -201,16 +210,20 @@ function twinOf(w: World): World {
   return worldOver(copy, w.s.docStore);
 }
 
-/** An API key of `tenant`: a tenant-wide provision key unless told otherwise. */
+/** An API key of the account the wallet `tenant` signed in to, made with that wallet: a
+ *  tenant-wide provision key unless told otherwise. */
 function keyOf(
   w: World,
   tenant: Address,
   opts: { capability?: Capability; entityId?: string } = {},
 ): string {
-  return new SqliteApiKeyStore(w.db).mint(legacyCaller(tenant), {
-    capability: "provision",
-    ...opts,
-  }).key;
+  return new SqliteApiKeyStore(w.db).mint(
+    { accountId: accountIn(w, tenant), wallet: tenant },
+    {
+      capability: "provision",
+      ...opts,
+    },
+  ).key;
 }
 
 function rowIn(w: World, id: string): LegalBodyRecord {
@@ -223,21 +236,14 @@ let filings = 0;
 /** A draft of `who` for a checked company of its own, placed through the order door, as the
  *  browser places one, its agreement adopted by its guardian, as every link requires. */
 async function ordered(w: World, who = guardian): Promise<LegalBodyRecord> {
-  const companyId = customerCompany(w.s, who.address, {
+  const { token, accountId } = await signInAs(sessionDepsOf(w.db), who);
+  const companyId = customerCompany(w.s, accountId, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const res = await answerOf(
-    await call(w.app, "POST", "/legal-body-orders", await sessionOf(who), { companyId }),
-  );
+  const res = await answerOf(await call(w.app, "POST", "/legal-body-orders", token, { companyId }));
   expect(res.status).toBe(201);
   adoptFor(w.s, rowIn(w, res.body.id));
   return rowIn(w, res.body.id);
-}
-
-/** A session of a tenant that holds no key here. */
-async function sessionFor(tenant: Address): Promise<string> {
-  const { token } = await signSession(tenant, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
 }
 
 /** A tool's answer: whether it is an error, its one text, and that text read as JSON when it is. */
@@ -359,7 +365,7 @@ function created(txHash: Hex, bodyAddress: Address, adoptionDigest: Hex): Create
 async function linkedBothWays(
   steer: (chain: FakeLinkChainMembers, adoptionDigest: Hex) => void = () => {},
 ) {
-  const door = world();
+  const door = await world();
   const row = await ordered(door);
   const tool = twinOf(door);
   const adoptionDigest = storedDigestIn(door, row.legalBodyId);
@@ -367,7 +373,7 @@ async function linkedBothWays(
   steer(tool.chain, adoptionDigest);
   const signed = await signedLink(linkFor(row));
   const viaDoor = await answerOf(
-    await call(door.app, "POST", linkPath(row.legalBodyId), await sessionOf(guardian), signed),
+    await call(door.app, "POST", linkPath(row.legalBodyId), await tokenIn(door, guardian), signed),
   );
   const viaTool = await callTool(tool, keyOf(tool, guardian.address), "submit_link", {
     orderId: row.legalBodyId,
@@ -380,8 +386,8 @@ async function linkedBothWays(
 
 describe("with the feature off", () => {
   test("the three tools are not registered, and the feature on adds exactly them", async () => {
-    const off = world({ feature: false });
-    const on = world();
+    const off = await world({ feature: false });
+    const on = await world();
     const without = (await toolsOf(off, keyOf(off, guardian.address))).map((t) => t.name);
     const withIt = (await toolsOf(on, keyOf(on, guardian.address))).map((t) => t.name);
 
@@ -394,10 +400,10 @@ describe("with the feature off", () => {
 
 describe("each tool answers what its door answers for the same input", () => {
   test("get_link_message answers the door's typed data, owner and deadline, with or without a lifetime, and writes nothing", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const key = keyOf(w, guardian.address);
-    const token = await sessionOf(guardian);
+    const token = await tokenIn(w, guardian);
     const before = snapshot(w);
 
     // Each input, with the lifetime its deadline is counted with: the default, then one given.
@@ -422,14 +428,14 @@ describe("each tool answers what its door answers for the same input", () => {
   });
 
   test("get_link_message passes the code agent_wallet_required and its sentence through, as the door answers them, and writes nothing", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     // The registry names the guardian's own wallet as the agent's.
     w.chain.agentWallet.mockResolvedValue(guardian.address);
     const before = snapshot(w);
 
     const viaDoor = await answerOf(
-      await call(w.app, "POST", messagePath(row.legalBodyId), await sessionOf(guardian), {
+      await call(w.app, "POST", messagePath(row.legalBodyId), await tokenIn(w, guardian), {
         agentId: "42",
       }),
     );
@@ -450,11 +456,12 @@ describe("each tool answers what its door answers for the same input", () => {
     migrate(db);
     const screening = { ...clearScreening(db), environment: "sandbox" as const };
     const w = worldOver(db, undefined, { over: { screening } });
-    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+    recordHuman(w.s.store, guardianAccount, "3001", Date.now());
     const row = await ordered(w);
     // Then a possible match nobody has decided holds the account.
     screening.repo.appendScreened({
-      tenantId: guardian.address,
+      tenantId: guardianAccount,
       kind: "wallet",
       key: IDENTITY_OWNER.address,
       moment: "operator",
@@ -466,9 +473,9 @@ describe("each tool answers what its door answers for the same input", () => {
       environment: "sandbox",
       at: Date.now(),
     });
-    expect(screening.repo.tenantHold(guardian.address)).toBe("under_review");
+    expect(screening.repo.tenantHold(guardianAccount)).toBe("under_review");
     const key = keyOf(w, guardian.address);
-    const token = await sessionOf(guardian);
+    const token = await tokenIn(w, guardian);
     const signed = await signedLink(linkFor(row));
     const before = snapshot(w);
     const answer = { code: "request_under_review", message: S.request_under_review };
@@ -521,13 +528,14 @@ describe("each tool answers what its door answers for the same input", () => {
       },
     };
     const w = worldOver(db, undefined, { over: { screening } });
-    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+    recordHuman(w.s.store, guardianAccount, "3001", Date.now());
     const row = await ordered(w);
     expect(asked).toEqual({ names: 1, wallets: 1 });
     // Then fifty names asked at the doors within the day, as the checks would have written them.
     for (let i = 0; i < 50; i += 1)
       screening.repo.appendScreened({
-        tenantId: guardian.address,
+        tenantId: guardianAccount,
         kind: "company_name",
         key: `example asked ${i} holdings llc`,
         moment: "door",
@@ -613,10 +621,10 @@ describe("each tool answers what its door answers for the same input", () => {
   });
 
   test("get_binding answers the door's binding as stored, a draft's with no intent and a deployed body's with its pointer intent, and reads no chain", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const key = keyOf(w, guardian.address);
-    const token = await sessionOf(guardian);
+    const token = await tokenIn(w, guardian);
     w.chain.createOutcome.mockImplementation(async (txHash, expected) =>
       created(txHash, expected.bodyAddress, storedDigestIn(w, row.legalBodyId)),
     );
@@ -664,7 +672,7 @@ describe("each tool answers what its door answers for the same input", () => {
 
 describe("who may use the tools", () => {
   test("submit_link needs the provision capability: a spend key is refused before anything is read; the two reads answer a read key", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const signed = await signedLink(linkFor(row));
     const before = snapshot(w);
@@ -687,7 +695,7 @@ describe("who may use the tools", () => {
   });
 
   test("an entity-scoped key is refused by all three, a provision key included, before anything is read", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const signed = await signedLink(linkFor(row));
     const scoped = keyOf(w, guardian.address, { entityId: "agent-0001" });
@@ -704,10 +712,12 @@ describe("who may use the tools", () => {
   });
 
   test("a waiver tenant is refused by all three, its own order included, with the door's code and message", async () => {
-    const w = world();
-    const companyId = customerCompany(w.s, waived.address, { filingNumber: "TEST-0900" });
+    const w = await world();
+    const companyId = customerCompany(w.s, accountIn(w, waived.address), {
+      filingNumber: "TEST-0900",
+    });
     const own = w.s.repo.create({
-      tenantId: acct(waived.address),
+      tenantId: accountIn(w, waived.address),
       guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
@@ -715,7 +725,7 @@ describe("who may use the tools", () => {
       amendmentDelay: 172_800,
     });
     const viaDoor = await answerOf(
-      await call(w.app, "GET", bindingPath(own.legalBodyId), await sessionOf(waived)),
+      await call(w.app, "GET", bindingPath(own.legalBodyId), await tokenIn(w, waived)),
     );
     expect(viaDoor).toMatchObject({
       status: 403,
@@ -774,13 +784,13 @@ describe("who may use the tools", () => {
     expect(new Set(literal.map((m) => m[1]))).toEqual(thrown);
 
     const cases: [string, World, Address][] = [
-      ["unavailable", world({ over: { world: undefined } }), guardian.address],
-      ["guardian_not_verified", world(), UNVERIFIED],
-      ["waiver_not_accepted", world(), waived.address],
+      ["unavailable", await world({ over: { world: undefined } }), guardian.address],
+      ["guardian_not_verified", await world(), UNVERIFIED],
+      ["waiver_not_accepted", await world(), waived.address],
     ];
     for (const [code, w, tenant] of cases) {
       const viaDoor = await answerOf(
-        await call(w.app, "GET", bindingPath("lb_any"), await sessionFor(tenant)),
+        await call(w.app, "GET", bindingPath("lb_any"), await tokenIn(w, { address: tenant })),
       );
       const viaTool = await callTool(w, keyOf(w, tenant), "get_binding", { orderId: "lb_any" });
       expect(viaDoor.body.error.code, code).toBe(code);
@@ -793,7 +803,7 @@ describe("who may use the tools", () => {
   });
 
   test("the tenant is the key's: another tenant gets the uniform not_found on every tool, whatever tenant its arguments name", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const signed = await signedLink(linkFor(row));
     const theirs = keyOf(w, stranger.address);
@@ -801,7 +811,10 @@ describe("who may use the tools", () => {
 
     for (const id of [row.legalBodyId, "lb_unknown"])
       for (const [name, args] of toolCalls(id, signed)) {
-        const res = await callTool(w, theirs, name, { ...args, tenantId: guardian.address });
+        const res = await callTool(w, theirs, name, {
+          ...args,
+          tenantId: accountIn(w, guardian.address),
+        });
         expect(res, name).toEqual({
           isError: true,
           text: JSON.stringify({ code: "not_found", message: S.not_found }),
@@ -818,7 +831,7 @@ describe("who may use the tools", () => {
 
 describe("what an answer may carry", () => {
   test("a chain failure answers chain_unavailable and its sentence, with no upstream text in the answer or the log, and nothing changes", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const key = keyOf(w, guardian.address);
     const signed = await signedLink(linkFor(row));
@@ -858,7 +871,7 @@ describe("what an answer may carry", () => {
   });
 
   test("an error a tool did not choose answers internal_error and its sentence, after one line naming the tool and the error's name, never its message", async () => {
-    const w = world();
+    const w = await world();
     const row = await ordered(w);
     const key = keyOf(w, guardian.address);
     const signed = await signedLink(linkFor(row));
@@ -887,7 +900,7 @@ describe("what an answer may carry", () => {
   });
 
   test("get_link_message tells a signer built on ethers to drop types.EIP712Domain before signing, and no tool takes a tenant: each takes exactly its inputs", async () => {
-    const w = world();
+    const w = await world();
     const tools = await toolsOf(w, keyOf(w, guardian.address));
     const byName = new Map(tools.map((t) => [t.name, t]));
 
@@ -952,7 +965,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   /** A linked body of G (the real run's guardian) whose registry names A, with V3 noted for it an
    *  hour ago, reading the proof's HEALTHY: a ceiling of 50 USDC, 10 taken. */
   function withPot(w: World): LegalBodyRecord {
-    const row = potBody(w.s);
+    const row = potBody(w.s, { account: accountIn(w, G) });
     registry.wallets.set(row.agentId as string, A);
     notePot(new SqliteLegalBodyPotRepository(w.db), row, {
       at: Math.floor(Date.now() / 1000) - 3_600,
@@ -984,23 +997,23 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   test("the two tools are listed only where the pot is wired, beside the order tools", async () => {
     const names = async (w: World) =>
       (await toolsOf(w, keyOf(w, guardian.address))).map((t) => t.name);
-    const without = await names(world());
+    const without = await names(await world());
     for (const name of POT_TOOLS) expect(without).not.toContain(name);
-    expect((await names(potWorld())).sort()).toEqual([...without, ...POT_TOOLS].sort());
+    expect((await names(await potWorld())).sort()).toEqual([...without, ...POT_TOOLS].sort());
     // Without the order flow, neither: the pot's tools act on an order.
-    const noOrders = await names(world({ feature: false, pot: potOf }));
+    const noOrders = await names(await world({ feature: false, pot: potOf }));
     for (const name of [...POT_TOOLS, ...LEGAL_BODY_TOOLS]) expect(noOrders).not.toContain(name);
   });
 
   test("get_pot answers what potForAgent reads and prepare_pot_take the take prepareTake prepares, for the key's tenant, and neither writes anything", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const row = withPot(w);
     const key = keyOf(w, G, { capability: "read" });
     const before = potSnapshot(w);
 
     const got = await callTool(w, key, "get_pot", { orderId: row.legalBodyId });
     expect(got.isError).toBe(false);
-    expect(got.body).toEqual(await potForAgent(potIn(w), G, row.legalBodyId));
+    expect(got.body).toEqual(await potForAgent(potIn(w), accountIn(w, G), row.legalBodyId));
     expect(got.body).toMatchObject({
       pot: V3_ADDRESS,
       onRecord: true,
@@ -1020,7 +1033,9 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
       ...input,
     });
     expect(prepared.isError).toBe(false);
-    expect(prepared.body).toEqual(await prepareTake(potIn(w), G, row.legalBodyId, input));
+    expect(prepared.body).toEqual(
+      await prepareTake(potIn(w), accountIn(w, G), row.legalBodyId, input),
+    );
     expect(prepared.body).toMatchObject({
       from: A,
       to: MODULE,
@@ -1040,9 +1055,9 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   });
 
   test("a refusal carries its code and its fixed sentence: pot_not_declared, pot_take_invalid, pot_take_over_ceiling, pot_take_over_balance, pot_not_readable", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const key = keyOf(w, G);
-    const bare = potBody(w.s);
+    const bare = potBody(w.s, { account: accountIn(w, G) });
     registry.wallets.set(bare.agentId as string, A);
     for (const [name, args] of potCalls(bare.legalBodyId))
       expect(await callTool(w, key, name, args), name).toEqual(answerFor("pot_not_declared"));
@@ -1085,12 +1100,16 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   });
 
   test("prepare_pot_take answers a grant that holds the pot, and a grant that does not read back, with its code and its own sentence, never internal_error; get_pot still reads", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const notes = new SqliteLegalBodyPotRepository(w.db);
     const anHourAgo = Math.floor(Date.now() / 1000) - 3_600;
     // A body of the guardian, whose key signs here, under grant A, with its own pot: the
     // Guardian revoked the grant.
-    const revoked = potBody(w.s, { tenant: guardian.address, grant: structuredClone(GRANT_A) });
+    const revoked = potBody(w.s, {
+      tenant: guardian.address,
+      account: accountIn(w, guardian.address),
+      grant: structuredClone(GRANT_A),
+    });
     registry.wallets.set(revoked.agentId as string, A);
     const revokedPot = potAddressOf({ guardian: guardian.address, ceilingUnits: 50_000_000n });
     notePot(notes, revoked, { at: anHourAgo, address: revokedPot, birth: BIRTH_V3 });
@@ -1102,7 +1121,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
       { signer: guardian, issuedAt: anHourAgo + 60, changedAt: anHourAgo + 120 },
     );
     // A body of G ordered with no buying, paying or engaging of contractors, with V3.
-    const none = potBody(w.s, { grant: structuredClone(NO_SPENDING) });
+    const none = potBody(w.s, { account: accountIn(w, G), grant: structuredClone(NO_SPENDING) });
     registry.wallets.set(none.agentId as string, A);
     notePot(notes, none, { at: anHourAgo });
     potChain.port.readPot.mockResolvedValue({ ...HEALTHY, owners: [guardian.address] });
@@ -1152,7 +1171,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   });
 
   test("prepare_pot_take declares its address and amount strings: a number or a missing one is answered by the schema, naming the field, before any read or write", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const row = withPot(w);
     const key = keyOf(w, G);
     potChain.port.readPot.mockClear();
@@ -1182,7 +1201,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
 
   test("while the pot is not offered, both answer pot_not_offered before the real-human check, the token and any read", async () => {
     const bucket = vi.fn(() => ({ take: () => true }));
-    const w = potWorld({ tenantBucket: bucket });
+    const w = await potWorld({ tenantBucket: bucket });
     const row = withPot(w);
     const key = keyOf(w, G);
     offered = false;
@@ -1200,7 +1219,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   });
 
   test("a key that is not tenant-wide is denied as get_binding denies it, before anything is read; a read key may use both", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const row = withPot(w);
     const scoped = keyOf(w, G, { entityId: "agent-0001" });
     const before = potSnapshot(w);
@@ -1224,7 +1243,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
 
   test("the doors' rules hold: a waiver tenant is refused as the pot's read door refuses it, another tenant gets not_found, and an empty bucket rate_limited, each before any read", async () => {
     const bucket = { take: vi.fn(() => true) };
-    const w = potWorld({ tenantBucket: () => bucket });
+    const w = await potWorld({ tenantBucket: () => bucket });
     const row = withPot(w);
 
     const viaDoor = await answerOf(
@@ -1232,7 +1251,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
         w.app,
         "GET",
         `/legal-body-orders/${row.legalBodyId}/pot`,
-        await sessionOf(waived),
+        await tokenIn(w, waived),
       ),
     );
     expect(viaDoor).toMatchObject({
@@ -1249,7 +1268,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
 
     for (const [name, args] of potCalls(row.legalBodyId))
       expect(
-        await callTool(w, keyOf(w, stranger.address), name, { ...args, tenantId: G }),
+        await callTool(w, keyOf(w, stranger.address), name, { ...args, tenantId: accountIn(w, G) }),
         name,
       ).toEqual(answerFor("not_found"));
     expectNoPotRead();
@@ -1261,7 +1280,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   });
 
   test("a chain failure answers chain_unavailable and its sentence, with no upstream text in the answer or the log", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const row = withPot(w);
     const key = keyOf(w, G);
     for (const [name, args] of potCalls(row.legalBodyId)) {
@@ -1281,7 +1300,7 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
   });
 
   test("the descriptions say the agent's own key sends the take itself, with no signature added, and pays a small fee in USDC; they count fixed thirty-day periods and claim nothing more; each tool takes exactly its inputs", async () => {
-    const w = potWorld();
+    const w = await potWorld();
     const tools = await toolsOf(w, keyOf(w, G));
     const byName = new Map(tools.map((t) => [t.name, t]));
     const getPot = byName.get("get_pot")?.description ?? "";

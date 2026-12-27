@@ -65,6 +65,7 @@ import {
   SqliteResidenceRepository,
 } from "../../src/persistence/residenceRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { seedLegacyAccount } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -2144,6 +2145,13 @@ describe("on production a passed row needs the face match, the sanctions search 
 describe("identity:accept and identity:correct-name on an account Novi Corpus admits without World ID", () => {
   const WARNING =
     "This account is admitted without World ID. After this decision its legal bodies read guardianHumanVerified false: on production that flag counts an identity record only when the provider wrote it.";
+
+  // Both accounts of before, as the backfill writes them: the exception command writes under the
+  // wallet's account, and the human record is served through the wallet table.
+  beforeEach(() => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
+  });
 
   /** The account admitted as the operator admits it, on production put on the access list first.
    *  Answers the entry's reference, the nullifier of its human record. */

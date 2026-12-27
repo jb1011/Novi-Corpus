@@ -18,19 +18,19 @@ import { getAddress } from "viem";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { accessDepsOf } from "../../src/access/access";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { addAccess, removeAccess } from "../../src/cli/access";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
+import { JWT_SECRET, sessionDepsOf, signInAs } from "../helpers/accounts";
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 /** As the person sends it to the operator: in lower case. */
 const PASTED = "0xacce550000000000000000000000000000a0001a";
-/** As the session spells the account: checksummed. */
-const ACCOUNT = getAddress(PASTED);
+/** As the session spells the wallet: checksummed. */
+const WALLET = getAddress(PASTED);
 const ON = { accessList: { required: true } };
 
 let dir: string;
@@ -62,9 +62,10 @@ test("access:add and access:remove through a second connection count from the ac
     jwtTtlSec: 3600,
     repo: new SqliteEntityRepository(a),
     apiKeys: new SqliteApiKeyStore(a),
-    access: accessDepsOf(true, new SqliteAccessListRepository(a)),
+    access: accessDepsOf(true, new SqliteAccessListRepository(a), new SqliteAccountRepository(a)),
+    ...sessionDepsOf(a),
   } as Partial<ApiDeps> as ApiDeps);
-  const { token } = await signSession(ACCOUNT, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+  const { token, accountId } = await signInAs(sessionDepsOf(a), { address: WALLET });
   const mint = async () => {
     const res = await app.request("/api-keys", {
       method: "POST",
@@ -75,7 +76,7 @@ test("access:add and access:remove through a second connection count from the ac
   };
   const keys = () =>
     (
-      a.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner_tenant = ?").get(ACCOUNT) as {
+      a.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner_tenant = ?").get(accountId) as {
         n: number;
       }
     ).n;
@@ -91,7 +92,7 @@ test("access:add and access:remove through a second connection count from the ac
 
   // Added through the commands' connection: the next request passes, on the same app.
   expect(addAccess(b, ON, PASTED, { label: "pilot-a", operator: "op-a", yes: true })).toMatchObject(
-    { written: true, address: ACCOUNT },
+    { written: true, address: WALLET },
   );
   const added = await mint();
   expect(added.status).toBe(201);
@@ -100,7 +101,7 @@ test("access:add and access:remove through a second connection count from the ac
   // Removed through the commands' connection: the next request is refused.
   expect(
     removeAccess(b, ON, PASTED, { reason: "pilot ended", operator: "op-a", yes: true }),
-  ).toMatchObject({ written: true, address: ACCOUNT });
+  ).toMatchObject({ written: true, address: WALLET });
   const removed = await mint();
   expect(removed.status).toBe(403);
   expect(removed.body.error).toMatchObject({ code: "access_by_invitation" });

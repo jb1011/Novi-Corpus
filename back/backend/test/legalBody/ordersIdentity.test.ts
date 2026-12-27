@@ -18,7 +18,6 @@ import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { ApiError } from "../../src/errors";
 import { IDENTITY_NOT_VERIFIED_MESSAGE, type IdentityDeps } from "../../src/identity/state";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
@@ -28,7 +27,7 @@ import {
   type IdentityRepository,
   SqliteIdentityRepository,
 } from "../../src/persistence/identityRepository";
-import { legacyCaller } from "../helpers/accounts";
+import { JWT_SECRET, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_4,
@@ -48,7 +47,6 @@ import {
 const guardian = ANVIL_ACCOUNT_2.address;
 const unverified = ANVIL_ACCOUNT_4.address;
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let s: LegalBodyStores;
@@ -182,12 +180,16 @@ describe("on production the order requires a verified guardian identity record",
       webOrigin: "*",
       jwtSecret: JWT_SECRET,
       legalBodyOrders: production(),
+      ...sessionDepsOf(s.db),
     } as never);
-    const { token } = await signSession(guardian, JWT_SECRET, 3600, Math.floor(nowMs / 1000));
+    // The guardian signs in first: its World row and its company are under the account it opens.
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), { address: guardian });
+    recordHuman(s.store, accountId, "3002", nowMs);
+    const companyId = customerCompany(s, accountId, { humanNullifier: "3002" });
     const res = await app.request("/legal-body-orders", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ companyId: company() }),
+      body: JSON.stringify({ companyId }),
     });
     expect(res.status).toBe(403);
     const body = await res.json();

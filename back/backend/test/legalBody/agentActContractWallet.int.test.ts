@@ -113,6 +113,7 @@ import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBo
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../../src/persistence/legalBodyStatementRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { sessionDepsOf } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { sandboxCustomerCompanyDeps, worldFor } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
@@ -328,6 +329,7 @@ function deploy(lb: LegalBodyChain): Deployment {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: anvilChain.id,
     identityRegistry: stack.registry,
     repo: new SqliteEntityRepository(db),
@@ -363,6 +365,7 @@ function deploy(lb: LegalBodyChain): Deployment {
       tick: () => sweeper.tick(),
       checks,
       store,
+      sessionStores: sessionDepsOf(db),
       customerDeps,
       now: Date.now,
     },

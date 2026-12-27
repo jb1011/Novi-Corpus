@@ -66,11 +66,12 @@ export function mountConnectionRoutes(app: Hono<{ Variables: AuthVars }>, deps: 
     const tenantId = c.get("tenantId");
     if (!deps.passkeys.get(tenantId, passkeyId))
       throw new ApiError("not_found", 404, "passkey not found"); // uniform (no exists-but-not-yours leak)
-    const { key } = deps.apiKeys.mint(callerOf(c), {
+    const caller = callerOf(c);
+    const { key } = deps.apiKeys.mint(caller, {
       capability,
       label: `bootstrap:${passkeyId}`,
     }); // entityId omitted → tenant-wide
-    const linkCode = deps.linkCodes.issue(tenantId, Date.now(), LINK_CODE_TTL_MS);
+    const linkCode = deps.linkCodes.issue(caller, Date.now(), LINK_CODE_TTL_MS);
     noStore(c);
     return c.json({
       mcpUrl: deps.mcpPublicUrl,

@@ -34,6 +34,7 @@ import {
   newExceptionReference,
 } from "../../src/persistence/worldStore";
 import type { EntityRecord, Hex } from "../../src/types";
+import { seedLegacyAccount } from "../helpers/accounts";
 
 /** Anvil's public account 1. A published test vector; never a deployment key. */
 const KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as Hex;
@@ -286,6 +287,9 @@ describe("buildAttestation's controller, for an owner Novi Corpus admits without
   beforeEach(() => {
     db = openDatabase(":memory:");
     migrate(db);
+    // The owner's account of before, as the backfill writes it: an exception record is served
+    // through the wallet table.
+    seedLegacyAccount(db, TENANT);
     store = new SqliteWorldStore(db);
   });
   afterEach(() => db.close());

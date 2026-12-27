@@ -34,13 +34,26 @@ export interface VerifiedKey {
 export interface ApiKeyStore {
   /** A key for the caller's account, naming the caller's wallet. */
   mint(caller: Caller, opts?: MintOpts): { id: string; key: string };
-  /** The key's account and wallet, or null: unknown, revoked, expired, or naming no wallet. */
+  /** The key's account and wallet, or null: unknown, revoked, expired, naming no wallet, or
+   *  naming a wallet that is no longer a current wallet of its account. */
   verify(key: string): VerifiedKey | null;
   list(tenantId: string): ApiKeyView[];
   revoke(tenantId: string, id: string): boolean;
 }
 
 const hashKey = (key: string): string => createHash("sha256").update(key).digest("hex");
+
+/**
+ * SQL over a credential's row `t` (its `owner_tenant` and its `wallet`): the wallet it names is a
+ * current wallet of its account in `account_wallets`. A row naming no wallet never is. The account
+ * is compared in lower case, as `FIND_BY_TENANT_SQL` compares it, so a legacy id read in another
+ * spelling than the wallet table's still finds its rows.
+ */
+export const walletIsCurrent = (t: string): string =>
+  `EXISTS (SELECT 1 FROM account_wallets w
+            WHERE lower(w.wallet) = lower(${t}.wallet)
+              AND lower(w.account_id) = lower(${t}.owner_tenant)
+              AND w.ended_at IS NULL)`;
 
 /** Per-account API keys for the MCP server, each naming the wallet it was minted with. Only the
  *  sha-256 hash is stored; the plaintext (`mcp_<base64url(32 bytes)>`) is returned exactly once
@@ -73,7 +86,9 @@ export class SqliteApiKeyStore implements ApiKeyStore {
   verify(key: string): VerifiedKey | null {
     const row = this.db
       .prepare(
-        "SELECT id, owner_tenant, wallet, entity_id, capability, expires_at FROM api_keys WHERE hash = ? AND revoked_at IS NULL",
+        `SELECT k.id, k.owner_tenant, k.wallet, k.entity_id, k.capability, k.expires_at
+           FROM api_keys k
+          WHERE k.hash = ? AND k.revoked_at IS NULL AND ${walletIsCurrent("k")}`,
       )
       .get(hashKey(key)) as
       | {
@@ -87,8 +102,9 @@ export class SqliteApiKeyStore implements ApiKeyStore {
       | undefined;
     if (!row) return null;
     if (row.expires_at !== null && row.expires_at <= Date.now()) return null;
-    // A key counts only with the wallet it was minted with: one made before keys named a wallet,
-    // whose account the backfill could not read as a wallet, names none.
+    // A key counts only with the wallet it was minted with, and only while that wallet is a
+    // current wallet of its account: once the wallet ends, the key stops. One made before keys
+    // named a wallet, whose account the backfill could not read as a wallet, names none.
     const wallet = row.wallet === null ? null : checksummed(row.wallet);
     const tenantId = accountIdFromStored(row.owner_tenant);
     if (wallet === null || tenantId === null) return null;

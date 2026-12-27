@@ -16,6 +16,7 @@ import {
   SqliteWorldStore,
   newExceptionReference,
 } from "../../src/persistence/worldStore";
+import { seedLegacyAccount } from "../helpers/accounts";
 
 const ACTION = "guardian-verification";
 /** Invented accounts, in lower case. */
@@ -35,6 +36,10 @@ let list: SqliteWorldIdExceptionRepository;
 beforeEach(() => {
   db = openDatabase(":memory:");
   migrate(db);
+  // Both accounts of before, as the backfill writes them: an exception record is served through
+  // the wallet table.
+  seedLegacyAccount(db, getAddress(A));
+  seedLegacyAccount(db, getAddress(B));
   store = new SqliteWorldStore(db);
   list = new SqliteWorldIdExceptionRepository(db);
 });

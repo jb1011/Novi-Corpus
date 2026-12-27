@@ -14,8 +14,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { type Hex, getAddress } from "viem";
+import { type Address, type Hex, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { CHAIN_UNAVAILABLE_RETRY_AFTER_SECONDS } from "../../src/api/routes/legalBodyOrders";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
@@ -54,7 +55,7 @@ import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository"
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -93,7 +94,6 @@ import {
   linkFor,
   openLegalBodyStores,
   passPresenceCheck,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 
@@ -137,7 +137,15 @@ let lines: string[];
 /** The fake chain of every door here: its head follows the server's clock. */
 let chain: FakeLinkChainMembers;
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   nowMs = Date.now() + 2_000;
   chain = fakeLinkChainMembers();
   chain.head.mockImplementation(headFollowing(() => nowMs));
@@ -148,9 +156,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, guardian.address, "3001", Date.now());
-  recordHuman(s.store, stranger.address, "3002", Date.now());
-  recordHuman(s.store, waived.address, "3003", Date.now(), "waiver");
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, guardianAccount, "3001", Date.now());
+  recordHuman(s.store, strangerAccount, "3002", Date.now());
+  recordHuman(s.store, waivedAccount, "3003", Date.now(), "waiver");
 });
 afterEach(() => {
   noticeApproval.approved = true;
@@ -176,6 +187,7 @@ function makeApp(
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -205,12 +217,13 @@ let filings = 0;
 /** A draft of `who` on the Charter pair with grant `A`, for a checked company of its own declared
  *  under the pair's declaration, as the order door makes one. */
 async function ordered(app: App, who: Signer = guardian): Promise<LegalBodyRecord> {
-  const companyId = customerCompany(s, who.address, {
+  const { token, accountId } = await signInAs(sessionDepsOf(db), who);
+  const companyId = customerCompany(s, accountId, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     wordingVersion: "2026-11-draft-3",
   });
   const res = await answerOf(
-    await call(app, "POST", "/legal-body-orders", await sessionOf(who), { companyId, grant: A }),
+    await call(app, "POST", "/legal-body-orders", token, { companyId, grant: A }),
   );
   expect(res.status).toBe(201);
   const row = s.repo.findById(res.body.id);
@@ -221,11 +234,11 @@ async function ordered(app: App, who: Signer = guardian): Promise<LegalBodyRecor
 /** A draft of the guardian on the October pair, whose text has no words of adoption, placed through
  *  the order door of a test deployment that serves that pair. */
 async function octoberOrdered(): Promise<string> {
-  const companyId = customerCompany(s, guardian.address, {
+  const companyId = customerCompany(s, guardianAccount, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const res = await answerOf(
-    await call(octoberApp(), "POST", "/legal-body-orders", await sessionOf(guardian), {
+    await call(octoberApp(), "POST", "/legal-body-orders", await tokenOf(guardian), {
       companyId,
     }),
   );
@@ -244,7 +257,7 @@ async function servedAndSigned(
   body: object = {},
 ): Promise<{ agentId: string; issuedAt: string; signature: Hex; typedData: Json }> {
   const served = await answerOf(
-    await call(app, "POST", messagePath(id), await sessionOf(guardian), {
+    await call(app, "POST", messagePath(id), await tokenOf(guardian), {
       agentId: AGENT_ID,
       ...body,
     }),
@@ -259,7 +272,7 @@ async function servedAndSigned(
 }
 
 async function adopt(app: App, id: string, body: object, who: Signer = guardian) {
-  return answerOf(await call(app, "POST", adoptionPath(id), await sessionOf(who), body));
+  return answerOf(await call(app, "POST", adoptionPath(id), await tokenOf(who), body));
 }
 
 /** Every adoption row and every event, to show that a call wrote nothing. */
@@ -291,7 +304,7 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
     const before = snapshot();
 
     const res = await answerOf(
-      await call(app, "POST", messagePath(row.legalBodyId), await sessionOf(guardian), {
+      await call(app, "POST", messagePath(row.legalBodyId), await tokenOf(guardian), {
         agentId: AGENT_ID,
       }),
     );
@@ -330,7 +343,7 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
   test("the agent is read from the body: none, no body at all, or one that is not a decimal string of a uint256, is a 400 invalid_agent_id, and nothing is written", async () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const before = snapshot();
     for (const body of [undefined, {}, { agentId: 42 }, { agentId: "042" }, { agentId: "" }]) {
       const res = await answerOf(await call(app, "POST", messagePath(id), token, body));
@@ -345,7 +358,7 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
   test("the chain's answers reach the screen as refusals with their codes and sentences, at both doors: an identity the registry does not know (422, as the link message door answers it), an agent with no wallet of its own, a start version the factory does not offer, and another agent than the one adopted for", async () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     /** Both doors refused with `code` once the chain is steered: the acting door posted a
      *  message served and signed before. */
     const both = async (code: string, status: number, steer: () => void) => {
@@ -384,7 +397,7 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
     const app = makeApp();
     const row = await ordered(app);
     const id = row.legalBodyId;
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const signed = await servedAndSigned(app, id);
     const post = async (path: string, body: object) => {
       const res = await call(app, "POST", path, token, body);
@@ -496,7 +509,7 @@ describe("POST /legal-body-orders/:id/adoption", () => {
 
   test("an adopted order since reserved answers its stored time, as the link door answers its state; one abandoned answers order_closed, as before", async () => {
     const app = makeApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     const id = row.legalBodyId;
     const signed = await servedAndSigned(app, id);
@@ -528,7 +541,7 @@ describe("POST /legal-body-orders/:id/adoption", () => {
   test("the order's view carries adoptedAt: null until the adoption, then its time, in the read and the list", async () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const read = async () => (await answerOf(await call(app, "GET", orderPath(id), token))).body;
     const list = async () =>
       (await answerOf(await call(app, "GET", "/legal-body-orders", token))).body.orders[0];
@@ -599,7 +612,7 @@ describe("the throttle", () => {
       open = false;
       const before = snapshot();
       const message = await answerOf(
-        await call(app, "POST", messagePath(id), await sessionOf(guardian), { agentId: AGENT_ID }),
+        await call(app, "POST", messagePath(id), await tokenOf(guardian), { agentId: AGENT_ID }),
       );
       expectRefusal(message, "rate_limited", 429);
       expectRefusal(await adopt(app, id, signedNow), "rate_limited", 429);
@@ -621,7 +634,7 @@ describe("the throttle", () => {
       }),
     );
     const id = (await ordered(app)).legalBodyId;
-    const waiverMessage = await call(app, "POST", messagePath(id), await sessionOf(waived), {
+    const waiverMessage = await call(app, "POST", messagePath(id), await tokenOf(waived), {
       agentId: AGENT_ID,
     });
     expect(waiverMessage.status).toBe(403);
@@ -639,7 +652,7 @@ describe("the preconditions both doors share", () => {
   test("an order that is not the tenant's is the uniform 404 on both doors", async () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
-    const token = await sessionOf(stranger);
+    const token = await tokenOf(stranger);
     for (const path of [messagePath(id), adoptionPath(id), messagePath("lb_missing")])
       expectRefusal(await answerOf(await call(app, "POST", path, token, {})), "not_found", 404);
   });
@@ -662,7 +675,7 @@ describe("the preconditions both doors share", () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
     const own = await servedAndSigned(app, id);
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     expect((await call(app, "POST", `${orderPath(id)}/abandon`, token)).status).toBe(200);
     const before = snapshot();
     expectRefusal(
@@ -682,7 +695,7 @@ describe("the preconditions both doors share", () => {
     const bytes = Buffer.from(s.docStore.getBytes(names.manifest));
     bytes.writeUInt8(bytes.readUInt8(10) ^ 0x01, 10);
     s.docStore.putBytes(names.manifest, bytes);
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     expectRefusal(
       await answerOf(await call(app, "POST", messagePath(id), token, {})),
       "agreement_unreadable",
@@ -696,7 +709,7 @@ describe("the preconditions both doors share", () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
     for (const path of [messagePath(id), adoptionPath(id)]) {
-      const waiver = await answerOf(await call(app, "POST", path, await sessionOf(waived), {}));
+      const waiver = await answerOf(await call(app, "POST", path, await tokenOf(waived), {}));
       expect(waiver.status).toBe(403);
       expect(waiver.body.error.code).toBe("waiver_not_accepted");
       expect((await call(app, "POST", path, undefined, {})).status).toBe(401);
@@ -720,7 +733,7 @@ describe("the adoption doors accept no draft the link would refuse", () => {
   /** Both doors on the order, with a body of the right shape: each refusal comes before the
    *  signature is read. */
   async function bothDoors(app: App, id: string) {
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const body = { issuedAt: String(Math.floor(nowMs / 1000)), signature: `0x${"11".repeat(65)}` };
     return [
       await answerOf(await call(app, "POST", messagePath(id), token, {})),
@@ -737,9 +750,9 @@ describe("the adoption doors accept no draft the link would refuse", () => {
 
   test("an order frozen on an older version of the wording is a 409 agreement_outdated on both doors, and no row is written", async () => {
     const app = makeApp();
-    const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0800" });
+    const companyId = customerCompany(s, guardianAccount, { filingNumber: "TEST-0800" });
     const created = s.repo.create({
-      tenantId: acct(guardian.address),
+      tenantId: guardianAccount,
       guardian: guardian.address,
       companyId,
       chainId: CHAIN_ID,
@@ -804,7 +817,7 @@ describe("the adoption doors accept no draft the link would refuse", () => {
   });
 
   test("an order made under another factory or chain is a 409 other_deployment on both doors", async () => {
-    const companyId = customerCompany(s, guardian.address, {
+    const companyId = customerCompany(s, guardianAccount, {
       filingNumber: "TEST-0700",
       wordingVersion: "2026-11-draft-3",
     });
@@ -812,10 +825,14 @@ describe("the adoption doors accept no draft the link would refuse", () => {
       { chainId: CHAIN_ID, factory: OTHER_FACTORY },
       { chainId: CHAIN_ID + 1, factory: FACTORY },
     ]) {
-      const elsewhere = createOrder(orderDeps({ deployment }), legacyCaller(guardian.address), {
-        companyId,
-        grant: structuredClone(A),
-      });
+      const elsewhere = createOrder(
+        orderDeps({ deployment }),
+        { accountId: guardianAccount, wallet: guardian.address },
+        {
+          companyId,
+          grant: structuredClone(A),
+        },
+      );
       await refusedOnBoth(makeApp(), elsewhere.id, "other_deployment", 409);
     }
   });
@@ -836,7 +853,7 @@ describe("a company Novi formed, through the adoption doors", () => {
     const requests = new SqliteFormationRepository(db);
     const companyId = seedCompany(s.companies, {
       companyId: `formed-${++formed}`,
-      tenantId: guardian.address,
+      tenantId: guardianAccount,
       purposeKind: "legal_body",
       nameOptions: companyNameOptions(FILED_NAME, "Lantern Works Two LLC"),
       businessPurpose: "Software services.",
@@ -858,7 +875,7 @@ describe("a company Novi formed, through the adoption doors", () => {
 
   async function place(app: App, companyId: string): Promise<{ id: string; hash: string }> {
     const res = await answerOf(
-      await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), {
+      await call(app, "POST", "/legal-body-orders", await tokenOf(guardian), {
         companyId,
         grant: A,
       }),
@@ -876,7 +893,7 @@ describe("a company Novi formed, through the adoption doors", () => {
     expect(s.adoptions.find(id)?.manifestHash).toBe(hash);
 
     const served = await answerOf(
-      await call(app, "POST", `${orderPath(id)}/link-message`, await sessionOf(guardian), {
+      await call(app, "POST", `${orderPath(id)}/link-message`, await tokenOf(guardian), {
         agentId: "42",
       }),
     );
@@ -889,7 +906,7 @@ describe("a company Novi formed, through the adoption doors", () => {
 
   test("revoked by the operator: both adoption doors answer company_not_eligible, on an adopted order and on one not yet adopted, and no row is written", async () => {
     const app = makeApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const companyId = formedCompany();
     const adopted = (await place(app, companyId)).id;
     const adoptedBody = await servedAndSigned(app, adopted);
@@ -918,12 +935,12 @@ describe("a company Novi formed, through the adoption doors", () => {
 describe("the adoption in words", () => {
   test("an order on the Charter is served the factory's typed data with the words of adoption, and the guardian's signature of it is stored with them and the agent", async () => {
     const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
-    const companyId = customerCompany(s, guardian.address, {
+    const companyId = customerCompany(s, guardianAccount, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
       wordingVersion: "2026-11-draft-3",
     });
     const placed = await answerOf(
-      await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), {
+      await call(app, "POST", "/legal-body-orders", await tokenOf(guardian), {
         companyId,
         grant: A,
       }),
@@ -964,7 +981,7 @@ describe("the notice before a grant is served for signature", () => {
   });
 
   const seconds = () => Math.floor(nowMs / 1000);
-  const record = () => emails.record(guardian.address, ADDRESS, seconds());
+  const record = () => emails.record(guardianAccount, ADDRESS, seconds());
   const deliver = () => outbox.deliverDue(new ConsoleEmailSender(), nowMs);
 
   /** The doors of a production deployment that serves the Charter pair (its agreement copied as
@@ -991,12 +1008,12 @@ describe("the notice before a grant is served for signature", () => {
    *  test/legalBody/grantPresenceAdoption.test.ts's. */
   async function charterOrdered(): Promise<string> {
     const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
-    const companyId = customerCompany(s, guardian.address, {
+    const companyId = customerCompany(s, guardianAccount, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
       wordingVersion: "2026-11-draft-3",
     });
     const placed = await answerOf(
-      await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), {
+      await call(app, "POST", "/legal-body-orders", await tokenOf(guardian), {
         companyId,
         grant: A,
       }),
@@ -1028,7 +1045,7 @@ describe("the notice before a grant is served for signature", () => {
    *  since each of these refusals comes before the signature is read; both with the version of the
    *  Guardian's notice the screen showed. */
   async function bothDoors(app: App, id: string) {
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const body = { issuedAt: String(seconds()), signature: `0x${"11".repeat(65)}`, ...SHOWN };
     const answers = [];
     for (const res of [
@@ -1040,7 +1057,7 @@ describe("the notice before a grant is served for signature", () => {
   }
 
   async function view(app: App, id: string, who: Signer = guardian) {
-    return answerOf(await call(app, "GET", safetyPath(id), await sessionOf(who)));
+    return answerOf(await call(app, "GET", safetyPath(id), await tokenOf(who)));
   }
 
   const outboxCount = () =>
@@ -1090,7 +1107,7 @@ describe("the notice before a grant is served for signature", () => {
     nowMs += 4_000;
     await deliver();
     nowMs += 1_000;
-    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), {
+    const res = await call(app, "POST", messagePath(id), await tokenOf(guardian), {
       agentId: AGENT_ID,
       ...SHOWN,
     });
@@ -1145,7 +1162,7 @@ describe("the notice before a grant is served for signature", () => {
     const sentAt = seconds();
     nowMs += 10_000;
     const served = await answerOf(
-      await call(app, "POST", messagePath(id), await sessionOf(guardian), {
+      await call(app, "POST", messagePath(id), await tokenOf(guardian), {
         agentId: AGENT_ID,
         ...SHOWN,
       }),
@@ -1176,7 +1193,7 @@ describe("the notice before a grant is served for signature", () => {
     const app = production();
     const id = await charterOrdered();
     const publicId = s.repo.findById(id)?.publicId ?? "";
-    emails.record(guardian.address, OLD, seconds());
+    emails.record(guardianAccount, OLD, seconds());
     nowMs += 1_000;
     record();
     await bothDoors(app, id);
@@ -1220,7 +1237,7 @@ describe("the notice before a grant is served for signature", () => {
     });
     nowMs += 5_000;
     const served = await answerOf(
-      await call(app, "POST", messagePath(id), await sessionOf(guardian), {
+      await call(app, "POST", messagePath(id), await tokenOf(guardian), {
         agentId: AGENT_ID,
         ...SHOWN,
       }),
@@ -1272,7 +1289,7 @@ describe("the notice before a grant is served for signature", () => {
       ready: true,
     });
     nowMs += 1_000;
-    const res = await call(app, "POST", messagePath(other), await sessionOf(guardian), {
+    const res = await call(app, "POST", messagePath(other), await tokenOf(guardian), {
       agentId: AGENT_ID,
       ...SHOWN,
     });
@@ -1292,10 +1309,10 @@ describe("the notice before a grant is served for signature", () => {
     expect((await adopt(app, id, { agentId, issuedAt, signature, ...SHOWN })).status).toBe(200);
 
     nowMs += 60_000;
-    emails.record(guardian.address, "guardian.two@example.test", seconds());
+    emails.record(guardianAccount, "guardian.two@example.test", seconds());
     const rows = outboxCount();
     const links = linkCount();
-    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), {
+    const res = await call(app, "POST", messagePath(id), await tokenOf(guardian), {
       agentId: AGENT_ID,
     });
     expect(res.status).toBe(200);
@@ -1473,7 +1490,7 @@ describe("the notice before a grant is served for signature", () => {
 
     test("the agreement's answer carries guardianNotice, the public door's answer, where the deployment shows the notice, and null where it shows none; notice is still the agreement's own first line", async () => {
       const id = await charterOrdered();
-      const token = await sessionOf(guardian);
+      const token = await tokenOf(guardian);
       const cases: [where: string, orders: LegalBodyOrderDeps, shows: boolean][] = [
         ["production, the Charter pair", deployment("production", approvedCharterTexts()), true],
         [
@@ -1525,7 +1542,7 @@ describe("the notice before a grant is served for signature", () => {
       const app = production();
       const id = await charterOrdered();
       record();
-      const token = await sessionOf(guardian);
+      const token = await tokenOf(guardian);
       const signedBody = { issuedAt: String(seconds()), signature: `0x${"11".repeat(65)}` };
       const before = snapshot();
       const cases: [body: object | undefined, code: string][] = [
@@ -1561,7 +1578,7 @@ describe("the notice before a grant is served for signature", () => {
     test("on a test deployment, the message door takes the agent alone, with no version, and one posted to either door is ignored: the row holds null; with no body at all, or a blank one, it is a 400 invalid_agent_id", async () => {
       const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
       const id = await charterOrdered();
-      const token = await sessionOf(guardian);
+      const token = await tokenOf(guardian);
       for (const body of [undefined, "  "]) {
         const bare = await answerOf(await call(app, "POST", messagePath(id), token, body));
         expectRefusal(bare, "invalid_agent_id", 400);
@@ -1582,7 +1599,7 @@ describe("the notice before a grant is served for signature", () => {
       const id = await charterOrdered();
       const before = snapshot();
       const res = await answerOf(
-        await call(app, "POST", messagePath(id), await sessionOf(guardian), "{not json"),
+        await call(app, "POST", messagePath(id), await tokenOf(guardian), "{not json"),
       );
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe("validation_error");
@@ -1594,7 +1611,7 @@ describe("the notice before a grant is served for signature", () => {
       const app = production();
       const id = await charterOrdered();
       record();
-      const token = await sessionOf(guardian);
+      const token = await tokenOf(guardian);
       expectRefusal(
         await answerOf(await call(app, "GET", agreementPath(id), token)),
         "legal_text_not_approved",
