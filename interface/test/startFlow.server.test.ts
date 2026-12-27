@@ -182,7 +182,7 @@ describe("the server render of /start", () => {
     for (const title of TITLES) expect(html).not.toContain(title);
     expect(html).not.toContain("Sign in");
     expect(html).not.toContain(START_COPY.title);
-    expect(html).not.toContain(START_COPY.needs);
+    expect(html).not.toContain("Every path needs this wallet");
     expect(html).not.toContain(START_COPY.escape.sentence);
   });
 

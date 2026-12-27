@@ -17,7 +17,7 @@ const C = START_COPY.cards;
  * card stands on one explicit value from `/config`: a price only where the deployment charges and
  * names its fee, "no payment" only on a testnet that charges nothing, a time from the filing
  * estimate. A form card whose places are all taken stays on screen, cannot be picked, and links to
- * the early-access list. What every path needs is said once, under the cards.
+ * the early-access list.
  *
  * The cards are native radios in one group, so the arrow keys move between them. A pick that is
  * not an offered card counts as none: Continue waits for a real one, and while `busy`.
@@ -48,9 +48,9 @@ export function PathChoice({
   return (
     <div>
       <StepHeader eyebrow={START_COPY.eyebrow} title={START_COPY.title} />
-      <fieldset>
+      <fieldset className="path-choice">
         <legend className="sr-only">{START_COPY.title}</legend>
-        <ul className="flex flex-col gap-4">
+        <ul className="flex flex-col gap-3">
           {cards.map((card) => (
             <li key={card.id}>
               <PathOption
@@ -65,7 +65,6 @@ export function PathChoice({
           ))}
         </ul>
       </fieldset>
-      <p className="mt-6 text-[12.5px] leading-[1.6] text-muted">{START_COPY.needs}</p>
       <StepNav>
         {back && (
           <Link
@@ -114,9 +113,10 @@ function PathOption({
   const content = (
     <Card
       className={cx(
-        "flex items-start gap-4 p-5 transition-colors",
-        offered && "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/60",
-        checked && "ring-1 ring-accent/60",
+        "path-card flex items-start gap-3.5 p-5 transition-colors",
+        offered &&
+          "has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent/60",
+        checked && "path-card-on",
       )}
     >
       <input
@@ -128,7 +128,7 @@ function PathOption({
         onChange={onPick}
         aria-labelledby={tag ? `${titleId} ${tagId}` : titleId}
         aria-describedby={detailId}
-        className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)] focus-visible:outline-none"
+        className="path-radio mt-0.5 shrink-0"
       />
       <div className="min-w-0">
         <div className={cx("flex flex-wrap items-center gap-2", !offered && "opacity-60")}>

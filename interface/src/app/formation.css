@@ -200,3 +200,35 @@ html[data-theme="dark"] .fsetup input.grant-box[type="checkbox"]:checked{
   .fsetup .fcard{padding:22px 18px 18px}
   .fsetup .btn.sm{padding:8px 12px}
 }
+
+/* Path choice: custom radios, and a selected card the frame's box-shadow reset cannot wipe. */
+.fsetup .path-choice .path-card{
+  background:var(--panel);
+  border-color:var(--line-2);
+}
+.fsetup .path-choice .path-card-on{
+  background:var(--panel-2);
+  border-color:var(--ink);
+}
+@media (hover:hover){
+  .fsetup .path-choice label:hover .path-card{border-color:var(--ink)}
+}
+.fsetup .path-choice input.path-radio[type="radio"]{
+  appearance:none;-webkit-appearance:none;
+  width:18px;height:18px;margin:2px 0 0;padding:0;
+  border:1.5px solid var(--line-2);border-radius:50%;
+  background:var(--panel);flex:none;
+}
+.fsetup .path-choice input.path-radio[type="radio"]:checked{
+  border-color:var(--ink);
+  background:radial-gradient(circle,var(--ink) 0 4px,var(--panel) 4.5px);
+}
+.fsetup .path-choice .path-card-on input.path-radio[type="radio"]:checked{
+  background:radial-gradient(circle,var(--ink) 0 4px,var(--panel-2) 4.5px);
+}
+.fsetup .path-choice input.path-radio[type="radio"]:focus{outline:none}
+.fsetup .path-choice input.path-radio[type="radio"]:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--blue) 45%,transparent);
+  outline-offset:2px;
+}
+.fsetup .path-choice input.path-radio[type="radio"]:disabled{opacity:.45}

@@ -4,8 +4,7 @@
  * One card per path the deployment offers, each with the lines its facts allow and no other: a
  * price only where the server charges and names the fee, "no payment" only on testnet, a time
  * from the server's estimate. A form card whose places are taken stays on screen, cannot be
- * picked, and links to the early-access list. The sentence about what every path needs is said
- * once, under the cards, and the one Continue waits for a pick.
+ * picked, and links to the early-access list. The one Continue waits for a pick.
  */
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -117,10 +116,9 @@ describe("the choice on testnet", () => {
     expect(occurrences(html, `name="${names[0]}"`)).toBe(3);
   });
 
-  test("what every path needs is said once, under the cards", () => {
+  test("the choice does not add a sentence about what every path needs", () => {
     const html = render({});
-    expect(occurrences(html, START_COPY.needs)).toBe(1);
-    expect(html.indexOf(START_COPY.needs)).toBeGreaterThan(html.indexOf(S.full.title));
+    expect(html).not.toContain("Every path needs this wallet");
   });
 });
 

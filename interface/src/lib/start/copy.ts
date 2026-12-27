@@ -17,7 +17,6 @@ export const START_COPY = {
   eyebrow: "Get started",
   path: "Choose a path",
   title: "Choose how your agent gets its legal body",
-  needs: "Every path needs this wallet, World ID, and a key for your agent's identity that can send a transaction on Arc.",
   continue: "Continue",
   cards: {
     form: {
