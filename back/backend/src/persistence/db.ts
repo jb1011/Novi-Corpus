@@ -44,6 +44,16 @@ export function openDatabase(path: string): Database.Database {
 }
 
 /**
+ * One table's definition: its statements joined, in the order a fresh database makes them, the
+ * table's one CREATE TABLE first, then each index and each table rule. `migrate` runs each
+ * statement at its own place, from the same entry (see `OLDER_TABLE_DDL`). A function declaration,
+ * so the definitions above its text can call it.
+ */
+function tableDefinition(statements: Readonly<Record<string, string>>): string {
+  return Object.values(statements).join("\n");
+}
+
+/**
  * The PII table (design §3/§5), extracted as a constant because the migration below REBUILDS it.
  *
  * PR 1 keyed it by `entity_key` — but PII is collected BEFORE an entity exists: the wizard (and
@@ -54,8 +64,13 @@ export function openDatabase(path: string): Database.Database {
  *
  * `region` is nullable because most countries have no state/province (US region = 2-letter
  * state); `deleted_at` is the erasure marker for parties that never reached a filing (H7).
+ *
+ * Its indexes are made apart from the table, after the rebuild guard and the guarded ADD COLUMNs in
+ * `migrate`: on a pre-existing database the table still has PR 1's shape when the CREATE-TABLE
+ * block runs, and indexing a `tenant_id` that does not exist yet fails the whole migration.
  */
-const FORMATION_PARTIES_DDL = `
+const FORMATION_PARTIES_STATEMENTS = {
+  table: `
     CREATE TABLE IF NOT EXISTS formation_parties (
       party_id   TEXT PRIMARY KEY,
       entity_key TEXT UNIQUE,      -- NULL until the party is bound to an entity at onboard
@@ -96,29 +111,27 @@ const FORMATION_PARTIES_DDL = `
       -- When the guardian consented to marketing email, in unix milliseconds; NULL = no consent.
       -- Written at intake on a production door only, never edited, cleared by the erasure.
       marketing_consent_at INTEGER
-    );
-`;
-
-/** Created SEPARATELY, after the rebuild guard below: on a pre-existing database the table still
- *  has PR 1's shape when the CREATE-TABLE block runs, and indexing a `tenant_id` that does not
- *  exist yet fails the whole migration. */
-const FORMATION_PARTIES_INDEX_DDL = `
-  CREATE INDEX IF NOT EXISTS idx_formation_parties_tenant ON formation_parties(tenant_id);
-  -- Single-use, enforced by the database. SQLite treats NULLs as distinct in a UNIQUE index, so
-  -- every unbound party still coexists happily.
+    );`,
+  idx_formation_parties_tenant:
+    "CREATE INDEX IF NOT EXISTS idx_formation_parties_tenant ON formation_parties(tenant_id);",
+  // Single-use, enforced by the database. SQLite treats NULLs as distinct in a UNIQUE index, so
+  // every unbound party still coexists happily.
+  idx_formation_parties_company: `
   CREATE UNIQUE INDEX IF NOT EXISTS idx_formation_parties_company
-    ON formation_parties(company_id);
-  -- The RETENTION SWEEP's index, and PARTIAL on purpose (§4.6a).
-  --
-  -- listSsnRetention asks "which parties still hold an SSN?", and the answer is a handful at any
-  -- moment — exactly the companies between an intake and a provider_ref — inside a table that
-  -- grows forever and whose rows keep their PII columns NULL for the rest of their lives. A full
-  -- index over company_id would carry every one of those dead rows; the WHERE clause makes the
-  -- index hold only the live ones, so the sweep's cost tracks the work outstanding rather than
-  -- the history.
+    ON formation_parties(company_id);`,
+  // The RETENTION SWEEP's index, and PARTIAL on purpose (§4.6a).
+  //
+  // listSsnRetention asks "which parties still hold an SSN?", and the answer is a handful at any
+  // moment — exactly the companies between an intake and a provider_ref — inside a table that
+  // grows forever and whose rows keep their PII columns NULL for the rest of their lives. A full
+  // index over company_id would carry every one of those dead rows; the WHERE clause makes the
+  // index hold only the live ones, so the sweep's cost tracks the work outstanding rather than
+  // the history.
+  idx_formation_parties_ssn_held: `
   CREATE INDEX IF NOT EXISTS idx_formation_parties_ssn_held
-    ON formation_parties(company_id) WHERE ssn_ciphertext IS NOT NULL;
-`;
+    ON formation_parties(company_id) WHERE ssn_ciphertext IS NOT NULL;`,
+} as const;
+const FORMATION_PARTIES_DDL = tableDefinition(FORMATION_PARTIES_STATEMENTS);
 
 /**
  * The sub-saga rows, extracted as a constant because the 2026-08-26 migration REBUILDS the table
@@ -165,7 +178,8 @@ const FORMATION_REQUESTS_DDL = `
  * `formation_requests` (`deriveFormationStatus`), so a refund, an expired quote or a late filing
  * needs no second write here and nothing can drift.
  */
-const COMPANIES_DDL = `
+const COMPANIES_STATEMENTS = {
+  table: `
     CREATE TABLE IF NOT EXISTS companies (
       company_id  TEXT PRIMARY KEY,
       tenant_id   TEXT NOT NULL,
@@ -202,16 +216,18 @@ const COMPANIES_DDL = `
       -- LAST, because a database created before it gets it from the guarded ALTER in migrate(),
       -- which appends: the fresh and the upgraded table then list the same columns in one order.
       purpose_kind TEXT NOT NULL DEFAULT 'agent' CHECK (purpose_kind IN ('agent', 'legal_body'))
-    );
-    -- (tenant_id, created_at DESC) because listByTenant -- the reuse picker's ordering contract,
-    -- shared by GET /companies and MCP list_companies -- reads exactly that, and the old
-    -- (tenant_id, status) left it sorting every page in memory. countChargeableByTenant still
-    -- narrows on the leading column. RENAMED rather than redefined, because
-    -- CREATE INDEX IF NOT EXISTS will not redefine an index that already exists under the same
-    -- name; the old name is dropped by dropRetiredIndexes below.
+    );`,
+  // (tenant_id, created_at DESC) because listByTenant -- the reuse picker's ordering contract,
+  // shared by GET /companies and MCP list_companies -- reads exactly that, and the old
+  // (tenant_id, status) left it sorting every page in memory. countChargeableByTenant still
+  // narrows on the leading column. RENAMED rather than redefined, because
+  // CREATE INDEX IF NOT EXISTS will not redefine an index that already exists under the same
+  // name; the old name is dropped by dropRetiredIndexes below.
+  idx_companies_tenant_created: `
     CREATE INDEX IF NOT EXISTS idx_companies_tenant_created
-      ON companies(tenant_id, created_at DESC);
-`;
+      ON companies(tenant_id, created_at DESC);`,
+} as const;
+const COMPANIES_DDL = tableDefinition(COMPANIES_STATEMENTS);
 
 /**
  * The shape CHECKs the DDL below repeats, as SQL over one column. Each accepts only TEXT whose
@@ -915,8 +931,13 @@ const WRITE_AT_ONCE: OpsLineSink = (write) => write();
  * (`hasLivePayment`) has something to read from day one and answers `false` honestly, and so the
  * one index that carries a real invariant — at most one LIVE quote per (company, product) — is
  * in place before anything can violate it.
+ *
+ * The last column, `quote_payer`, came with the accounts by a guarded ADD COLUMN in `migrate`
+ * (`ACCOUNT_WALLET_COLUMNS`), and is written here as SQLite writes an added column (see
+ * `OLDER_TABLE_DDL`).
  */
-const FORMATION_PAYMENTS_DDL = `
+const FORMATION_PAYMENTS_STATEMENTS = {
+  table: `
     CREATE TABLE IF NOT EXISTS formation_payments (
       payment_id  TEXT PRIMARY KEY,
       company_id  TEXT NOT NULL,
@@ -986,21 +1007,197 @@ const FORMATION_PAYMENTS_DDL = `
       refund_tx_hash TEXT,
       created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    -- LIVE rows only. A terminal row (settled/expired/failed/refunded) must not forbid the
-    -- re-quote that follows it, and a maintenance_year quote must not forbid the formation one.
+    , quote_payer TEXT);`,
+  // LIVE rows only. A terminal row (settled/expired/failed/refunded) must not forbid the
+  // re-quote that follows it, and a maintenance_year quote must not forbid the formation one.
+  idx_formation_payments_one_live: `
     CREATE UNIQUE INDEX IF NOT EXISTS idx_formation_payments_one_live
-      ON formation_payments(company_id, product) WHERE status IN ('quoted','settling');
+      ON formation_payments(company_id, product) WHERE status IN ('quoted','settling');`,
+  idx_formation_payments_company: `
     CREATE INDEX IF NOT EXISTS idx_formation_payments_company
-      ON formation_payments(company_id, status);
-    -- The SWEEPER's two readers (finding B4): every settling row, and every quoted row whose
-    -- window has closed. Both run on a 60-second timer forever, and both were scanning the whole
-    -- table to find the handful of rows that are live — on a deployment whose payments table only
-    -- ever grows. (status, valid_before) answers the first on its leading column and the second
-    -- on both.
+      ON formation_payments(company_id, status);`,
+  // The SWEEPER's two readers (finding B4): every settling row, and every quoted row whose
+  // window has closed. Both run on a 60-second timer forever, and both were scanning the whole
+  // table to find the handful of rows that are live — on a deployment whose payments table only
+  // ever grows. (status, valid_before) answers the first on its leading column and the second
+  // on both.
+  idx_formation_payments_status_window: `
     CREATE INDEX IF NOT EXISTS idx_formation_payments_status_window
-      ON formation_payments(status, valid_before);
-`;
+      ON formation_payments(status, valid_before);`,
+} as const;
+const FORMATION_PAYMENTS_DDL = tableDefinition(FORMATION_PAYMENTS_STATEMENTS);
+
+/**
+ * THE AGENTS (`entities`), one row per agent, keyed by the idempotency key of its onboarding.
+ *
+ * The columns after `updated_at` came one build at a time, each by a guarded ADD COLUMN in
+ * `migrate`, and are written here as SQLite writes an added column (see `OLDER_TABLE_DDL`). Two
+ * of its indexes and its table rule stand on such columns, so `migrate` makes each after its
+ * column: `idx_entities_public_id` after `public_id`, and `idx_entities_company` and
+ * `trg_entities_company_write_once` in the company re-key, after `company_id`.
+ */
+const ENTITIES_STATEMENTS = {
+  table: `
+    CREATE TABLE IF NOT EXISTS entities (
+      idempotency_key TEXT PRIMARY KEY,
+      name            TEXT NOT NULL,
+      status          TEXT NOT NULL CHECK (status IN ('pending','provisioned','translating','created','bound','funded','failed')),
+      manager         TEXT NOT NULL,
+      guardian        TEXT NOT NULL,
+      operator        TEXT,
+      turnkey_sub_org_id TEXT,
+      turnkey_wallet_id  TEXT,
+      owner_tenant_id    TEXT,
+      error              TEXT,
+      spec_json          TEXT,
+      amendment_delay TEXT NOT NULL,
+      ein             TEXT NOT NULL,
+      formation_date  INTEGER NOT NULL,
+      oa_hash         TEXT,
+      metadata_uri    TEXT,
+      doc_path        TEXT,
+      treasury_config TEXT,             -- JSON (bigints as decimal strings)
+      agent_id        TEXT,             -- uint256 as decimal string
+      proxy           TEXT,
+      treasury        TEXT,
+      create_tx_hash  TEXT,
+      bind_tx_hash    TEXT,
+      fund_tx_hash    TEXT,
+      created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    , per_tx_cap TEXT, trust_policy TEXT, root_passkey_id TEXT, wallet_provider TEXT, circle_wallet_set_id TEXT, circle_operator_wallet_id TEXT, circle_pocket_wallet_id TEXT, pocket_address TEXT, previous_operator TEXT, operator_rotated_at INTEGER, public_id TEXT, formation_provider TEXT, formation_environment TEXT, ein_real TEXT, formation_filed_at INTEGER, formation_filing_number TEXT, oa_manifest_version INTEGER, oa_manifest_anchored_hash TEXT, oa_manifest_pending_hash TEXT, oa_amendment_executable_at INTEGER, oa_manifest_pending_version INTEGER, hedera_account_id TEXT, hedera_agent_public_key TEXT, hedera_guardian_public_key TEXT, hedera_linked_at INTEGER, hedera_agent_id TEXT, hedera_register_tx TEXT, uaid TEXT, scheduled_policy_json TEXT, company_id TEXT);`,
+  idx_entities_agent_id: "CREATE INDEX IF NOT EXISTS idx_entities_agent_id ON entities(agent_id);",
+  // countEntitiesForNullifier + listEntities both filter on the owning tenant; without this
+  // they scan the whole table, and /world-id/me runs on every authenticated page view.
+  idx_entities_owner_tenant:
+    "CREATE INDEX IF NOT EXISTS idx_entities_owner_tenant ON entities(owner_tenant_id);",
+  idx_entities_public_id:
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_public_id ON entities(public_id);",
+  idx_entities_company:
+    "CREATE INDEX IF NOT EXISTS idx_entities_company ON entities(company_id) WHERE company_id IS NOT NULL;",
+  // WRITE-ONCE, made STRUCTURAL. The rule was three comments and one careful CAS in
+  // `attachCompany`; a trigger is the only version of it that a future `upsert`, a migration or
+  // an operator at a sqlite3 prompt cannot get wrong. An anchored manifest publishes
+  // `legal.providerCompanyId` on a public chain, so moving an entity to a different company
+  // makes a permanent on-chain claim false — there is no repair for that, only prevention.
+  // `IS NOT` is SQLite's null-safe inequality, so clearing the column is refused too.
+  trg_entities_company_write_once: `
+    CREATE TRIGGER IF NOT EXISTS trg_entities_company_write_once
+    BEFORE UPDATE OF company_id ON entities
+    FOR EACH ROW WHEN OLD.company_id IS NOT NULL AND NEW.company_id IS NOT OLD.company_id
+    BEGIN
+      SELECT RAISE(ABORT, 'entities.company_id is WRITE-ONCE: this entity is already attached to a company, and its anchored manifest publishes that company id on chain');
+    END;`,
+} as const;
+const ENTITIES_DDL = tableDefinition(ENTITIES_STATEMENTS);
+
+/**
+ * THE DOCUMENTS' INDEX (`documents`): one row per legal document, hash-pinned, whose bytes the
+ * document store holds. The table was first only reserved; the columns after `created_at` came
+ * one build at a time, each by a guarded ADD COLUMN in `migrate`, and are written here as SQLite
+ * writes an added column (see `OLDER_TABLE_DDL`). Its three indexes stand on those columns, so
+ * `migrate` makes them after the company re-key, which adds the last of them.
+ */
+const DOCUMENTS_STATEMENTS = {
+  table: `
+    CREATE TABLE IF NOT EXISTS documents (
+      id         TEXT PRIMARY KEY,
+      oa_hash    TEXT,
+      path       TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    , entity_key TEXT, doc_type TEXT, sha256 TEXT, content_type TEXT, size INTEGER, provider_doc_id TEXT, source TEXT NOT NULL DEFAULT 'provider', expires_at INTEGER, bytes_deleted_at INTEGER, company_id TEXT);`,
+  idx_documents_company_provider:
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_company_provider ON documents(company_id, provider_doc_id);",
+  idx_documents_entity: "CREATE INDEX IF NOT EXISTS idx_documents_entity ON documents(entity_key);",
+  idx_documents_company:
+    "CREATE INDEX IF NOT EXISTS idx_documents_company ON documents(company_id);",
+} as const;
+const DOCUMENTS_DDL = tableDefinition(DOCUMENTS_STATEMENTS);
+
+/**
+ * THE JOBS (`jobs`): one row per escrowed job of an agent, keyed by its job key, with the client,
+ * the provider and the evaluator of the job. The comment inside the table's text is part of what
+ * a fresh database stores, so it stays as it was written there.
+ */
+const JOBS_STATEMENTS = {
+  table: `
+    CREATE TABLE IF NOT EXISTS jobs (
+      job_key TEXT PRIMARY KEY,
+      job_id TEXT,
+      entity_key TEXT NOT NULL,
+      owner_tenant_id TEXT,
+      status TEXT NOT NULL CHECK (status IN ('pending','created','funded','submitted','completed','reputed','failed')),
+      client_address TEXT NOT NULL,
+      evaluator_address TEXT NOT NULL,
+      provider_address TEXT NOT NULL,
+      budget_amount TEXT NOT NULL,
+      description TEXT NOT NULL,
+      deliverable_hash TEXT, deliverable_path TEXT,
+      create_tx_hash TEXT, fund_tx_hash TEXT, submit_tx_hash TEXT, complete_tx_hash TEXT, sweep_tx_hash TEXT, reputation_tx_hash TEXT,
+      error TEXT,
+      -- Where the escrow of this job ended up, and the transaction that sent it back if we sent
+      -- one. 'none' | 'escrowed' | 'refunded' | 'released'; NULL = nobody has read the chain for
+      -- this row yet (see the guarded ADD COLUMN below, which is how existing boxes get these).
+      refund_tx_hash TEXT, escrow_state TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (entity_key) REFERENCES entities(idempotency_key)
+    );`,
+} as const;
+const JOBS_DDL = tableDefinition(JOBS_STATEMENTS);
+
+/**
+ * Per-human AUTHORIZATION allowance per resource (`world_usage`): NOT a discount/perk, an execution
+ * limit inside the legal-body governance flow. paid_attempts is the second half of that limit
+ * (ruling FP-R1): how many of the units charged in the CURRENT window have already been answered
+ * by a payment-carrying request. One row, one transaction, one window anchor (updated_at) for both
+ * counters.
+ */
+const WORLD_USAGE_STATEMENTS = {
+  table: `
+    CREATE TABLE IF NOT EXISTS world_usage (
+      human_id      TEXT NOT NULL,
+      resource      TEXT NOT NULL,
+      used          INTEGER NOT NULL DEFAULT 0,
+      paid_attempts INTEGER NOT NULL DEFAULT 0,
+      updated_at    INTEGER NOT NULL,
+      PRIMARY KEY (human_id, resource)
+    );`,
+} as const;
+const WORLD_USAGE_DDL = tableDefinition(WORLD_USAGE_STATEMENTS);
+
+/**
+ * THE SEVEN OLDER TABLES, each with its one definition: the table, its indexes and its table rules
+ * as a fresh database stores them, and nothing else, keyed by table in the order of the steps that
+ * bring a database with history to them. Such a database got some of their columns one build at a
+ * time, each added last, so it may hold them in another layout than a fresh database's.
+ *
+ * Each definition joins its table's named statements (`tableDefinition`), and `migrate` runs each
+ * statement at the place it has always run, from the same entry, in the same order: an index or a
+ * table rule on a column that a later ADD COLUMN adds cannot be made on an older database before
+ * that column exists. So no statement is written twice, and the definition and the migration
+ * cannot drift apart.
+ *
+ * A column a fresh database gets from a guarded ADD COLUMN is written into the table's text as
+ * SQLite writes it there: `, name TYPE` before the closing bracket, exactly as its ADD COLUMN
+ * writes it, in the order those run. The definition is then, character for character, the text a
+ * fresh database has always stored. Every character of a table's text, a comment inside it
+ * included, is part of what the database stores: an edit to any of it makes every database differ
+ * from its definition.
+ *
+ * `prelude` is what a definition needs to exist before it runs alone in an empty database. None of
+ * the seven needs one: a foreign key may name a table that does not exist yet, and the one table
+ * rule reads only its own table.
+ */
+export const OLDER_TABLE_DDL: Readonly<Record<string, { ddl: string; prelude?: string }>> = {
+  companies: { ddl: COMPANIES_DDL },
+  formation_parties: { ddl: FORMATION_PARTIES_DDL },
+  formation_payments: { ddl: FORMATION_PAYMENTS_DDL },
+  entities: { ddl: ENTITIES_DDL },
+  documents: { ddl: DOCUMENTS_DDL },
+  jobs: { ddl: JOBS_DDL },
+  world_usage: { ddl: WORLD_USAGE_DDL },
+};
 
 /**
  * A CUSTOMER'S DECLARATION of an existing Wyoming LLC as the company behind a legal body: the
@@ -3575,46 +3772,11 @@ function migrationSpanHasWork(db: Database.Database): boolean {
  */
 export function migrate(db: Database.Database, options: MigrateOptions = {}): MigrationReport {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS entities (
-      idempotency_key TEXT PRIMARY KEY,
-      name            TEXT NOT NULL,
-      status          TEXT NOT NULL CHECK (status IN ('pending','provisioned','translating','created','bound','funded','failed')),
-      manager         TEXT NOT NULL,
-      guardian        TEXT NOT NULL,
-      operator        TEXT,
-      turnkey_sub_org_id TEXT,
-      turnkey_wallet_id  TEXT,
-      owner_tenant_id    TEXT,
-      error              TEXT,
-      spec_json          TEXT,
-      amendment_delay TEXT NOT NULL,
-      ein             TEXT NOT NULL,
-      formation_date  INTEGER NOT NULL,
-      oa_hash         TEXT,
-      metadata_uri    TEXT,
-      doc_path        TEXT,
-      treasury_config TEXT,             -- JSON (bigints as decimal strings)
-      agent_id        TEXT,             -- uint256 as decimal string
-      proxy           TEXT,
-      treasury        TEXT,
-      create_tx_hash  TEXT,
-      bind_tx_hash    TEXT,
-      fund_tx_hash    TEXT,
-      created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE INDEX IF NOT EXISTS idx_entities_agent_id ON entities(agent_id);
-    -- countEntitiesForNullifier + listEntities both filter on the owning tenant; without this
-    -- they scan the whole table, and /world-id/me runs on every authenticated page view.
-    CREATE INDEX IF NOT EXISTS idx_entities_owner_tenant ON entities(owner_tenant_id);
+    ${ENTITIES_STATEMENTS.table}
+    ${ENTITIES_STATEMENTS.idx_entities_agent_id}
+    ${ENTITIES_STATEMENTS.idx_entities_owner_tenant}
 
-    -- Reserved for an optional DB-backed document index; v1 uses FileDocumentStore (filesystem).
-    CREATE TABLE IF NOT EXISTS documents (
-      id         TEXT PRIMARY KEY,
-      oa_hash    TEXT,
-      path       TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
+    ${DOCUMENTS_STATEMENTS.table}
 
     CREATE TABLE IF NOT EXISTS events (
       id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3684,28 +3846,7 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     );
     CREATE INDEX IF NOT EXISTS idx_passkeys_tenant ON passkeys(owner_tenant);
 
-    CREATE TABLE IF NOT EXISTS jobs (
-      job_key TEXT PRIMARY KEY,
-      job_id TEXT,
-      entity_key TEXT NOT NULL,
-      owner_tenant_id TEXT,
-      status TEXT NOT NULL CHECK (status IN ('pending','created','funded','submitted','completed','reputed','failed')),
-      client_address TEXT NOT NULL,
-      evaluator_address TEXT NOT NULL,
-      provider_address TEXT NOT NULL,
-      budget_amount TEXT NOT NULL,
-      description TEXT NOT NULL,
-      deliverable_hash TEXT, deliverable_path TEXT,
-      create_tx_hash TEXT, fund_tx_hash TEXT, submit_tx_hash TEXT, complete_tx_hash TEXT, sweep_tx_hash TEXT, reputation_tx_hash TEXT,
-      error TEXT,
-      -- Where the escrow of this job ended up, and the transaction that sent it back if we sent
-      -- one. 'none' | 'escrowed' | 'refunded' | 'released'; NULL = nobody has read the chain for
-      -- this row yet (see the guarded ADD COLUMN below, which is how existing boxes get these).
-      refund_tx_hash TEXT, escrow_state TEXT,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (entity_key) REFERENCES entities(idempotency_key)
-    );
+    ${JOBS_DDL}
 
     CREATE TABLE IF NOT EXISTS job_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3819,19 +3960,8 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
       created_at INTEGER NOT NULL
     );
 
-    -- Per-human AUTHORIZATION allowance per resource (NOT a discount/perk — an execution
-    -- limit inside the legal-body governance flow).
-    -- paid_attempts is the second half of that limit (ruling FP-R1): how many of the units
-    -- charged in the CURRENT window have already been answered by a payment-carrying request.
-    -- One row, one transaction, one window anchor (updated_at) for both counters.
-    CREATE TABLE IF NOT EXISTS world_usage (
-      human_id      TEXT NOT NULL,
-      resource      TEXT NOT NULL,
-      used          INTEGER NOT NULL DEFAULT 0,
-      paid_attempts INTEGER NOT NULL DEFAULT 0,
-      updated_at    INTEGER NOT NULL,
-      PRIMARY KEY (human_id, resource)
-    );
+    -- Per-human AUTHORIZATION allowance per resource.
+    ${WORLD_USAGE_DDL}
 
     -- Cache of AgentBook lookupHuman(address) reads (World Chain RPC) so demo-time RPC
     -- flakiness cannot stall the paywall. Only POSITIVE results are cached (fail-closed).
@@ -4046,7 +4176,8 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
       WHERE processed_at IS NULL;
 
     -- Controller PII — its OWN table, never spec_json / views / transparency / metadata / logs.
-    ${FORMATION_PARTIES_DDL}
+    -- The table only: its indexes come after the rebuild guard below.
+    ${FORMATION_PARTIES_STATEMENTS.table}
 
     -- Small key/value marker table for one-shot data migrations (guards below), distinct from the
     -- additive schema (table/column) migrations, which are idempotent by construction.
@@ -4085,7 +4216,7 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
   if (!cols.includes("operator_rotated_at"))
     db.exec("ALTER TABLE entities ADD COLUMN operator_rotated_at INTEGER");
   if (!cols.includes("public_id")) db.exec("ALTER TABLE entities ADD COLUMN public_id TEXT");
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_public_id ON entities(public_id)");
+  db.exec(ENTITIES_STATEMENTS.idx_entities_public_id);
   // ── The FLEET's operator addresses: NOT indexed (finding B4) ──────────────────────────────
   //
   // Three partial NOCASE indexes lived here, to make `assertPaymentAddressSeparation` an indexed
@@ -4239,7 +4370,7 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
       throw new Error(
         `refusing to migrate: formation_parties still has PR 1's shape (no party_id column) and holds ${n} row(s). That table is the only one in the system carrying personal data, the rebuild this migration performs is a DROP, and the new shape's keys (party_id, tenant_id) cannot be derived from the old one. Back the rows up and remove them, or rename the table aside, then restart.`,
       );
-    db.exec(`DROP TABLE formation_parties;${FORMATION_PARTIES_DDL}`);
+    db.exec(`DROP TABLE formation_parties;${FORMATION_PARTIES_STATEMENTS.table}`);
   }
   // The 2026-08-26 columns, ALTER-if-missing (the house idiom) and BEFORE the index block below,
   // which now indexes `company_id`: indexing a column that does not exist yet fails the boot.
@@ -4264,7 +4395,9 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
   ] as const)
     if (!partyColsNow.includes(col))
       db.exec(`ALTER TABLE formation_parties ADD COLUMN ${col} ${type}`);
-  db.exec(FORMATION_PARTIES_INDEX_DDL);
+  db.exec(FORMATION_PARTIES_STATEMENTS.idx_formation_parties_tenant);
+  db.exec(FORMATION_PARTIES_STATEMENTS.idx_formation_parties_company);
+  db.exec(FORMATION_PARTIES_STATEMENTS.idx_formation_parties_ssn_held);
 
   // formation_payments: the B1-gate columns, ALTER-if-missing (the house idiom). The table
   // itself is A1's; these four are what turn the AUTHORIZATION into the durable artifact —
@@ -4335,11 +4468,9 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
   // key at all any more. `idx_documents_entity` stays for the legacy rows, which keep their
   // entity-derived index id and file path as opaque locators.
   db.exec("DROP INDEX IF EXISTS idx_documents_entity_provider");
-  db.exec(
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_company_provider ON documents(company_id, provider_doc_id)",
-  );
-  db.exec("CREATE INDEX IF NOT EXISTS idx_documents_entity ON documents(entity_key)");
-  db.exec("CREATE INDEX IF NOT EXISTS idx_documents_company ON documents(company_id)");
+  db.exec(DOCUMENTS_STATEMENTS.idx_documents_company_provider);
+  db.exec(DOCUMENTS_STATEMENTS.idx_documents_entity);
+  db.exec(DOCUMENTS_STATEMENTS.idx_documents_company);
 
   // The per-human meter's second counter (ruling FP-R1). DEFAULT 0 is the right value for every
   // existing row: no paid attempt has been claimed against the units it already carries, so the
@@ -4963,23 +5094,9 @@ function migrateFormationToCompanies(db: Database.Database): void {
   // omits this column from its DO UPDATE list; the only writer is the attach CAS.
   if (!entityCols.includes("company_id"))
     db.exec("ALTER TABLE entities ADD COLUMN company_id TEXT");
-  db.exec(
-    "CREATE INDEX IF NOT EXISTS idx_entities_company ON entities(company_id) WHERE company_id IS NOT NULL",
-  );
-  // WRITE-ONCE, made STRUCTURAL. The rule was three comments and one careful CAS in
-  // `attachCompany`; a trigger is the only version of it that a future `upsert`, a migration or
-  // an operator at a sqlite3 prompt cannot get wrong. An anchored manifest publishes
-  // `legal.providerCompanyId` on a public chain, so moving an entity to a different company
-  // makes a permanent on-chain claim false — there is no repair for that, only prevention.
-  // `IS NOT` is SQLite's null-safe inequality, so clearing the column is refused too.
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS trg_entities_company_write_once
-    BEFORE UPDATE OF company_id ON entities
-    FOR EACH ROW WHEN OLD.company_id IS NOT NULL AND NEW.company_id IS NOT OLD.company_id
-    BEGIN
-      SELECT RAISE(ABORT, 'entities.company_id is WRITE-ONCE: this entity is already attached to a company, and its anchored manifest publishes that company id on chain');
-    END;
-  `);
+  db.exec(ENTITIES_STATEMENTS.idx_entities_company);
+  // The company is WRITE-ONCE, by a trigger (see `ENTITIES_STATEMENTS`).
+  db.exec(ENTITIES_STATEMENTS.trg_entities_company_write_once);
 
   const documentCols = (db.prepare("PRAGMA table_info(documents)").all() as { name: string }[]).map(
     (c) => c.name,
