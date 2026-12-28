@@ -2,9 +2,14 @@ import { type NextRequest, NextResponse } from "next/server";
 import {
   forwardedRequestHeaders,
   forwardedResponseHeaders,
-  foundingForwardedFor,
   isNoStorePath,
 } from "../../../lib/proxyHeaders";
+import {
+  CALLER_HEADER,
+  callerSecret,
+  platformCallerAddress,
+  signCaller,
+} from "../../../lib/callerHop";
 import { budgetMs } from "../../../lib/api/budgets";
 import {
   UPSTREAM_TIMEOUT_BODY,
@@ -48,11 +53,20 @@ async function proxy(
     const value = req.headers.get(name);
     if (value) headers.set(name, value);
   }
-  // Not an allowlisted header. Set here, for this one POST, from the last platform-appended
-  // entry, so the founding limiter can tell callers apart. See foundingForwardedFor.
-  if (req.method === "POST" && joined === "founding/applications") {
-    const caller = foundingForwardedFor(req.headers.get("x-forwarded-for"));
-    if (caller) headers.set("x-forwarded-for", caller);
+  // WHO IS CALLING (../../../lib/callerHop). Every request reaches the API from this server, so
+  // the API would see one caller for every visitor; this hop says which visitor it is, in a header
+  // signed with the secret it shares with the API. The header is on neither allowlist, so the only
+  // `x-novi-caller` that can go upstream is the one signed here, and `x-forwarded-for` never goes
+  // upstream at all: the platform's is read, never forwarded.
+  //
+  // The secret is read on every request, so in production a missing one fails the request as a
+  // missing backend address does (`apiTarget`). With no secret outside production, or no address
+  // from the platform (a local run), no header is sent and the API takes the caller to be the
+  // address its own reverse proxy wrote.
+  const secret = callerSecret(process.env);
+  const visitor = platformCallerAddress(req.headers);
+  if (secret !== null && visitor !== null) {
+    headers.set(CALLER_HEADER, signCaller(visitor, secret, Math.floor(Date.now() / 1000)));
   }
 
   const init: RequestInit = { method: req.method, headers };

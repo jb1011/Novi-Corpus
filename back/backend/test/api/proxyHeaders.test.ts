@@ -43,6 +43,18 @@ const PROXY_ROUTE = join(
   "route.ts",
 );
 
+const CALLER_HOP = join(
+  import.meta.dirname,
+  "..",
+  "..",
+  "..",
+  "..",
+  "interface",
+  "src",
+  "lib",
+  "callerHop.ts",
+);
+
 const source = () => readFileSync(PROXY_HEADERS, "utf8");
 
 test("the interface's proxy-header module is where this guard expects it", () => {
@@ -188,8 +200,44 @@ test("an unlisted header is dropped in both directions", () => {
   expect(req.length).toBeGreaterThan(0);
   expect(res.length).toBeGreaterThan(0);
 
-  for (const sneaky of ["cookie", "x-forwarded-for", "host", "x-doola-signature"])
+  for (const sneaky of ["cookie", "x-forwarded-for", "host", "x-doola-signature", "x-novi-caller"])
     expect(req, sneaky).not.toContain(sneaky);
   for (const leaky of ["set-cookie", "server", "x-powered-by"])
     expect(res, leaky).not.toContain(leaky);
+});
+
+/**
+ * Who is calling, through the website (`src/api/callerAddress.ts` on this side).
+ *
+ * The website's proxy signs the visitor's address and sends it as `x-novi-caller`; this API
+ * believes that header only when it is signed with the secret both sides hold. What only a
+ * cross-package guard can say: that the header is the proxy's own and never a browser's (it is on
+ * neither request allowlist), that the website's signer is where this guard expects it and signs
+ * the same text, and that the route calls it.
+ */
+test("x-novi-caller is on neither request allowlist: a browser can never send its own", () => {
+  const s = source();
+  const parse = (name: string) => {
+    const start = s.indexOf(`export const ${name} = [`);
+    expect(start, name).toBeGreaterThanOrEqual(0);
+    const body = s.slice(start, s.indexOf("] as const", start));
+    return [...body.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+  };
+  for (const list of ["FORWARDED_REQUEST_HEADERS", "REFERENCE_REQUEST_HEADERS"]) {
+    expect(parse(list).length, list).toBeGreaterThan(0);
+    expect(parse(list), list).not.toContain("x-novi-caller");
+  }
+});
+
+test("the website signs the caller in its own module, with the text this API checks", () => {
+  // If this fails the module was moved or renamed.
+  expect(existsSync(CALLER_HOP), CALLER_HOP).toBe(true);
+  const hop = readFileSync(CALLER_HOP, "utf8");
+  expect(hop).toContain('"novi-caller-v1"');
+  expect(hop).toContain('"x-novi-caller"');
+});
+
+test("the route file calls signCaller", () => {
+  const route = readFileSync(PROXY_ROUTE, "utf8");
+  expect(route).toMatch(/\bsignCaller\(/);
 });

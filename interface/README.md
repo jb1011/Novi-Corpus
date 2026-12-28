@@ -25,6 +25,14 @@ instance, which may be down. To run against your own, start the brain locally (s
 (server-side, e.g. `http://localhost:8789`), or bypass the proxy entirely with
 `NEXT_PUBLIC_API_URL`.
 
+`WEBSITE_CALLER_SECRET` (server-side) is the secret with which the proxy tells the API
+which visitor is calling: it signs the visitor's address and sends it in the
+`x-novi-caller` header. It is 32 bytes written as 64 hex characters (`openssl rand -hex 32`),
+and it must be the same value the API holds in its own `WEBSITE_CALLER_SECRET`. In
+production the proxy refuses to run without it, as it does without `API_PROXY_TARGET`: every
+request through it fails. Unset in development, the proxy sends no such header. Never commit
+it.
+
 Other env vars (all optional, sensible testnet defaults in `src/lib/chain.ts` and
 `src/lib/api/config.ts`): `NEXT_PUBLIC_CHAIN_ID`, `NEXT_PUBLIC_ARC_RPC_URL`,
 `NEXT_PUBLIC_ARC_EXPLORER`, `NEXT_PUBLIC_SIWE_DOMAIN`, `NEXT_PUBLIC_MANAGER_ADDRESS`,

@@ -12,7 +12,12 @@
  * backend, and an unlisted response header cannot leak backend detail to the browser.
  */
 
-/** Request headers the browser may send THROUGH the proxy, on EVERY route. */
+/**
+ * Request headers the browser may send THROUGH the proxy, on EVERY route.
+ *
+ * Never `x-novi-caller` and never `x-forwarded-for`: the route sets the first itself, signed
+ * (`./callerHop`), and forwards the second on no route, so a browser can choose neither.
+ */
 export const FORWARDED_REQUEST_HEADERS = [
   "authorization",
   "content-type",
@@ -163,23 +168,6 @@ export function isPublicReferencePath(joinedPath: string): boolean {
  *  directions, so a half-done rename fails CI. */
 export function isDocumentDownloadPath(joinedPath: string): boolean {
   return /^companies\/[^/]+\/documents\/[^/]+$/.test(joinedPath);
-}
-
-/**
- * The one address to send upstream with a founding application.
- *
- * The backend keys its limiter on the last `X-Forwarded-For` entry and treats that entry as the
- * proxy's own. This hop is that proxy. The header is not on the allowlist (a client must not be
- * able to smuggle one through every route), so the route sets it itself, and only for the public
- * POST, and only as this single entry: the last one the platform appended on the way in.
- */
-export function foundingForwardedFor(header: string | null): string | null {
-  const last = header
-    ?.split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== "")
-    .pop();
-  return last ? last : null;
 }
 
 /**

@@ -20,11 +20,11 @@ import {
   FORWARDED_RESPONSE_HEADERS,
   forwardedRequestHeaders,
   forwardedResponseHeaders,
-  foundingForwardedFor,
   isDocumentDownloadPath,
   isNoStorePath,
   isPublicReferencePath,
 } from "@/lib/proxyHeaders";
+import { platformCallerAddress } from "@/lib/callerHop";
 
 test("the download path is the COMPANY route, and never the entity one it replaced", () => {
   expect(isDocumentDownloadPath("companies/abc/documents/def")).toBe(true);
@@ -161,10 +161,72 @@ test("no-store covers founding applications and leaves the public config cacheab
   expect(isNoStorePath("founding/config")).toBe(false);
 });
 
-test("the founding POST forwards only the last forwarded-for entry", () => {
-  expect(foundingForwardedFor(null)).toBeNull();
-  expect(foundingForwardedFor("")).toBeNull();
-  expect(foundingForwardedFor("203.0.113.9")).toBe("203.0.113.9");
-  expect(foundingForwardedFor("1.1.1.1, 203.0.113.9")).toBe("203.0.113.9");
-  expect(foundingForwardedFor("1.1.1.1,")).toBe("1.1.1.1");
+/* ── the visitor's address, as the platform gives it (`@/lib/callerHop`) ───── */
+
+/** A request's headers, read by name only. A plain object rather than `Headers`, which strips the
+ *  whitespace around a value itself and would hide whether the function trims. */
+const platform = (headers: Record<string, string>) => ({
+  get: (name: string) => headers[name] ?? null,
+});
+
+test("the platform's own header gives the visitor's address", () => {
+  expect(platformCallerAddress(platform({ "x-vercel-forwarded-for": "203.0.113.9" }))).toBe(
+    "203.0.113.9",
+  );
+});
+
+test("with both headers set, the platform's own one wins", () => {
+  expect(
+    platformCallerAddress(
+      platform({ "x-vercel-forwarded-for": "203.0.113.9", "x-forwarded-for": "198.51.100.7" }),
+    ),
+  ).toBe("203.0.113.9");
+  // Even when it holds no address: the other header is not read in its place.
+  expect(
+    platformCallerAddress(
+      platform({ "x-vercel-forwarded-for": "not-an-address", "x-forwarded-for": "198.51.100.7" }),
+    ),
+  ).toBeNull();
+  // Only a platform header with no entry at all gives way to the other one.
+  expect(
+    platformCallerAddress(
+      platform({ "x-vercel-forwarded-for": " , ", "x-forwarded-for": "198.51.100.7" }),
+    ),
+  ).toBe("198.51.100.7");
+});
+
+test("x-forwarded-for alone gives its last entry", () => {
+  expect(platformCallerAddress(platform({ "x-forwarded-for": "1.1.1.1, 203.0.113.9" }))).toBe(
+    "203.0.113.9",
+  );
+  // The last NON-EMPTY entry: a trailing comma is legal there.
+  expect(platformCallerAddress(platform({ "x-forwarded-for": "1.1.1.1, 203.0.113.9," }))).toBe(
+    "203.0.113.9",
+  );
+});
+
+test("an empty value, a missing header and an entry that is not an address give null", () => {
+  expect(platformCallerAddress(platform({ "x-vercel-forwarded-for": "" }))).toBeNull();
+  expect(platformCallerAddress(platform({ "x-forwarded-for": "" }))).toBeNull();
+  expect(platformCallerAddress(platform({ "x-forwarded-for": " , " }))).toBeNull();
+  expect(platformCallerAddress(platform({}))).toBeNull();
+  expect(platformCallerAddress(platform({ "x-vercel-forwarded-for": "not-an-address" }))).toBeNull();
+  expect(platformCallerAddress(platform({ "x-forwarded-for": "not-an-address" }))).toBeNull();
+  // An address before it does not stand in for it: the last entry is the one the platform wrote.
+  expect(
+    platformCallerAddress(platform({ "x-forwarded-for": "203.0.113.9, not-an-address" })),
+  ).toBeNull();
+});
+
+test("the address is trimmed and in lower case, and changed in no other way", () => {
+  expect(platformCallerAddress(platform({ "x-vercel-forwarded-for": "  203.0.113.9  " }))).toBe(
+    "203.0.113.9",
+  );
+  expect(platformCallerAddress(platform({ "x-vercel-forwarded-for": "2001:DB8::9" }))).toBe(
+    "2001:db8::9",
+  );
+  // Neither expanded nor shortened.
+  expect(
+    platformCallerAddress(platform({ "x-vercel-forwarded-for": "2001:DB8:0:0:0:0:0:9" })),
+  ).toBe("2001:db8:0:0:0:0:0:9");
 });
