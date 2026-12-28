@@ -384,7 +384,7 @@ describe("on the database of the build before this one, after migrate", () => {
       [seed.legalBodies.draft, seed.legalBodies.linked, seed.legalBodies.abandoned].sort(),
     );
     const companies = (await get("/companies")) as { companies: { companyId: string }[] };
-    const older = seed.older.companyIds;
+    const older = seed.olderCompanyIds;
     expect(companies.companies.map((c) => c.companyId).sort()).toEqual(
       [seed.company, older.empty, older.set, older.afterGap].sort(),
     );

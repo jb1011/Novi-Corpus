@@ -171,8 +171,9 @@ describe.each(EARLIER_SHAPES)("on the shape at %s, seeded", (shape) => {
     const db = copyOf(seeded);
     try {
       const before = everything(db);
-      // The backfill's own insert fails: after the six rebuild steps and the accounts' tables, and
-      // before the seven older tables take their definitions, the steps that come after it.
+      // The backfill's own insert fails. The backfill runs after the six rebuild steps and the
+      // accounts' tables, and before the steps that bring the seven older tables to their
+      // definitions.
       const prepare = db.prepare.bind(db);
       vi.spyOn(db, "prepare").mockImplementation(((source: string) => {
         if (/^\s*INSERT INTO accounts \(account_id, origin, created_at\)/.test(source))

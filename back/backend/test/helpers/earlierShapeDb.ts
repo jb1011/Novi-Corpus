@@ -160,11 +160,12 @@ export interface SeededShape {
   payments: { quoted: string; settled: string };
   entity: string;
   job: string;
-  /** The rows of the seven older tables, per table, by row number (`OlderRows`); and the ids of
-   *  the three older companies the seed keeps, by the row each is (the deleted one has none). */
-  older: Readonly<Record<OlderTable, OlderRows>> & {
-    companyIds: { empty: string; set: string; afterGap: string };
-  };
+  /** The rows of the seven older tables, per table in the order of `OLDER_TABLES`, by row number
+   *  (`OlderRows`). */
+  older: Readonly<Record<OlderTable, OlderRows>>;
+  /** The ids of the three older companies the seed keeps, by the row each is (the deleted one has
+   *  none). */
+  olderCompanyIds: { empty: string; set: string; afterGap: string };
   /** The formation party whose SSN is sealed, and the 64 bytes of its ciphertext. */
   sealedParty: { partyId: string; ssnCiphertext: Buffer };
   /** Each credential's id, with the plain key or code a test presents. */
@@ -1189,13 +1190,14 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
     payments,
     entity,
     job,
-    older: {
-      ...older,
-      companyIds: {
-        empty: olderCompanies.empty,
-        set: olderCompanies.set,
-        afterGap: olderCompanies.afterGap,
-      },
+    older: Object.fromEntries(OLDER_TABLES.map((table) => [table, older[table]])) as Record<
+      OlderTable,
+      OlderRows
+    >,
+    olderCompanyIds: {
+      empty: olderCompanies.empty,
+      set: olderCompanies.set,
+      afterGap: olderCompanies.afterGap,
     },
     sealedParty: { partyId: sealedPartyId, ssnCiphertext },
     apiKeys,

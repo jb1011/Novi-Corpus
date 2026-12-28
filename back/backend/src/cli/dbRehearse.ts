@@ -22,7 +22,7 @@ import { operatorConfig, print, refuse } from "./operator";
  *    database of this build stores, compared as the earlier-shape tests compare them (a table's
  *    or an index's text normalised, `normalizeSchemaSql`; a trigger's exact), each with where it
  *    stands: `both` (another text), `copy` (only the copy has it) or `fresh` (only a fresh
- *    database has it); the tables of `notOurs` aside;
+ *    database has it); a table of `notOurs` aside, where only the copy has it (`schemaDiffersOf`);
  *  - `notOurs`: the tables of Litestream, the backup service (`NOT_OURS_PREFIX`), that the copy
  *    holds, by name. They are not compared as schema; their rows are counted in `tables` and their
  *    content compared in `contentKept`, as every other table's;
@@ -81,7 +81,7 @@ const LISTED = 20;
  */
 const NOT_OURS_PREFIX = "_litestream_";
 
-/** True for the name of a table of the backup service's own (`NOT_OURS_PREFIX`). */
+/** True for the name of a table that belongs to the backup service (`NOT_OURS_PREFIX`). */
 const isNotOurs = (table: string): boolean => table.startsWith(NOT_OURS_PREFIX);
 
 /** One object of the schema whose stored text differs from a fresh database's. */
@@ -349,6 +349,21 @@ export function schemaDifferences(
   return out;
 }
 
+/**
+ * The objects of `copy`'s schema that differ from `fresh`'s (`schemaDifferences`), as the report
+ * names them: every one but a table of the backup service (`isNotOurs`) that only the copy holds.
+ * Such a table that a fresh database also has, or that only a fresh database has, is named: no
+ * build defines one, so it is a difference of the schema like any other.
+ */
+export function schemaDiffersOf(
+  copy: Database.Database,
+  fresh: Database.Database,
+): SchemaDifference[] {
+  return schemaDifferences(copy, fresh).filter(
+    (d) => !(d.type === "table" && d.in === "copy" && isNotOurs(d.name)),
+  );
+}
+
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
 
 /** True for a value that is an account id the accounts table could hold: a new id, or an address
@@ -528,9 +543,7 @@ function rehearseAgainst(
   const report: Omit<RehearsalReport, "secondRunWrote"> = {
     tables,
     rebuilt,
-    schemaDiffers: schemaDifferences(db, fresh).filter(
-      (d) => !(d.type === "table" && isNotOurs(d.name)),
-    ),
+    schemaDiffers: schemaDiffersOf(db, fresh),
     notOurs: tableNames(db).filter(isNotOurs).sort(),
     contentKept,
     accountsBackfilled: accountsBackfill?.accounts ?? null,

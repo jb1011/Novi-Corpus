@@ -26,6 +26,7 @@ import {
   rehearsalFailed,
   rehearse,
   schemaDifferences,
+  schemaDiffersOf,
 } from "../../src/cli/dbRehearse";
 import { buildCli } from "../../src/cli/index";
 import { type MigrationReport, migrate, openDatabase } from "../../src/persistence/db";
@@ -403,7 +404,7 @@ describe("what the rehearsal looks at", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  test.each(["litestream_x", "_other"])(
+  test.each(["litestream_x", "_other", "xlitestream_y"])(
     "a table named %s that only the copy has is an object of the schema that differs, and exits 1",
     async (name) => {
       const report = await rehearsedAfter((raw) => {
@@ -495,6 +496,29 @@ describe("what the rehearsal looks at", () => {
         { type: "index", name: "idx_api_keys_hash", in: "fresh" },
         { type: "trigger", name: trigger.name, in: "both" },
       ]);
+    } finally {
+      fresh.close();
+      copy.close();
+    }
+  });
+
+  test("a table whose name starts with _litestream_ is set apart only where the copy alone holds it: one a fresh database also has under another text, and one only a fresh database has, are named", () => {
+    const fresh = openDatabase(":memory:");
+    const copy = openDatabase(":memory:");
+    try {
+      migrate(fresh);
+      migrate(copy);
+      copy.exec("CREATE TABLE _litestream_x (id INTEGER)");
+      copy.exec("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)");
+      fresh.exec("CREATE TABLE _litestream_seq (id INTEGER, seq INTEGER)");
+      fresh.exec("CREATE TABLE _litestream_lock (id INTEGER)");
+      const all = [
+        { type: "table", name: "_litestream_lock", in: "fresh" },
+        { type: "table", name: "_litestream_seq", in: "both" },
+        { type: "table", name: "_litestream_x", in: "copy" },
+      ];
+      expect(schemaDifferences(copy, fresh)).toEqual(all);
+      expect(schemaDiffersOf(copy, fresh)).toEqual(all.slice(0, 2));
     } finally {
       fresh.close();
       copy.close();

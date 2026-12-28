@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   EARLIER_SHAPES,
   type EarlierShape,
+  OLDER_TABLES,
   type SeededShape,
   earlierShapeDb,
   earlierShapeSql,
@@ -95,6 +96,7 @@ describe.each(EARLIER_SHAPES)("the shape at %s", (shape) => {
       };
       expect(count, table).toBe(n);
     }
+    expect(Object.keys(seeded.older)).toEqual([...OLDER_TABLES]);
   });
 
   test("each account and wallet is where the list puts it, and nowhere else", () => {
