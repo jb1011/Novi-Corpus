@@ -144,7 +144,8 @@ one made-up address, different in each lookup, written the same in both address 
 website signs only when both headers name the same address, so a browser that wants its own value
 signed must put the same one in both: this check does exactly that, 20 times with 20 values. Each
 lookup asks about a different address, so that no answer is replayed from the lookup's memory (a
-replayed answer costs no allowance).
+replayed answer costs no allowance). `curl -4`, here and in the next check, uses IPv4 only: a
+computer that reaches the website over both IPv4 and IPv6 would otherwise count as two callers.
 
 First, on the box, note the time:
 
@@ -159,7 +160,7 @@ WEBSITE=https://website.example   # a placeholder: the website's own address
 base=$(date +%s)
 {
   for i in $(seq 1 20); do
-    curl -s -o /dev/null -w '%{http_code}\n' \
+    curl -4 -s -o /dev/null -w '%{http_code}\n' \
       -H "x-vercel-forwarded-for: 192.0.2.$i" \
       -H "x-forwarded-for: 192.0.2.$i" \
       "$WEBSITE/backend/legal-bodies/$(printf '0x%040x' $((base * 100 + i)))" &
@@ -171,9 +172,13 @@ base=$(date +%s)
 It prints how many lookups gave each answer. The public lookup, `GET /legal-bodies/:address`, gives
 each caller 10 lookups at once, then one more every two seconds. Sent at once, about ten answer
 `200` and about ten answer `429`, whatever the speed of the connection: all 20 were counted as one
-caller, you, so the host replaced the made-up values. If none of the 20 is a `429`, the website
-signed the addresses the browser made up: every per-caller limit can be walked round through the
-website. Take the way back below at once.
+caller, you, so the host replaced the made-up values.
+
+If none of the 20 is a `429`, there are two possible causes. The website may have signed the
+addresses the browser made up: every per-caller limit can then be walked round through the website.
+Or the host may have replaced only one of the two headers: nothing was then signed, and the lookups
+were counted under several addresses of the website's servers, each with its own allowance. From
+outside the two look the same, so take the way back below at once.
 
 A few `429`, but clearly fewer than about ten, can mean that the lookups were not signed at all and
 were counted under the addresses of the website's servers, which can be several: the host replaced
@@ -200,31 +205,39 @@ the minute before the loop, no line may come for it: wait a minute and run the l
 was believed, not that the address in it is the visitor's. Have a second burst ready on a second
 computer on another network (for example on a phone's own connection, not the same Wi-Fi). It is
 the same burst of 20, with no made-up headers at all this time: a plain visitor. Its lookups ask
-about addresses neither burst asked before (another offset in the address, so the two bursts never
-ask the same one), so no answer is replayed from memory. Run it right after the first burst,
-within about ten seconds:
+about addresses that no burst on the first computer asks about (another offset in the address), so
+no answer is replayed from memory.
+
+Wait a minute after you last ran the check above, so that the allowance for all callers fills up
+again. When the second computer is ready, run the burst of the check above once more on the first
+computer. Run the whole block, so that it asks about new addresses, but this time without its two
+`-H` lines: a plain visitor too. It may print fewer than ten `200`, if part of that computer's own
+allowance was still used up. That does not matter: what matters is that this allowance is then
+empty. Then, at once, run the second burst on the second computer. It proves something only within
+about ten seconds of the burst on the first computer:
 
 ```bash
 WEBSITE=https://website.example   # a placeholder: the website's own address
 base=$(date +%s)
 {
   for i in $(seq 1 20); do
-    curl -s -o /dev/null -w '%{http_code}\n' \
+    curl -4 -s -o /dev/null -w '%{http_code}\n' \
       "$WEBSITE/backend/legal-bodies/$(printf '0x%040x' $((base * 100 + 50 + i)))" &
   done
   wait
 } | sort | uniq -c
 ```
 
-About ten `200` again means the second network has its own allowance: two visitors on two networks
-draw from two allowances. Only a few `200` means the two networks were counted as one caller. The
-allowance gives back one lookup every two seconds, so that is about one `200` for every two seconds
-since the first burst: about five at most, ten seconds after it. Then check that the second
-computer really is on another network, read the lines of section 6, and take the way back below if
-the answer stays the same.
+About ten `200` on the second computer means the second network has its own allowance: two visitors
+on two networks draw from two allowances. Only a few `200` means the two networks were counted as
+one caller. The allowance gives back one lookup every two seconds, so that is about one `200` for
+every two seconds since the burst on the first computer: about five at most, ten seconds after it.
+Then check that the second computer really is on another network, read the lines of section 6, and
+take the way back below if the answer stays the same.
 
-The allowance for all callers holds both bursts. Each takes about ten of its 30, since a lookup
-that the caller's own allowance refuses never draws from it, and it gives back one a second.
+The allowance for all callers holds these two bursts. It gives back one lookup a second, so after
+the minute's wait it is full again, unless others are using it. Each burst then takes about ten of
+its 30, since a lookup that the caller's own allowance refuses never draws from it.
 
 **The way back, on either network.** One off switch: on the box, set `WEBSITE_CALLER_SECRET` to a
 fresh `openssl rand -hex 32` that the website does not hold, with no
