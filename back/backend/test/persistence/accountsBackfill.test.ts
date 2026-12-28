@@ -139,7 +139,7 @@ describe.each(EARLIER_SHAPES)("on the shape at %s, seeded, after migrate", (shap
     // The two spellings are both in the seed.
     expect(
       db.prepare("SELECT count(*) FROM companies WHERE tenant_id = ?").pluck().get(A.session),
-    ).toBe(1);
+    ).toBe(4);
     expect(
       db.prepare("SELECT count(*) FROM screenings WHERE tenant_id = ?").pluck().get(A.lower),
     ).toBe(2);

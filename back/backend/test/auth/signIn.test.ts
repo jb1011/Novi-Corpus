@@ -367,7 +367,7 @@ describe("on the database of the build before this one, after migrate", () => {
     });
   }
 
-  test("A signs in to its legacy account, A's address checksummed, and through the API sees its three orders, its company, its API key and its passkey", async () => {
+  test("A signs in to its legacy account, A's address checksummed, and through the API sees its three orders, its companies, its API key and its passkey", async () => {
     const app = seededApp();
     const res = await signInAsPlaceholder(app, seed.accounts.A.session);
     expect(res.status).toBe(200);
@@ -384,7 +384,14 @@ describe("on the database of the build before this one, after migrate", () => {
       [seed.legalBodies.draft, seed.legalBodies.linked, seed.legalBodies.abandoned].sort(),
     );
     const companies = (await get("/companies")) as { companies: { companyId: string }[] };
-    expect(companies.companies.map((c) => c.companyId)).toEqual([seed.company]);
+    const older = seed.older.companies;
+    const olderCompanies = db
+      .prepare("SELECT company_id FROM companies WHERE rowid IN (?, ?, ?)")
+      .pluck()
+      .all(older.empty, older.set, older.afterGap) as string[];
+    expect(companies.companies.map((c) => c.companyId).sort()).toEqual(
+      [seed.company, ...olderCompanies].sort(),
+    );
     expect(((await get("/api-keys")) as { id: string }[]).map((k) => k.id)).toEqual([
       seed.apiKeys.A.id,
     ]);

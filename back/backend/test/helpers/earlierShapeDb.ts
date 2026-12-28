@@ -21,13 +21,40 @@ import { openDatabase } from "../../src/persistence/db";
  *
  * `part-1a` (`THIS_BUILD_SHAPE`) is this build's own schema: it is not one of `EARLIER_SHAPES`,
  * since this build's migrations do not start from it, and the seed has no rows of its shape.
+ *
+ * `fd12acea-box` (`BOX_SHAPE`) is not a fresh database: it is the schema of a database with
+ * history, read on 27 December 2026, with no row of it; its `meta` rows are those of
+ * `at-fd12acea.sql`. That database ran `fd12acea` after the builds before it. Its objects are those
+ * of `fd12acea` and two tables of Litestream, its backup service, and seven of its tables
+ * (`OLDER_TABLES`) got their columns one build at a time, so their columns stand in another order,
+ * or their stored text differs, from a fresh database's. Its file has the form `dump-schema.mts`
+ * writes, tables first, then indexes, then table rules. The seed fits it. It is not one of
+ * `EARLIER_SHAPES` yet.
  */
 export const EARLIER_SHAPES = ["fd12acea", "c51924dd", "6470356c"] as const;
 export type EarlierShape = (typeof EARLIER_SHAPES)[number];
 /** The schema this build's `migrate` makes, as `dump-schema.mts` wrote it. */
 export const THIS_BUILD_SHAPE = "part-1a" as const;
-/** A shape the fixtures hold: an earlier build's, or this build's. */
-export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE;
+/** The schema of a database with history, at `fd12acea`. */
+export const BOX_SHAPE = "fd12acea-box" as const;
+/** A shape the fixtures hold: an earlier build's, this build's, or that of a database with
+ *  history. */
+export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE | typeof BOX_SHAPE;
+
+/**
+ * The seven older tables, in the order the steps that bring them to their definitions run: a
+ * database with history may hold each in another layout than a fresh database's.
+ */
+export const OLDER_TABLES = [
+  "companies",
+  "formation_parties",
+  "formation_payments",
+  "entities",
+  "documents",
+  "jobs",
+  "world_usage",
+] as const;
+export type OlderTable = (typeof OLDER_TABLES)[number];
 
 /** The file of a shape's schema, as `dump-schema.mts` wrote it. */
 export function earlierShapeSql(shape: SchemaShape): string {
@@ -92,6 +119,21 @@ export const SEED_FACTORY = address("fac1");
 export const SEED_WORLD_ACTION = "guardian-verification";
 
 /**
+ * The row numbers of the rows the seed writes into one of the seven older tables, beside those it
+ * writes for the rest of its list: `empty`, with every column that may be empty left empty and
+ * every column with a default left to it; `set`, with every column given; and `afterGap`, written
+ * after `gap`, a row deleted once `afterGap` stood, so that the table's row numbers leave a gap.
+ * Every row is A's or no account's: `entities` and `jobs` keep A as their owner on each, `empty`
+ * included, so every row of a table that holds an account id names A.
+ */
+export interface OlderRows {
+  empty: number;
+  set: number;
+  gap: number;
+  afterGap: number;
+}
+
+/**
  * What `seedEarlierShape` wrote: the ids of its rows, the accounts and wallets they belong to,
  * the rows it inserted per table, and the items of its list the shape has no table for.
  */
@@ -102,7 +144,8 @@ export interface SeededShape {
   /** E: an exception list row and the human record the command wrote for it (where the shape has
    *  the list). F: an access list row only (invited, never signed in). */
   wallets: { E: SeededAccount; F: SeededAccount };
-  /** A's customer company, which stands behind its three legal bodies and holds its payments. */
+  /** A's customer company, which stands behind its three legal bodies and holds the two payments
+   *  of `payments`. */
   company: string;
   legalBodies: { draft: string; linked: string; abandoned: string };
   /** The linked body's frozen agreement, as its adoption, its publication and its presence check
@@ -116,6 +159,10 @@ export interface SeededShape {
   payments: { quoted: string; settled: string };
   entity: string;
   job: string;
+  /** The rows of the seven older tables, per table, by row number (`OlderRows`). */
+  older: Readonly<Record<OlderTable, OlderRows>>;
+  /** The formation party whose SSN is sealed, and the 64 bytes of its ciphertext. */
+  sealedParty: { partyId: string; ssnCiphertext: Buffer };
   /** Each credential's id, with the plain key or code a test presents. */
   apiKeys: { A: { id: string; key: string }; C: { id: string; key: string } };
   passkeys: { A: string; C: string };
@@ -140,7 +187,9 @@ export interface SeededShape {
  * `draft`, frozen, reserved, deployed, linked; another abandoned), each move with its event.
  * Every value is fixed: two runs write the same rows. Account ids are kept as each table keeps
  * them: checksummed where the table keeps the session's spelling, lower case where it keeps lower
- * case. Every address is a placeholder and no fixture holds a readable name.
+ * case. Every address is a placeholder and no fixture holds a readable name. Each of the seven
+ * older tables (`OLDER_TABLES`) gets the rows `OlderRows` names, with a deleted row between two of
+ * them; `events` and `job_events` get rows that point at their entities and jobs.
  */
 export function seedEarlierShape(db: Database.Database): SeededShape {
   const tables = new Set(
@@ -180,6 +229,25 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
   const update = (sql: string, params: Record<string, unknown>): void => {
     const changes = db.prepare(sql).run(params).changes;
     if (changes !== 1) throw new Error(`seedEarlierShape: ${changes} rows changed by ${sql}`);
+  };
+  /** A delete of one row by its number, taken off the table's count. */
+  const remove = (table: string, rowid: number): void => {
+    const changes = db.prepare(`DELETE FROM ${table} WHERE rowid = ?`).run(rowid).changes;
+    if (changes !== 1) throw new Error(`seedEarlierShape: ${changes} rows deleted from ${table}`);
+    rows[table] = (rows[table] ?? 0) - 1;
+  };
+  /** The rows of one older table (`OlderRows`): the row to delete is written before `afterGap` and
+   *  deleted after it, so that `afterGap` keeps the number after the gap. */
+  const olderRowsOf = (
+    table: OlderTable,
+    written: Record<"empty" | "set" | "gap" | "afterGap", Record<string, unknown>>,
+  ): OlderRows => {
+    const empty = insert(table, written.empty);
+    const set = insert(table, written.set);
+    const gap = insert(table, written.gap);
+    const afterGap = insert(table, written.afterGap);
+    remove(table, gap);
+    return { empty, set, gap, afterGap };
   };
   const event = (legalBodyId: string, kind: string, detail: unknown = null, tx?: string) =>
     insert("legal_body_events", {
@@ -232,6 +300,38 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
   ];
   let identityCheck = 0;
   const screenings = { walletClear: 0, companyNameHit: 0 };
+  /** A time as SQLite's `CURRENT_TIMESTAMP` writes it, from unix seconds. */
+  const sqliteTime = (seconds: number): string =>
+    new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ");
+  const olderCompanies = {
+    empty: uuid(0xc0a2),
+    set: uuid(0xc0a3),
+    gap: uuid(0xc0a4),
+    afterGap: uuid(0xc0a5),
+  };
+  const olderEntities = {
+    empty: "entity-seed-empty",
+    set: "entity-seed-set",
+    gap: "entity-seed-gap",
+    afterGap: "entity-seed-after-gap",
+  };
+  const olderJobs = {
+    empty: "job-seed-empty",
+    set: "job-seed-set",
+    gap: "job-seed-gap",
+    afterGap: "job-seed-after-gap",
+  };
+  const sealedPartyId = "party-seed-set";
+  // 64 bytes that read as random and are the same on every run: two SHA-256 digests.
+  const ssnCiphertext = Buffer.concat([
+    createHash("sha256").update("seed ssn ciphertext 1").digest(),
+    createHash("sha256").update("seed ssn ciphertext 2").digest(),
+  ]);
+  const ssnIv = Buffer.from(createHash("sha256").update("seed ssn iv").digest().subarray(0, 12));
+  const names = (name: string) =>
+    JSON.stringify([{ name, entityTypeEnding: "DAO LLC", position: 1 }]);
+  /** Each older table's rows, written one table at a time in the transaction. */
+  const older = {} as Record<OlderTable, OlderRows>;
 
   db.transaction(() => {
     // ── Sign-ins and invitations ──
@@ -666,6 +766,375 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
       description: "seed job",
     });
 
+    // ── The seven older tables: in each, a row with every optional column empty, one with every
+    // column set, and one after a deleted row. A's, or no account's. ──
+    older.companies = olderRowsOf("companies", {
+      empty: {
+        company_id: olderCompanies.empty,
+        tenant_id: A.session,
+        status: "draft",
+        provider: "doola",
+        environment: "sandbox",
+        name_options: names("Seed Draft"),
+        business_purpose: "Any lawful purpose",
+        industry_label: "Software",
+      },
+      set: {
+        company_id: olderCompanies.set,
+        tenant_id: A.session,
+        status: "ready",
+        provider: "doola",
+        environment: "sandbox",
+        synthetic: 1,
+        name_options: names("Seed Formed"),
+        business_purpose: "Any lawful purpose",
+        industry_label: "Software",
+        intake_synthesized: 1,
+        legal_name_filed: "Seed Formed DAO LLC",
+        filed_at: S - 43_200,
+        filing_number: "2026-001234568",
+        ein: "00-0000001",
+        created_at: sqliteTime(S - 86_400),
+        updated_at: sqliteTime(S - 43_200),
+        purpose_kind: "agent",
+      },
+      gap: {
+        company_id: olderCompanies.gap,
+        tenant_id: A.session,
+        status: "draft",
+        provider: "doola",
+        environment: "sandbox",
+        name_options: names("Seed Deleted"),
+        business_purpose: "Any lawful purpose",
+        industry_label: "Software",
+      },
+      afterGap: {
+        company_id: olderCompanies.afterGap,
+        tenant_id: A.session,
+        status: "abandoned",
+        provider: "doola",
+        environment: "sandbox",
+        synthetic: 1,
+        name_options: names("Seed Abandoned"),
+        business_purpose: "Any lawful purpose",
+        industry_label: "Software",
+        created_at: sqliteTime(S - 3600),
+        updated_at: sqliteTime(S - 1800),
+        purpose_kind: "legal_body",
+      },
+    });
+
+    older.entities = olderRowsOf("entities", {
+      empty: {
+        idempotency_key: olderEntities.empty,
+        name: "seed-agent-empty",
+        status: "pending",
+        manager: address("3a9b"),
+        guardian: A.session,
+        owner_tenant_id: A.session,
+        amendment_delay: "172800",
+        ein: "00-0000000",
+        formation_date: S,
+      },
+      set: {
+        idempotency_key: olderEntities.set,
+        name: "seed-agent-set",
+        status: "funded",
+        manager: address("3a9c"),
+        guardian: A.session,
+        operator: address("0e91"),
+        turnkey_sub_org_id: "suborg-seed",
+        turnkey_wallet_id: "wallet-seed",
+        owner_tenant_id: A.session,
+        error: "seed: an earlier step failed once",
+        spec_json: JSON.stringify({ name: "seed-agent-set" }),
+        amendment_delay: "172800",
+        ein: "00-0000001",
+        formation_date: S - 86_400,
+        oa_hash: hexOf("0a", 32),
+        metadata_uri: "ipfs://seed-agent-set",
+        doc_path: "documents/seed-agent-set",
+        treasury_config: JSON.stringify({ perTxCap: "1000000" }),
+        agent_id: "8",
+        proxy: address("9a0c"),
+        treasury: address("7ea2"),
+        create_tx_hash: hexOf("e3", 32),
+        bind_tx_hash: hexOf("e4", 32),
+        fund_tx_hash: hexOf("e5", 32),
+        created_at: sqliteTime(S - 86_400),
+        updated_at: sqliteTime(S - 43_200),
+        per_tx_cap: "1000000",
+        trust_policy: JSON.stringify({ level: "seed" }),
+        root_passkey_id: uuid(0xa003),
+        wallet_provider: "circle",
+        circle_wallet_set_id: "wallet-set-seed",
+        circle_operator_wallet_id: "operator-wallet-seed",
+        circle_pocket_wallet_id: "pocket-wallet-seed",
+        pocket_address: address("90c1"),
+        previous_operator: address("0e90"),
+        operator_rotated_at: MS - 3_600_000,
+        public_id: uuid(0x9e01),
+        formation_provider: "doola",
+        formation_environment: "sandbox",
+        ein_real: "00-0000002",
+        formation_filed_at: S - 43_200,
+        formation_filing_number: "2026-001234568",
+        oa_manifest_version: 1,
+        oa_manifest_anchored_hash: hexOf("0b", 32),
+        oa_manifest_pending_hash: hexOf("0d", 32),
+        oa_amendment_executable_at: S + 172_800,
+        oa_manifest_pending_version: 2,
+        hedera_account_id: "0.0.1234",
+        hedera_agent_public_key: `302a300506032b6570032100${"a1".repeat(32)}`,
+        hedera_guardian_public_key: `302a300506032b6570032100${"a2".repeat(32)}`,
+        hedera_linked_at: MS - 1_800_000,
+        hedera_agent_id: "hedera-seed-agent",
+        hedera_register_tx: "0.0.1234@1790000000.000000000",
+        uaid: "uaid:seed-agent-set",
+        scheduled_policy_json: JSON.stringify({ every: "day" }),
+        company_id: olderCompanies.set,
+      },
+      gap: {
+        idempotency_key: olderEntities.gap,
+        name: "seed-agent-deleted",
+        status: "pending",
+        manager: address("3a9d"),
+        guardian: A.session,
+        owner_tenant_id: A.session,
+        amendment_delay: "172800",
+        ein: "00-0000000",
+        formation_date: S,
+      },
+      afterGap: {
+        idempotency_key: olderEntities.afterGap,
+        name: "seed-agent-after-gap",
+        status: "failed",
+        manager: address("3a9e"),
+        guardian: A.session,
+        owner_tenant_id: A.session,
+        error: "seed: provisioning failed",
+        amendment_delay: "172800",
+        ein: "00-0000000",
+        formation_date: S,
+        company_id: olderCompanies.empty,
+      },
+    });
+    insert("events", {
+      idempotency_key: olderEntities.set,
+      step: "create",
+      status: "done",
+      tx_hash: hexOf("e3", 32),
+      detail: JSON.stringify({ agentId: "8" }),
+    });
+    insert("events", {
+      idempotency_key: olderEntities.empty,
+      step: "provision",
+      status: "pending",
+    });
+
+    older.jobs = olderRowsOf("jobs", {
+      empty: {
+        job_key: olderJobs.empty,
+        entity_key: olderEntities.empty,
+        owner_tenant_id: A.session,
+        status: "pending",
+        client_address: address("c11e"),
+        evaluator_address: address("e7a1"),
+        provider_address: address("9e0d"),
+        budget_amount: "0",
+        description: "seed job, every optional column empty",
+      },
+      set: {
+        job_key: olderJobs.set,
+        job_id: "42",
+        entity_key: olderEntities.set,
+        owner_tenant_id: A.session,
+        status: "completed",
+        client_address: address("c11e"),
+        evaluator_address: address("e7a1"),
+        provider_address: address("9e0d"),
+        budget_amount: "2500000",
+        description: "seed job, every column set",
+        deliverable_hash: hexOf("de", 32),
+        deliverable_path: "deliverables/seed-job-set",
+        create_tx_hash: hexOf("d1", 32),
+        fund_tx_hash: hexOf("d2", 32),
+        submit_tx_hash: hexOf("d3", 32),
+        complete_tx_hash: hexOf("d4", 32),
+        sweep_tx_hash: hexOf("d5", 32),
+        reputation_tx_hash: hexOf("d6", 32),
+        error: "seed: a submit was retried",
+        created_at: sqliteTime(S - 7200),
+        updated_at: sqliteTime(S - 3600),
+        refund_tx_hash: hexOf("d7", 32),
+        escrow_state: "released",
+      },
+      gap: {
+        job_key: olderJobs.gap,
+        entity_key: olderEntities.set,
+        owner_tenant_id: A.session,
+        status: "pending",
+        client_address: address("c11e"),
+        evaluator_address: address("e7a1"),
+        provider_address: address("9e0d"),
+        budget_amount: "1000000",
+        description: "seed job, deleted",
+      },
+      afterGap: {
+        job_key: olderJobs.afterGap,
+        entity_key: olderEntities.afterGap,
+        owner_tenant_id: A.session,
+        status: "failed",
+        client_address: address("c11e"),
+        evaluator_address: address("e7a1"),
+        provider_address: address("9e0d"),
+        budget_amount: "1000000",
+        description: "seed job, after the gap",
+        error: "seed: the entity failed",
+      },
+    });
+    insert("job_events", {
+      job_key: olderJobs.set,
+      step: "complete",
+      status: "done",
+      tx_hash: hexOf("d4", 32),
+      detail: JSON.stringify({ jobId: "42" }),
+    });
+    insert("job_events", { job_key: olderJobs.empty, step: "create", status: "pending" });
+
+    older.formation_parties = olderRowsOf("formation_parties", {
+      empty: { party_id: "party-seed-empty", tenant_id: A.session },
+      set: {
+        party_id: sealedPartyId,
+        entity_key: olderEntities.set,
+        tenant_id: A.session,
+        legal_first_name: "Seed",
+        legal_last_name: "Party",
+        email: "party-a@example.com",
+        phone: "+10000000000",
+        line1: "1 Seed Street",
+        line2: "Unit 1",
+        city: "Seedville",
+        region: "WY",
+        postal_code: "00000",
+        country: "USA",
+        synthetic: 1,
+        created_at: sqliteTime(S - 86_400),
+        deleted_at: sqliteTime(S - 600),
+        company_id: olderCompanies.set,
+        ssn_ciphertext: ssnCiphertext,
+        ssn_iv: ssnIv,
+        ssn_key_id: "seed-key-1",
+        ssn_deleted_at: sqliteTime(S - 600),
+        ssn_captured_at: sqliteTime(S - 80_000),
+        ssn_erased_reason: "terminal",
+        marketing_consent_at: MS - 80_000_000,
+      },
+      gap: { party_id: "party-seed-gap", tenant_id: A.session },
+      afterGap: {
+        party_id: "party-seed-after-gap",
+        tenant_id: A.session,
+        company_id: olderCompanies.empty,
+        country: "FRA",
+        created_at: sqliteTime(S - 3600),
+      },
+    });
+
+    older.formation_payments = olderRowsOf("formation_payments", {
+      empty: {
+        payment_id: uuid(0xfa03),
+        company_id: olderCompanies.empty,
+        status: "expired",
+        amount_usdc: "199000000",
+        nonce: hexOf("f5", 32),
+        valid_before: S - 3600,
+      },
+      set: {
+        payment_id: uuid(0xfa04),
+        company_id: olderCompanies.set,
+        product: "formation",
+        status: "refunded",
+        amount_usdc: "199000000",
+        nonce: hexOf("f6", 32),
+        valid_before: S - 82_800,
+        ttl_at: MS - 82_800_000,
+        quoted_block: 800,
+        pay_to: address("9a70"),
+        payer_address: A.session,
+        signature: hexOf("f7", 65),
+        raw_tx: Buffer.from(hexOf("f8", 120).slice(2), "hex"),
+        tx_hash: hexOf("f9", 32),
+        broadcast_count: 2,
+        last_nonce: 3,
+        last_max_fee: "2000000000",
+        last_priority_fee: "1000000",
+        attempt: 1,
+        refund_tx_hash: hexOf("fb", 32),
+        created_at: sqliteTime(S - 86_000),
+        updated_at: sqliteTime(S - 40_000),
+      },
+      gap: {
+        payment_id: uuid(0xfa05),
+        company_id: olderCompanies.empty,
+        status: "failed",
+        amount_usdc: "199000000",
+        nonce: hexOf("fc", 32),
+        valid_before: S - 1800,
+      },
+      afterGap: {
+        payment_id: uuid(0xfa06),
+        company_id: olderCompanies.empty,
+        product: "maintenance_year",
+        status: "expired",
+        amount_usdc: "99000000",
+        nonce: hexOf("fd", 32),
+        valid_before: S - 600,
+        quoted_block: 850,
+        pay_to: address("9a70"),
+      },
+    });
+
+    older.documents = olderRowsOf("documents", {
+      empty: { id: "doc-seed-empty", path: "documents/seed-empty" },
+      set: {
+        id: "doc-seed-set",
+        oa_hash: hexOf("0a", 32),
+        path: "documents/seed-set.pdf",
+        created_at: sqliteTime(S - 40_000),
+        entity_key: olderEntities.set,
+        doc_type: "articles_of_organization",
+        sha256: sha256("seed document"),
+        content_type: "application/pdf",
+        size: 2048,
+        provider_doc_id: "provider-doc-1",
+        source: "customer",
+        expires_at: MS + 30 * 86_400_000,
+        bytes_deleted_at: MS + 31 * 86_400_000,
+        company_id: olderCompanies.set,
+      },
+      gap: { id: "doc-seed-gap", path: "documents/seed-gap" },
+      afterGap: {
+        id: "doc-seed-after-gap",
+        path: "documents/seed-after-gap.pdf",
+        doc_type: "ein_letter",
+        provider_doc_id: "provider-doc-2",
+        company_id: olderCompanies.set,
+      },
+    });
+
+    older.world_usage = olderRowsOf("world_usage", {
+      empty: { human_id: hexOf("4a", 32), resource: "onboard", updated_at: MS },
+      set: {
+        human_id: hexOf("4b", 32),
+        resource: "formation",
+        used: 3,
+        paid_attempts: 1,
+        updated_at: MS + 1000,
+      },
+      gap: { human_id: hexOf("4c", 32), resource: "onboard", updated_at: MS + 2000 },
+      afterGap: { human_id: hexOf("4d", 32), resource: "onboard", used: 1, updated_at: MS + 3000 },
+    });
+
     // ── E: the exception list's entry and the human record the command wrote for it ──
     if (hasExceptionList) {
       insert("guardian_verifications", {
@@ -700,6 +1169,8 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
       });
     }
   }).immediate();
+  for (const table of OLDER_TABLES)
+    if (older[table] === undefined) throw new Error(`seedEarlierShape: no rows of ${table}`);
 
   return {
     accounts: { A, B, C },
@@ -712,6 +1183,8 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
     payments,
     entity,
     job,
+    older,
+    sealedParty: { partyId: sealedPartyId, ssnCiphertext },
     apiKeys,
     passkeys,
     linkCodes,
