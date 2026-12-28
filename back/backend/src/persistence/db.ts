@@ -932,7 +932,7 @@ const WRITE_AT_ONCE: OpsLineSink = (write) => write();
  * in place before anything can violate it.
  *
  * The last column, `quote_payer`, came with the accounts by a guarded ADD COLUMN in `migrate`
- * (`ACCOUNT_WALLET_COLUMNS`), and is written here as SQLite writes an added column (see
+ * (`ACCOUNT_WALLET_COLUMNS`), and is written here last, on a line of its own (see
  * `OLDER_TABLE_DDL`).
  */
 const FORMATION_PAYMENTS_STATEMENTS = {
@@ -1005,8 +1005,9 @@ const FORMATION_PAYMENTS_STATEMENTS = {
       attempt     INTEGER NOT NULL DEFAULT 0,
       refund_tx_hash TEXT,
       created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    , quote_payer TEXT);`,
+      updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      quote_payer TEXT
+    );`,
   // LIVE rows only. A terminal row (settled/expired/failed/refunded) must not forbid the
   // re-quote that follows it, and a maintenance_year quote must not forbid the formation one.
   idx_formation_payments_one_live: `
@@ -1030,7 +1031,7 @@ const FORMATION_PAYMENTS_DDL = tableDefinition(FORMATION_PAYMENTS_STATEMENTS);
  * THE AGENTS (`entities`), one row per agent, keyed by the idempotency key of its onboarding.
  *
  * The columns after `updated_at` came one build at a time, each by a guarded ADD COLUMN in
- * `migrate`, and are written here as SQLite writes an added column (see `OLDER_TABLE_DDL`). Two
+ * `migrate`, and are written here in the order those run, one a line (see `OLDER_TABLE_DDL`). Two
  * of its indexes and its table rule stand on such columns, so `migrate` makes each after its
  * column: `idx_entities_public_id` after `public_id`, and `idx_entities_company` and
  * `trg_entities_company_write_once` in the company re-key, after `company_id`.
@@ -1063,8 +1064,38 @@ const ENTITIES_STATEMENTS = {
       bind_tx_hash    TEXT,
       fund_tx_hash    TEXT,
       created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    , per_tx_cap TEXT, trust_policy TEXT, root_passkey_id TEXT, wallet_provider TEXT, circle_wallet_set_id TEXT, circle_operator_wallet_id TEXT, circle_pocket_wallet_id TEXT, pocket_address TEXT, previous_operator TEXT, operator_rotated_at INTEGER, public_id TEXT, formation_provider TEXT, formation_environment TEXT, ein_real TEXT, formation_filed_at INTEGER, formation_filing_number TEXT, oa_manifest_version INTEGER, oa_manifest_anchored_hash TEXT, oa_manifest_pending_hash TEXT, oa_amendment_executable_at INTEGER, oa_manifest_pending_version INTEGER, hedera_account_id TEXT, hedera_agent_public_key TEXT, hedera_guardian_public_key TEXT, hedera_linked_at INTEGER, hedera_agent_id TEXT, hedera_register_tx TEXT, uaid TEXT, scheduled_policy_json TEXT, company_id TEXT);`,
+      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      per_tx_cap TEXT,
+      trust_policy TEXT,
+      root_passkey_id TEXT,
+      wallet_provider TEXT,
+      circle_wallet_set_id TEXT,
+      circle_operator_wallet_id TEXT,
+      circle_pocket_wallet_id TEXT,
+      pocket_address TEXT,
+      previous_operator TEXT,
+      operator_rotated_at INTEGER,
+      public_id TEXT,
+      formation_provider TEXT,
+      formation_environment TEXT,
+      ein_real TEXT,
+      formation_filed_at INTEGER,
+      formation_filing_number TEXT,
+      oa_manifest_version INTEGER,
+      oa_manifest_anchored_hash TEXT,
+      oa_manifest_pending_hash TEXT,
+      oa_amendment_executable_at INTEGER,
+      oa_manifest_pending_version INTEGER,
+      hedera_account_id TEXT,
+      hedera_agent_public_key TEXT,
+      hedera_guardian_public_key TEXT,
+      hedera_linked_at INTEGER,
+      hedera_agent_id TEXT,
+      hedera_register_tx TEXT,
+      uaid TEXT,
+      scheduled_policy_json TEXT,
+      company_id TEXT
+    );`,
   idx_entities_agent_id: "CREATE INDEX IF NOT EXISTS idx_entities_agent_id ON entities(agent_id);",
   // countEntitiesForNullifier + listEntities both filter on the owning tenant; without this
   // they scan the whole table, and /world-id/me runs on every authenticated page view.
@@ -1093,8 +1124,8 @@ const ENTITIES_DDL = tableDefinition(ENTITIES_STATEMENTS);
 /**
  * THE DOCUMENTS' INDEX (`documents`): one row per legal document, hash-pinned, whose bytes the
  * document store holds. The table was first only reserved; the columns after `created_at` came
- * one build at a time, each by a guarded ADD COLUMN in `migrate`, and are written here as SQLite
- * writes an added column (see `OLDER_TABLE_DDL`). Its three indexes stand on those columns, so
+ * one build at a time, each by a guarded ADD COLUMN in `migrate`, and are written here in the order
+ * those run, one a line (see `OLDER_TABLE_DDL`). Its three indexes stand on those columns, so
  * `migrate` makes them after the company re-key, which adds the last of them.
  */
 const DOCUMENTS_STATEMENTS = {
@@ -1103,8 +1134,18 @@ const DOCUMENTS_STATEMENTS = {
       id         TEXT PRIMARY KEY,
       oa_hash    TEXT,
       path       TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    , entity_key TEXT, doc_type TEXT, sha256 TEXT, content_type TEXT, size INTEGER, provider_doc_id TEXT, source TEXT NOT NULL DEFAULT 'provider', expires_at INTEGER, bytes_deleted_at INTEGER, company_id TEXT);`,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      entity_key TEXT,
+      doc_type TEXT,
+      sha256 TEXT,
+      content_type TEXT,
+      size INTEGER,
+      provider_doc_id TEXT,
+      source TEXT NOT NULL DEFAULT 'provider',
+      expires_at INTEGER,
+      bytes_deleted_at INTEGER,
+      company_id TEXT
+    );`,
   idx_documents_company_provider:
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_company_provider ON documents(company_id, provider_doc_id);",
   idx_documents_entity: "CREATE INDEX IF NOT EXISTS idx_documents_entity ON documents(entity_key);",
@@ -1177,12 +1218,13 @@ const WORLD_USAGE_DDL = tableDefinition(WORLD_USAGE_STATEMENTS);
  * that column exists. So no statement is written twice, and the definition and the migration
  * cannot drift apart.
  *
- * A column a fresh database gets from a guarded ADD COLUMN is written into the table's text as
- * SQLite writes it there: `, name TYPE` before the closing bracket, exactly as its ADD COLUMN
- * writes it, in the order those run. The definition is then, character for character, the text a
- * fresh database has always stored. Every character of a table's text, a comment inside it
- * included, is part of what the database stores: an edit to any of it but its spacing makes every
- * database differ from its definition.
+ * A column a fresh database gets from a guarded ADD COLUMN is written into the table's text after
+ * the columns before it, one a line, exactly as its ADD COLUMN names it (`name TYPE`), in the
+ * order those run. A database that got the column by the ADD COLUMN stores it as SQLite writes an
+ * added column (`, name TYPE` before the closing bracket): the two texts differ only in spacing,
+ * which the comparison ignores (`normalizeSchemaSql`), so neither is rebuilt for it. Every
+ * character of a table's text, a comment inside it included, is part of what the database stores:
+ * an edit to any of it but its spacing makes every database differ from its definition.
  *
  * `prelude` is what a definition needs to exist before it runs alone in an empty database. None of
  * the seven needs one: a foreign key may name a table that does not exist yet, and the one table
@@ -4736,9 +4778,9 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     // stay.
     //
     // The rule for every later build. Any ALTER TABLE on one of these tables comes before these
-    // steps, and its column is also written into the table's definition, last, as SQLite writes an
-    // added column there; a column missing from the definition would stop every start on every
-    // database. A new index or table rule on one of them is a named statement of its
+    // steps, and its column is also written into the table's definition, last, on a line of its
+    // own, as its ALTER names it; a column missing from the definition would stop every start on
+    // every database. A new index or table rule on one of them is a named statement of its
     // `<T>_STATEMENTS`, with its own run site in `migrate` after the ALTER of every column it names.
     rebuiltWhen("companies", alignOlderTable(db, "companies"));
     after("aligned_companies");

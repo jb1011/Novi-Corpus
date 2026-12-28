@@ -24,16 +24,56 @@ CREATE TABLE entities (
       bind_tx_hash    TEXT,
       fund_tx_hash    TEXT,
       created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    , per_tx_cap TEXT, trust_policy TEXT, root_passkey_id TEXT, wallet_provider TEXT, circle_wallet_set_id TEXT, circle_operator_wallet_id TEXT, circle_pocket_wallet_id TEXT, pocket_address TEXT, previous_operator TEXT, operator_rotated_at INTEGER, public_id TEXT, formation_provider TEXT, formation_environment TEXT, ein_real TEXT, formation_filed_at INTEGER, formation_filing_number TEXT, oa_manifest_version INTEGER, oa_manifest_anchored_hash TEXT, oa_manifest_pending_hash TEXT, oa_amendment_executable_at INTEGER, oa_manifest_pending_version INTEGER, hedera_account_id TEXT, hedera_agent_public_key TEXT, hedera_guardian_public_key TEXT, hedera_linked_at INTEGER, hedera_agent_id TEXT, hedera_register_tx TEXT, uaid TEXT, scheduled_policy_json TEXT, company_id TEXT);
+      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      per_tx_cap TEXT,
+      trust_policy TEXT,
+      root_passkey_id TEXT,
+      wallet_provider TEXT,
+      circle_wallet_set_id TEXT,
+      circle_operator_wallet_id TEXT,
+      circle_pocket_wallet_id TEXT,
+      pocket_address TEXT,
+      previous_operator TEXT,
+      operator_rotated_at INTEGER,
+      public_id TEXT,
+      formation_provider TEXT,
+      formation_environment TEXT,
+      ein_real TEXT,
+      formation_filed_at INTEGER,
+      formation_filing_number TEXT,
+      oa_manifest_version INTEGER,
+      oa_manifest_anchored_hash TEXT,
+      oa_manifest_pending_hash TEXT,
+      oa_amendment_executable_at INTEGER,
+      oa_manifest_pending_version INTEGER,
+      hedera_account_id TEXT,
+      hedera_agent_public_key TEXT,
+      hedera_guardian_public_key TEXT,
+      hedera_linked_at INTEGER,
+      hedera_agent_id TEXT,
+      hedera_register_tx TEXT,
+      uaid TEXT,
+      scheduled_policy_json TEXT,
+      company_id TEXT
+    );
 CREATE INDEX idx_entities_agent_id ON entities(agent_id);
 CREATE INDEX idx_entities_owner_tenant ON entities(owner_tenant_id);
 CREATE TABLE documents (
       id         TEXT PRIMARY KEY,
       oa_hash    TEXT,
       path       TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    , entity_key TEXT, doc_type TEXT, sha256 TEXT, content_type TEXT, size INTEGER, provider_doc_id TEXT, source TEXT NOT NULL DEFAULT 'provider', expires_at INTEGER, bytes_deleted_at INTEGER, company_id TEXT);
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      entity_key TEXT,
+      doc_type TEXT,
+      sha256 TEXT,
+      content_type TEXT,
+      size INTEGER,
+      provider_doc_id TEXT,
+      source TEXT NOT NULL DEFAULT 'provider',
+      expires_at INTEGER,
+      bytes_deleted_at INTEGER,
+      company_id TEXT
+    );
 CREATE TABLE events (
       id              INTEGER PRIMARY KEY AUTOINCREMENT,
       idempotency_key TEXT NOT NULL,
@@ -447,8 +487,9 @@ CREATE TABLE formation_payments (
       attempt     INTEGER NOT NULL DEFAULT 0,
       refund_tx_hash TEXT,
       created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    , quote_payer TEXT);
+      updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      quote_payer TEXT
+    );
 CREATE UNIQUE INDEX idx_formation_payments_one_live
       ON formation_payments(company_id, product) WHERE status IN ('quoted','settling');
 CREATE INDEX idx_formation_payments_company
@@ -2100,6 +2141,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798382537797');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798382537797');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798382537815');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798457517366');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798457517366');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798457517377');
