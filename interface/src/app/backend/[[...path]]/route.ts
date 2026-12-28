@@ -8,6 +8,7 @@ import {
   CALLER_HEADER,
   callerSecret,
   platformCallerAddress,
+  platformSetsTheAddress,
   signCaller,
 } from "../../../lib/callerHop";
 import { budgetMs } from "../../../lib/api/budgets";
@@ -59,14 +60,21 @@ async function proxy(
   // `x-novi-caller` that can go upstream is the one signed here, and `x-forwarded-for` never goes
   // upstream at all: the platform's is read, never forwarded.
   //
-  // The secret is read on every request, so in production a missing one fails the request as a
-  // missing backend address does (`apiTarget`). With no secret outside production, or no address
-  // from the platform (a local run), no header is sent and the API takes the caller to be the
-  // address its own reverse proxy wrote.
+  // The address is signed only on the host that is known to write it (`platformSetsTheAddress`:
+  // Vercel, where `VERCEL` is `1`). Anywhere else nothing overwrites the headers it is read from,
+  // so a browser could choose the address that gets signed.
+  //
+  // The secret and the host's setting are read on every request, so in production a missing
+  // secret fails the request as a missing backend address does (`apiTarget`), on any host. With no
+  // secret outside production, off that host (a local run), or with no address from the platform,
+  // no header is sent and the API takes the caller to be the address its own reverse proxy wrote.
+  // The host's setting is handed over by itself: `process.env` declares no `VERCEL`.
   const secret = callerSecret(process.env);
-  const visitor = platformCallerAddress(req.headers);
-  if (secret !== null && visitor !== null) {
-    headers.set(CALLER_HEADER, signCaller(visitor, secret, Math.floor(Date.now() / 1000)));
+  if (secret !== null && platformSetsTheAddress({ VERCEL: process.env.VERCEL })) {
+    const visitor = platformCallerAddress(req.headers);
+    if (visitor !== null) {
+      headers.set(CALLER_HEADER, signCaller(visitor, secret, Math.floor(Date.now() / 1000)));
+    }
   }
 
   const init: RequestInit = { method: req.method, headers };

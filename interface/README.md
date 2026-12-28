@@ -31,7 +31,9 @@ which visitor is calling: it signs the visitor's address and sends it in the
 and it must be the same value the API holds in its own `WEBSITE_CALLER_SECRET`. In
 production the proxy refuses to run without it, as it does without `API_PROXY_TARGET`: every
 request through it fails. Unset in development, the proxy sends no such header. Never commit
-it.
+it. The proxy signs an address only on Vercel, where the platform writes the visitor's address
+and `VERCEL` is `1` (the project must expose its system environment variables); anywhere else,
+a local run included, no such header is sent, whatever the secret.
 
 Other env vars (all optional, sensible testnet defaults in `src/lib/chain.ts` and
 `src/lib/api/config.ts`): `NEXT_PUBLIC_CHAIN_ID`, `NEXT_PUBLIC_ARC_RPC_URL`,

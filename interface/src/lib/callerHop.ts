@@ -19,7 +19,9 @@ import { isIP } from "node:net";
  * header had not been sent.
  *
  * A browser cannot choose this header: the proxy builds its outgoing headers from an allowlist
- * (`./proxyHeaders`) that does not name it, and it never forwards `x-forwarded-for` at all.
+ * (`./proxyHeaders`) that does not name it, and it never forwards `x-forwarded-for` at all. Nor
+ * can it choose the address in it: the proxy signs only on the host that writes the address
+ * headers itself (`platformSetsTheAddress`).
  *
  * Neither the secret nor the address is ever logged, or put in an error.
  *
@@ -36,6 +38,21 @@ const SIGNED_TAG = "novi-caller-v1";
 const SECRET_HEX = /^[0-9a-fA-F]{64}$/;
 /** The platform's own header first, then the general one. */
 const PLATFORM_HEADERS = ["x-vercel-forwarded-for", "x-forwarded-for"] as const;
+
+/**
+ * Whether the website runs on the host that is known to set the visitor's address: Vercel, where
+ * the platform's own system setting `VERCEL` is `1` at run time (when the project exposes its
+ * system environment variables). Exactly `"1"`: any other value, or none, is `false`.
+ *
+ * There the platform writes `x-vercel-forwarded-for` and `x-forwarded-for` itself. Anywhere else
+ * nothing overwrites them (and Next's own server fills `x-forwarded-for` from the socket when it is
+ * absent), so a browser could choose the address that gets signed. The proxy therefore signs only
+ * when this is `true`, and otherwise sends no `x-novi-caller`, as when the platform gives no
+ * address.
+ */
+export function platformSetsTheAddress(env: { VERCEL?: string }): boolean {
+  return env.VERCEL === "1";
+}
 
 /**
  * The visitor's address as the platform gives it: the last non-empty entry of

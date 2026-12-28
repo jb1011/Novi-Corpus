@@ -241,3 +241,9 @@ test("the route file calls signCaller", () => {
   const route = readFileSync(PROXY_ROUTE, "utf8");
   expect(route).toMatch(/\bsignCaller\(/);
 });
+
+test("the route file signs only on the host that is known to set the address", () => {
+  // Off that host a browser could choose the address that gets signed.
+  const route = readFileSync(PROXY_ROUTE, "utf8");
+  expect(route).toMatch(/\bplatformSetsTheAddress\(\{\s*VERCEL:\s*process\.env\.VERCEL\s*\}\)/);
+});
