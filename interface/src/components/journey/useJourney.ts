@@ -1,0 +1,111 @@
+"use client";
+
+import { useEffect, useReducer, useRef, useState } from "react";
+import { journeyAt } from "@/lib/journey/samples";
+import { createSampleServer } from "@/lib/journey/sampleServer";
+import { sampleWalk } from "@/lib/journey/sampleWalk";
+import {
+  newJourney,
+  type JourneyEvent,
+  type JourneyState,
+  type Screen,
+} from "@/lib/journey/state";
+import { advance, goNext, goTo } from "@/lib/journey/steps";
+import { save } from "@/lib/journey/storage";
+
+type Action =
+  | { do: "event"; event: JourneyEvent }
+  | { do: "go"; screen: Screen }
+  | { do: "next" }
+  /** The preview puts the founder somewhere else. */
+  | { do: "open"; state: JourneyState };
+
+function reduce(state: JourneyState, action: Action): JourneyState {
+  switch (action.do) {
+    case "event":
+      return advance(state, action.event);
+    case "go":
+      return goTo(state, action.screen);
+    case "next":
+      return goNext(state);
+    case "open":
+      return action.state;
+  }
+}
+
+/** How often the page asks how the filing and the agent stand. */
+const ASK_EVERY = 1000;
+
+export function useJourney(initial: JourneyState) {
+  const [state, act] = useReducer(reduce, initial);
+  const [{ server, controls }] = useState(() => createSampleServer(initial));
+  const [busy, setBusy] = useState(false);
+  const [paymentFailed, setPaymentFailed] = useState(false);
+  /** An answer that arrives after the founder went somewhere else is dropped. */
+  const turn = useRef(0);
+
+  useEffect(() => save(state), [state]);
+
+  const waiting = state.paymentReference !== null && !state.live;
+  useEffect(() => {
+    if (!waiting) return;
+    let asking = true;
+    const timer = setInterval(async () => {
+      const [filing, answer] = await Promise.all([server.readFiling(), server.readAgentAnswer()]);
+      if (!asking) return;
+      act({ do: "event", event: { type: "filing", ...filing } });
+      if (answer) act({ do: "event", event: { type: "agentAnswered", wallet: answer.wallet } });
+    }, ASK_EVERY);
+    return () => {
+      asking = false;
+      clearInterval(timer);
+    };
+  }, [waiting, server]);
+
+  async function giveSample() {
+    const mine = ++turn.current;
+    setBusy(true);
+    setPaymentFailed(false);
+    for await (const step of sampleWalk(state, server, controls)) {
+      if (turn.current !== mine) return;
+      if (step.kind === "event") act({ do: "event", event: step.event });
+      else setPaymentFailed(true);
+    }
+    if (turn.current === mine) setBusy(false);
+  }
+
+  function leaveTurn() {
+    turn.current++;
+    setBusy(false);
+    setPaymentFailed(false);
+  }
+
+  function open(next: JourneyState) {
+    leaveTurn();
+    controls.match(next);
+    act({ do: "open", state: next });
+  }
+
+  return {
+    state,
+    busy,
+    paymentFailed,
+    controls,
+    send: (event: JourneyEvent) => act({ do: "event", event }),
+    go: (screen: Screen) => {
+      leaveTurn();
+      act({ do: "go", screen });
+    },
+    next: () => {
+      leaveTurn();
+      act({ do: "next" });
+    },
+    giveSample,
+    /** The preview's jump keeps the name the founder typed. */
+    jump: (screen: Screen) =>
+      open(journeyAt(screen, { ...newJourney(), agentName: state.agentName })),
+    startOver: () => open(newJourney()),
+  };
+}
+
+export type JourneyActions = ReturnType<typeof useJourney>;

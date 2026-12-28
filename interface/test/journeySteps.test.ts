@@ -1,0 +1,203 @@
+/** The journey's path: the order, what is open, what is locked and why, and where a founder who
+ *  comes back lands. */
+import { describe, expect, test } from "vitest";
+import { lockOf } from "@/lib/journey/locks";
+import { journeyAt, sampleAnswer } from "@/lib/journey/samples";
+import {
+  SCREENS,
+  applyEvent,
+  newJourney,
+  type JourneyState,
+  type Screen,
+} from "@/lib/journey/state";
+import {
+  canOpen,
+  chapterOf,
+  goNext,
+  goTo,
+  isDone,
+  isStill,
+  landing,
+  openScreen,
+  pathOf,
+  placeInStep,
+  previousScreen,
+} from "@/lib/journey/steps";
+import { LOCKS } from "@/lib/journey/words";
+
+const after = (state: JourneyState, screen: Screen): JourneyState =>
+  sampleAnswer(screen).reduce(applyEvent, state);
+const stepIn = (state: JourneyState, step: string) =>
+  pathOf(state)
+    .flatMap(({ steps }) => steps)
+    .find((s) => s.step === step)!;
+
+describe("the main line", () => {
+  test("goes from the arrival to the end, one answer at a time, in the decided order", () => {
+    let state = newJourney();
+    const seen: Screen[] = [];
+    for (let i = 0; i < SCREENS.length; i++) {
+      seen.push(state.screen);
+      state = goNext(after(state, state.screen));
+    }
+    expect(seen).toEqual([...SCREENS]);
+    expect(state.screen).toBe("live");
+  });
+
+  test("every screen that asks for something is locked with a reason until it is answered", () => {
+    const free: Screen[] = ["arrive", "receipt", "live"];
+    // The end of chapter one is open once the account is made, which the save screen did.
+    const saved: Screen[] = ["built"];
+    for (const screen of SCREENS) {
+      const state = journeyAt(screen);
+      if (free.includes(screen) || saved.includes(screen)) {
+        expect(lockOf(state), screen).toBeNull();
+        continue;
+      }
+      expect(lockOf(state), screen).toMatch(/\.$/);
+      expect(goNext(state).screen, screen).toBe(screen);
+      expect(lockOf(after(state, screen)), screen).toBeNull();
+    }
+  });
+
+  test("a name of spaces is no name", () => {
+    const state = applyEvent({ ...newJourney(), screen: "name" }, { type: "agentName", value: "  " });
+    expect(lockOf(state)).toBe(LOCKS.name);
+  });
+});
+
+describe("saving", () => {
+  test("Later opens the company, and holds only until the end of chapter one", () => {
+    const save = applyEvent(journeyAt("save"), { type: "saveLater" });
+    expect(goNext(save).screen).toBe("hasCompany");
+    const built = { ...applyEvent({ ...journeyAt("built"), account: null }, { type: "saveLater" }) };
+    expect(lockOf(built)).toBe(LOCKS.built);
+    expect(canOpen(built, "person")).toBe(false);
+    expect(stepIn(built, "you").state).toEqual({ kind: "notYet", after: "save" });
+    expect(goNext(after(built, "built")).screen).toBe("person");
+  });
+});
+
+describe("the Charter", () => {
+  test("an answer changed after the reading asks for another reading", () => {
+    const read = after(journeyAt("review"), "review");
+    expect(canOpen(read, "checkout")).toBe(true);
+    const changed = applyEvent(read, { type: "agentDoes", value: "Sells maps" });
+    expect(lockOf(changed)).toBe(LOCKS.charterChanged);
+    expect(canOpen(changed, "checkout")).toBe(false);
+    expect(lockOf(applyEvent(changed, { type: "charterRead" }))).toBeNull();
+  });
+});
+
+describe("the payment", () => {
+  test("closes everything before it", () => {
+    const paid = after(journeyAt("checkout"), "checkout");
+    for (const screen of SCREENS.slice(0, SCREENS.indexOf("receipt")))
+      expect(canOpen(paid, screen), screen).toBe(false);
+    expect(goNext(paid).screen).toBe("receipt");
+    expect(goTo(paid, "kit")).toBe(paid);
+  });
+
+  test("nothing is filed and no agent answers before it", () => {
+    const state = journeyAt("review");
+    const filed = applyEvent(state, { type: "filing", stage: "filed", name: "X", number: "1" });
+    expect(filed).toBe(state);
+    expect(applyEvent(state, { type: "agentAnswered", wallet: "0x1" })).toBe(state);
+  });
+
+  test("a failed payment leaves the founder on the payment", () => {
+    const state = journeyAt("checkout");
+    expect(goNext(state).screen).toBe("checkout");
+    expect(openScreen(state)).toBe("checkout");
+  });
+});
+
+describe("the wait", () => {
+  const waiting = journeyAt("wait");
+  const answered = applyEvent(waiting, { type: "agentAnswered", wallet: "0x1" });
+  const written = applyEvent(answered, { type: "walletWritten" });
+  const filed = applyEvent(written, { type: "filing", stage: "filed", name: "X", number: "1" });
+
+  test("says who it is on", () => {
+    expect(stepIn(waiting, "connect").state).toEqual({ kind: "waiting", on: "agent" });
+    expect(stepIn(answered, "connect").state).toEqual({ kind: "waiting", on: "you" });
+    expect(stepIn(written, "connect").state).toEqual({ kind: "waiting", on: "wyoming" });
+    expect(stepIn(filed, "connect").state).toEqual({ kind: "done" });
+  });
+
+  test("needs both the filing and the agent, in either order", () => {
+    expect(canOpen(written, "sign")).toBe(false);
+    const filedFirst = applyEvent(waiting, { type: "filing", stage: "filed", name: "X", number: "1" });
+    expect(canOpen(filedFirst, "sign")).toBe(false);
+    expect(canOpen(filed, "sign")).toBe(true);
+  });
+
+  test("a stage never goes back, and the same reading twice changes nothing", () => {
+    const back = applyEvent(filed, { type: "filing", stage: "inProgress", name: null, number: null });
+    expect(back).toBe(filed);
+    expect(applyEvent(answered, { type: "agentAnswered", wallet: "0x1" })).toBe(answered);
+  });
+
+  test("another wallet from the agent asks for another approval", () => {
+    const again = applyEvent(written, { type: "agentAnswered", wallet: "0x2" });
+    expect(again.walletWritten).toBe(false);
+  });
+});
+
+describe("the path", () => {
+  test("three chapters, seven steps, and only the open step can be opened at the start", () => {
+    const path = pathOf({ ...newJourney(), screen: "name" });
+    expect(path.map(({ steps }) => steps.length)).toEqual([2, 3, 2]);
+    const steps = path.flatMap((chapter) => chapter.steps);
+    expect(steps.filter(({ opens }) => opens !== null).map(({ step }) => step)).toEqual(["agent"]);
+    expect(steps.filter(({ current }) => current).map(({ step }) => step)).toEqual(["agent"]);
+    expect(steps[1].state).toEqual({ kind: "notYet", after: "agent" });
+  });
+
+  test("a step fills by the share of its questions that are answered", () => {
+    expect(stepIn(journeyAt("may"), "agent").share).toBe(0.5);
+    expect(stepIn(journeyAt("hasCompany"), "agent").share).toBe(1);
+  });
+
+  test("a finished journey is done from end to end, and opens nothing but its end", () => {
+    const live = journeyAt("live");
+    expect(pathOf(live).map(({ done, steps }) => done === steps.length)).toEqual([true, true, true]);
+    expect(SCREENS.filter((screen) => canOpen(live, screen))).toEqual(["live"]);
+  });
+
+  test("Back is offered where the screen before can still be opened", () => {
+    expect(previousScreen(newJourney())).toBeNull();
+    expect(previousScreen(journeyAt("does"))).toBe("name");
+    expect(previousScreen(journeyAt("receipt"))).toBeNull();
+    expect(previousScreen(journeyAt("sign"))).toBe("wait");
+  });
+
+  test("a founder who comes back lands where they were, or on their open step", () => {
+    expect(landing(journeyAt("kit")).screen).toBe("kit");
+    expect(landing({ ...newJourney(), screen: "sign" }).screen).toBe("name");
+    expect(landing({ ...journeyAt("wait"), screen: "kit" }).screen).toBe("wait");
+  });
+
+  test("the places inside a step, and the chapter of each screen", () => {
+    expect(placeInStep("may")).toEqual({ at: 3, of: 4 });
+    expect(placeInStep("kit")).toBeNull();
+    expect(placeInStep("built")).toBeNull();
+    expect([chapterOf("arrive"), chapterOf("kit"), chapterOf("live")]).toEqual([
+      "build",
+      "official",
+      "life",
+    ]);
+  });
+
+  test("nothing moves on the review, the payment and the signature, and only there", () => {
+    expect(SCREENS.filter(isStill)).toEqual(["review", "checkout", "sign"]);
+  });
+
+  test("a sample opened on any screen is a state the founder can be in", () => {
+    for (const screen of SCREENS) {
+      const state = journeyAt(screen);
+      expect(landing(state).screen, screen).toBe(screen);
+      expect(isDone(state, "arrive")).toBe(true);
+    }
+  });
+});

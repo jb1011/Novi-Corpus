@@ -1,0 +1,91 @@
+"use client";
+
+import { useState, useSyncExternalStore } from "react";
+import { newJourney, type JourneyState } from "@/lib/journey/state";
+import { isStill, screenIndex } from "@/lib/journey/steps";
+import { readSaved } from "@/lib/journey/storage";
+import { CARD, PATH } from "@/lib/journey/words";
+import { BodyCard, CardStrip, WhatIsPublic, leanTowards } from "./BodyCard";
+import { Backdrop } from "./Engraving";
+import { FoldedPath, Path } from "./Path";
+import { ArriveScreen } from "./screens/ArriveScreen";
+import { EmptyScreen } from "./screens/EmptyScreen";
+import { NameScreen } from "./screens/NameScreen";
+import { Sheet } from "./Sheet";
+import { Mover, Stage } from "./Stage";
+import { TopBar } from "./TopBar";
+import { useJourney, type JourneyActions } from "./useJourney";
+
+/** `/journey`. What the founder made is in the browser, so the server draws an empty page and the
+ *  journey opens once the browser has it. */
+export function Journey() {
+  const inBrowser = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+  return inBrowser ? <JourneyRoom /> : <div className="journey" aria-hidden="true" />;
+}
+
+function ScreenOf({ journey }: { journey: JourneyActions }) {
+  switch (journey.state.screen) {
+    case "arrive":
+      return <ArriveScreen journey={journey} />;
+    case "name":
+      return <NameScreen journey={journey} />;
+    default:
+      return <EmptyScreen journey={journey} />;
+  }
+}
+
+/** The three things that stay on the page: the path, the question, the card. */
+export function JourneyRoom({ initial }: { initial?: JourneyState }) {
+  const [start] = useState(() => initial ?? readSaved() ?? newJourney());
+  const journey = useJourney(start);
+  const { state } = journey;
+  const layout = state.screen === "arrive" ? "arrive" : "flow";
+
+  return (
+    <div
+      className="journey"
+      data-layout={layout}
+      data-still={isStill(state.screen)}
+      onPointerMove={layout === "arrive" ? leanTowards : undefined}
+    >
+      <TopBar journey={journey} />
+      <main className="j-room">
+        {layout === "flow" && (
+          <>
+            <nav className="j-rail" aria-label={PATH.heading}>
+              <Path state={state} onOpen={journey.go} />
+            </nav>
+            <FoldedPath state={state} onOpen={journey.go} />
+          </>
+        )}
+        <Stage screen={state.screen}>
+          <ScreenOf journey={journey} />
+        </Stage>
+        <aside className="j-side" aria-label={CARD.heading}>
+          <Backdrop notch={screenIndex(state.screen)} />
+          <Mover at={layout} className="j-side-in">
+            <BodyCard state={state} onOpen={journey.go} />
+          </Mover>
+          {layout === "flow" && <WhatIsPublic />}
+        </aside>
+      </main>
+      {layout === "flow" && (
+        <Sheet
+          side="bottom"
+          label={CARD.heading}
+          openLabel={CARD.open}
+          closeLabel={CARD.close}
+          className="j-strip"
+          trigger={<CardStrip state={state} />}
+        >
+          <BodyCard state={state} onOpen={journey.go} />
+          <WhatIsPublic />
+        </Sheet>
+      )}
+    </div>
+  );
+}
