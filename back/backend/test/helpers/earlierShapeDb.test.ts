@@ -1,6 +1,6 @@
 /**
- * The databases of three earlier builds (`earlierShapeDb`) and the rows of every kind each could
- * hold (`seedEarlierShape`).
+ * The databases of three earlier builds and of a database with history (`earlierShapeDb`) and the
+ * rows of every kind each could hold (`seedEarlierShape`).
  *
  * A shape's database holds what its file holds: every `sql` of `sqlite_master` in rowid order and
  * every `meta` row, written back the way `scripts/dump-schema.mts` writes them, give the file byte
@@ -132,7 +132,9 @@ describe.each(EARLIER_SHAPES)("the shape at %s", (shape) => {
         "world_id_exception_changes.address": 1,
       });
     expect(s.presenceCheck === null).toBe(shape !== "6470356c");
-    expect(s.omitted.length).toBe({ fd12acea: 1, c51924dd: 2, "6470356c": 0 }[shape]);
+    expect(s.omitted.length).toBe(
+      { fd12acea: 1, c51924dd: 2, "6470356c": 0, "fd12acea-box": 1 }[shape],
+    );
 
     // A, in the spelling each table keeps: checksummed, or lower case.
     const spellings = (

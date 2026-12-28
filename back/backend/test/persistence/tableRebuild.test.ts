@@ -536,7 +536,7 @@ describe("rebuildTable", () => {
       }
     });
 
-    test("no foreign key of the three earlier shapes has an action, so the guard refuses no rebuild of this plan", () => {
+    test("no foreign key of the earlier shapes has an action, so the guard refuses no rebuild of this plan", () => {
       for (const shape of EARLIER_SHAPES) {
         const earlier = earlierShapeDb(shape);
         try {

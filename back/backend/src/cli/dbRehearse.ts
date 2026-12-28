@@ -22,7 +22,10 @@ import { operatorConfig, print, refuse } from "./operator";
  *    database of this build stores, compared as the earlier-shape tests compare them (a table's
  *    or an index's text normalised, `normalizeSchemaSql`; a trigger's exact), each with where it
  *    stands: `both` (another text), `copy` (only the copy has it) or `fresh` (only a fresh
- *    database has it);
+ *    database has it); the tables of `notOurs` aside;
+ *  - `notOurs`: the tables of Litestream, the backup service (`NOT_OURS_PREFIX`), that the copy
+ *    holds, by name. They are not compared as schema; their rows are counted in `tables` and their
+ *    content compared in `contentKept`, as every other table's;
  *  - `contentKept`: per table the copy had before but `meta`, rebuilt or not, the columns it
  *    compared, a digest of their values `before` and `after`, and the columns it `dropped` on
  *    purpose. A column of before is kept under its own name (its rowid among them, where it has
@@ -49,22 +52,37 @@ import { operatorConfig, print, refuse } from "./operator";
  * of the schema differs, when a table's kept content differs, when an account id has no
  * account, when the foreign key check finds a row, when the integrity check is not `ok`, or when
  * the second run wrote. The rows of `meta` are reported and not compared: a healthy run adds a
- * key there for each one-shot step it takes. `valuesNotAnId` is reported and does not fail.
+ * key there for each one-shot step it takes. `valuesNotAnId` and `notOurs` are reported and do not
+ * fail.
  *
  * The copy is changed: that is the point, and why the command refuses, before it opens anything,
  * the path of the deployment's own database (`cfg.dbPath`, or another name for the same file). It
  * writes nothing else and never opens the live database.
  *
- * GOING BACK. A start of this build that fails leaves the file as it was: `migrate` changes the
- * schema in one transaction, so a failed start leaves the earlier shape whole. Once this build has
- * started on the deployment's file, going back is the earlier build on the copy taken before the
- * deploy, never the earlier build on the migrated file: what was written since the deploy is lost.
+ * GOING BACK. A start of this build that fails undoes `migrate`'s one transaction. On a database
+ * the builds before this one made, that transaction holds every change this build makes, so a
+ * failed start leaves the earlier shape whole; a column that a still older database gains before
+ * the transaction (a guarded ADD COLUMN) stays. Once this build has started on the deployment's
+ * file, going back is the earlier build on the copy taken before the deploy, never the earlier
+ * build on the migrated file: what was written since the deploy is lost.
  */
 
 export const LIVE_DATABASE_REFUSAL = "db:rehearse works on a copy: this path is the live database";
 
 /** How many rows, ids or values a list of the report names at most; its count is the whole. */
 const LISTED = 20;
+
+/**
+ * The tables of Litestream, the backup service that runs beside the API: it writes its own tables
+ * (`_litestream_seq`, `_litestream_lock`) into the database file it copies. They are not this
+ * build's: no build defines them and a fresh database never has them, so they are no difference
+ * of the schema, and the report lists them apart (`notOurs`). `migrate` has no business with
+ * them: their rows are still counted and their content still compared.
+ */
+const NOT_OURS_PREFIX = "_litestream_";
+
+/** True for the name of a table of the backup service's own (`NOT_OURS_PREFIX`). */
+const isNotOurs = (table: string): boolean => table.startsWith(NOT_OURS_PREFIX);
 
 /** One object of the schema whose stored text differs from a fresh database's. */
 export interface SchemaDifference {
@@ -85,6 +103,8 @@ export type RehearsalReport = {
   tables: Record<string, { before?: number; after?: number }>;
   rebuilt: string[];
   schemaDiffers: SchemaDifference[];
+  /** The tables of the backup service's own the copy holds, by name (`NOT_OURS_PREFIX`). */
+  notOurs: string[];
   contentKept: Record<
     string,
     { columns: string[]; dropped: string[]; before: string; after: string }
@@ -508,7 +528,10 @@ function rehearseAgainst(
   const report: Omit<RehearsalReport, "secondRunWrote"> = {
     tables,
     rebuilt,
-    schemaDiffers: schemaDifferences(db, fresh),
+    schemaDiffers: schemaDifferences(db, fresh).filter(
+      (d) => !(d.type === "table" && isNotOurs(d.name)),
+    ),
+    notOurs: tableNames(db).filter(isNotOurs).sort(),
     contentKept,
     accountsBackfilled: accountsBackfill?.accounts ?? null,
     credentialsWithoutWallet: left?.credentials ?? null,
@@ -553,7 +576,7 @@ export function registerDbRehearseCommand(program: Command): void {
     .command("db:rehearse")
     .argument("<copy>", "a copy of the database file (SQLite's .backup), never the live file")
     .description(
-      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each table's kept columns before and after (meta's aside), the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails leaves the file as it was; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each table's kept columns before and after (meta's aside), the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. notOurs lists the tables of Litestream, the backup service, whose names start with _litestream_: they are not this build's, so they are not compared as schema. Their rows are still counted and their content still compared. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails undoes the migration's one transaction, which holds every change this build makes to a database the builds before it made (a column that a still older database gains before that transaction stays); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
     )
     .action((copy: string) => {
       const cfg = operatorConfig();

@@ -6,11 +6,13 @@
  * (`OLDER_TABLES`) read that way in this one, and it holds the two tables of Litestream, its
  * backup service.
  *
- * Pinned here: the fixture opens to the schema it was read with; the seven differ from a fresh
- * database of `fd12acea`, the build that database ran, in their layout only; the seed writes the
- * same rows on it as on the other shapes, with empty values, binary values and a gap in the row
- * numbers of each of the seven; and what a `migrate` leaves different from a fresh database of
- * this build.
+ * Pinned here: the fixture opens to the objects of `fd12acea` and Litestream's two tables; the
+ * seven differ from a fresh database of `fd12acea`, the build that database ran, in their layout
+ * only; the seed writes the same rows on it as on the other shapes, with empty values, binary
+ * values and a gap in the row numbers of each of the seven; and what a `migrate` leaves different
+ * from a fresh database of this build. The fixture is one of `EARLIER_SHAPES`: that the database
+ * holds exactly the file's rows, written back byte for byte, is pinned for every shape in
+ * `test/helpers/earlierShapeDb.test.ts`.
  */
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -22,7 +24,6 @@ import {
   OLDER_TABLES,
   type SchemaShape,
   earlierShapeDb,
-  earlierShapeSql,
   seedEarlierShape,
 } from "../helpers/earlierShapeDb";
 
@@ -49,13 +50,6 @@ function freshDb(): Database.Database {
   open.push(db);
   migrate(db);
   return db;
-}
-
-/** A value as `dump-schema.mts` writes it. */
-function literal(value: unknown): string {
-  if (value === null) return "NULL";
-  if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
-  throw new Error(`no literal for ${typeof value}`);
 }
 
 /** Every object of the schema, by type and name. */
@@ -112,23 +106,6 @@ describe("the fixture of a database with history", () => {
     expect(box.pragma("integrity_check", { simple: true })).toBe("ok");
   });
 
-  test("holds exactly the file's sqlite_master rows and meta rows: written back the way dump-schema.mts writes them, they give the file byte for byte", () => {
-    const box = shapeDb(BOX_SHAPE);
-    const lines = (
-      box.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").all() as {
-        sql: string;
-      }[]
-    ).map((r) => `${r.sql};`);
-    for (const row of box.prepare("SELECT key, value FROM meta ORDER BY rowid").all() as {
-      key: string;
-      value: string;
-    }[])
-      lines.push(
-        `INSERT INTO meta ("key", "value") VALUES (${literal(row.key)}, ${literal(row.value)});`,
-      );
-    expect(`${lines.join("\n")}\n`).toBe(earlierShapeSql(BOX_SHAPE));
-  });
-
   test("against a fresh database of fd12acea, six of the seven older tables hold the same columns in another order, and companies the same columns in the same order under another stored text", () => {
     const box = shapeDb(BOX_SHAPE);
     const fresh = shapeDb("fd12acea");
@@ -146,7 +123,7 @@ describe("the fixture of a database with history", () => {
   });
 });
 
-describe.each([...EARLIER_SHAPES, BOX_SHAPE])("the seed's older rows on %s", (shape) => {
+describe.each(EARLIER_SHAPES)("the seed's older rows on %s", (shape) => {
   test("the seed commits, with no dangling key and an intact file, and writes the rows it writes on fd12acea into the seven and into events and job_events (on a database with history, into every table)", () => {
     const db = shapeDb(shape);
     const seeded = seedEarlierShape(db);

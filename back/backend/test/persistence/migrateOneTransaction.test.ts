@@ -110,7 +110,7 @@ function copyOf(bytes: Buffer): Database.Database {
   return db;
 }
 
-describe.each([...EARLIER_SHAPES, BOX_SHAPE])("on the shape at %s, seeded", (shape) => {
+describe.each(EARLIER_SHAPES)("on the shape at %s, seeded", (shape) => {
   /** The shape seeded once (a column SQLite fills with its own clock is the same in each copy). */
   let seeded: Buffer;
   /** The seeded shape migrated once, never failed: what every recovered start must equal. */
@@ -171,7 +171,8 @@ describe.each([...EARLIER_SHAPES, BOX_SHAPE])("on the shape at %s, seeded", (sha
     const db = copyOf(seeded);
     try {
       const before = everything(db);
-      // The backfill's own insert fails: the last step, after every rebuild.
+      // The backfill's own insert fails: after the six rebuild steps and the accounts' tables, and
+      // before the seven older tables take their definitions, the steps that come after it.
       const prepare = db.prepare.bind(db);
       vi.spyOn(db, "prepare").mockImplementation(((source: string) => {
         if (/^\s*INSERT INTO accounts \(account_id, origin, created_at\)/.test(source))

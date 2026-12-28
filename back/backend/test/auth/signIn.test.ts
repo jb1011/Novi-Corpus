@@ -384,13 +384,9 @@ describe("on the database of the build before this one, after migrate", () => {
       [seed.legalBodies.draft, seed.legalBodies.linked, seed.legalBodies.abandoned].sort(),
     );
     const companies = (await get("/companies")) as { companies: { companyId: string }[] };
-    const older = seed.older.companies;
-    const olderCompanies = db
-      .prepare("SELECT company_id FROM companies WHERE rowid IN (?, ?, ?)")
-      .pluck()
-      .all(older.empty, older.set, older.afterGap) as string[];
+    const older = seed.older.companyIds;
     expect(companies.companies.map((c) => c.companyId).sort()).toEqual(
-      [seed.company, ...olderCompanies].sort(),
+      [seed.company, older.empty, older.set, older.afterGap].sort(),
     );
     expect(((await get("/api-keys")) as { id: string }[]).map((k) => k.id)).toEqual([
       seed.apiKeys.A.id,

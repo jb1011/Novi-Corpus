@@ -4,9 +4,12 @@ import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { openDatabase } from "../../src/persistence/db";
 
+/** The schema of a database with history, at `fd12acea`. */
+export const BOX_SHAPE = "fd12acea-box" as const;
+
 /**
- * THE SCHEMAS OF THREE EARLIER BUILDS, and rows of every kind each could hold; and the schema of
- * this build, kept for the builds after it.
+ * THE SCHEMAS OF THREE EARLIER BUILDS AND OF A DATABASE WITH HISTORY, and rows of every kind each
+ * could hold; and the schema of this build, kept for the builds after it.
  *
  * `test/fixtures/schema/at-<commit>.sql` is what `migrate` of that commit made in an empty
  * database (`scripts/dump-schema.mts`, run on the commit's own source): every `sql` of
@@ -22,24 +25,22 @@ import { openDatabase } from "../../src/persistence/db";
  * `part-1a` (`THIS_BUILD_SHAPE`) is this build's own schema: it is not one of `EARLIER_SHAPES`,
  * since this build's migrations do not start from it, and the seed has no rows of its shape.
  *
- * `fd12acea-box` (`BOX_SHAPE`) is not a fresh database: it is the schema of a database with
- * history, read on 27 December 2026, with no row of it; its `meta` rows are those of
- * `at-fd12acea.sql`. That database ran `fd12acea` after the builds before it. Its objects are those
- * of `fd12acea` and two tables of Litestream, its backup service, and seven of its tables
- * (`OLDER_TABLES`) got their columns one build at a time, so their columns stand in another order,
- * or their stored text differs, from a fresh database's. Its file has the form `dump-schema.mts`
- * writes, tables first, then indexes, then table rules. The seed fits it. It is not one of
- * `EARLIER_SHAPES` yet.
+ * `fd12acea-box` (`BOX_SHAPE`), the last of `EARLIER_SHAPES`, is not a fresh database: it is the
+ * schema of a database with history, read on 27 December 2026, with no row of it; its `meta` rows
+ * are those of `at-fd12acea.sql`. That database ran `fd12acea` after the builds before it. Its
+ * objects are those of `fd12acea` and two tables of Litestream, its backup service, and seven of
+ * its tables (`OLDER_TABLES`) got their columns one build at a time, so their columns stand in
+ * another order, or their stored text differs, from a fresh database's. Its file has the form
+ * `dump-schema.mts` writes, tables first, then indexes, then table rules. The seed fits it, and
+ * writes on it the rows it writes on `fd12acea`.
  */
-export const EARLIER_SHAPES = ["fd12acea", "c51924dd", "6470356c"] as const;
+export const EARLIER_SHAPES = ["fd12acea", "c51924dd", "6470356c", BOX_SHAPE] as const;
 export type EarlierShape = (typeof EARLIER_SHAPES)[number];
 /** The schema this build's `migrate` makes, as `dump-schema.mts` wrote it. */
 export const THIS_BUILD_SHAPE = "part-1a" as const;
-/** The schema of a database with history, at `fd12acea`. */
-export const BOX_SHAPE = "fd12acea-box" as const;
-/** A shape the fixtures hold: an earlier build's, this build's, or that of a database with
- *  history. */
-export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE | typeof BOX_SHAPE;
+/** A shape the fixtures hold: an earlier build's or that of a database with history
+ *  (`EARLIER_SHAPES`), or this build's. */
+export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE;
 
 /**
  * The seven older tables, in the order the steps that bring them to their definitions run: a
@@ -159,8 +160,11 @@ export interface SeededShape {
   payments: { quoted: string; settled: string };
   entity: string;
   job: string;
-  /** The rows of the seven older tables, per table, by row number (`OlderRows`). */
-  older: Readonly<Record<OlderTable, OlderRows>>;
+  /** The rows of the seven older tables, per table, by row number (`OlderRows`); and the ids of
+   *  the three older companies the seed keeps, by the row each is (the deleted one has none). */
+  older: Readonly<Record<OlderTable, OlderRows>> & {
+    companyIds: { empty: string; set: string; afterGap: string };
+  };
   /** The formation party whose SSN is sealed, and the 64 bytes of its ciphertext. */
   sealedParty: { partyId: string; ssnCiphertext: Buffer };
   /** Each credential's id, with the plain key or code a test presents. */
@@ -185,11 +189,13 @@ export interface SeededShape {
  * into tables and columns the database has: a column it lacks stops the seed rather than being
  * skipped. A legal body is walked through its states by the updates its triggers allow (born
  * `draft`, frozen, reserved, deployed, linked; another abandoned), each move with its event.
- * Every value is fixed: two runs write the same rows. Account ids are kept as each table keeps
- * them: checksummed where the table keeps the session's spelling, lower case where it keeps lower
- * case. Every address is a placeholder and no fixture holds a readable name. Each of the seven
- * older tables (`OLDER_TABLES`) gets the rows `OlderRows` names, with a deleted row between two of
- * them; `events` and `job_events` get rows that point at their entities and jobs.
+ * Every value the seed gives is fixed, so two runs write the same values; a column the seed leaves
+ * to its default time (`CURRENT_TIMESTAMP`) reads the clock, so two runs at another second differ
+ * in that column. Account ids are kept as each table keeps them: checksummed where the table keeps
+ * the session's spelling, lower case where it keeps lower case. Every address is a placeholder and
+ * no fixture holds a readable name. Each of the seven older tables (`OLDER_TABLES`) gets the rows
+ * `OlderRows` names, with a deleted row between two of them; `events` and `job_events` get rows
+ * that point at their entities and jobs.
  */
 export function seedEarlierShape(db: Database.Database): SeededShape {
   const tables = new Set(
@@ -1183,7 +1189,14 @@ export function seedEarlierShape(db: Database.Database): SeededShape {
     payments,
     entity,
     job,
-    older,
+    older: {
+      ...older,
+      companyIds: {
+        empty: olderCompanies.empty,
+        set: olderCompanies.set,
+        afterGap: olderCompanies.afterGap,
+      },
+    },
     sealedParty: { partyId: sealedPartyId, ssnCiphertext },
     apiKeys,
     passkeys,

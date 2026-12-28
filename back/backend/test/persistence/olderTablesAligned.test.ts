@@ -138,7 +138,9 @@ describe("one start on the seeded database with history", () => {
       );
       expect(report.contentKept[table]?.dropped, table).toEqual([]);
     }
-    expect(report.schemaDiffers).toEqual(LITESTREAM);
+    // The backup service's two tables are listed apart: no object of the schema differs.
+    expect(report.schemaDiffers).toEqual([]);
+    expect(report.notOurs).toEqual(LITESTREAM.map((d) => d.name));
   });
 
   test("gives back each row of the seed under its row number, the gap left as it was, the sealed SSN byte for byte, and an entity and a job of no account unchanged", () => {
@@ -185,7 +187,8 @@ describe("one start on the seeded database with history", () => {
 });
 
 describe("where the seven are stored as defined", () => {
-  // The three earlier shapes, named here: the database with history is none of them.
+  // The three earlier shapes made fresh, named here: `EARLIER_SHAPES` holds the database with
+  // history too, which the start rebuilds the seven on.
   test.each(["fd12acea", "c51924dd", "6470356c"] as const)(
     "on the seeded shape at %s, a start rebuilds none of the seven, and each reads as its definition after it",
     (shape) => {
@@ -260,11 +263,15 @@ describe("two connections that start together on one file of the seeded database
     vi.restoreAllMocks();
     vi.spyOn(console, "log").mockImplementation(() => {});
     for (let at = 1; at <= asks; at += 1) {
-      const dir = mkdtempSync(join(tmpdir(), "older-tables-"));
-      const path = seededFile(dir);
-      const first = openDatabase(path);
-      const second = openDatabase(path);
+      let dir: string | undefined;
+      const connections: Database.Database[] = [];
       try {
+        dir = mkdtempSync(join(tmpdir(), "older-tables-"));
+        const path = seededFile(dir);
+        const first = openDatabase(path);
+        connections.push(first);
+        const second = openDatabase(path);
+        connections.push(second);
         const counts = new Map(tablesOf(first).map((t) => [t, countOf(first, t)]));
         // The first connection's start, whole, between two of the second's transactions.
         let asked = 0;
@@ -295,9 +302,8 @@ describe("two connections that start together on one file of the seeded database
         for (const [table, n] of counts)
           if (table !== "meta") expect(countOf(second, table), `at ${at}: ${table}`).toBe(n);
       } finally {
-        first.close();
-        second.close();
-        rmSync(dir, { recursive: true, force: true });
+        for (const db of connections) db.close();
+        if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
       }
     }
   });

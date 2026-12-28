@@ -3806,12 +3806,14 @@ function migrationSpanHasWork(db: Database.Database): boolean {
  * The rebuilds of tables of an earlier shape (`legal_bodies` through `grant_presence_checks`), the
  * accounts' tables, the accounts' backfill and, last, the seven older tables brought to their
  * definitions (`OLDER_TABLE_DDL`) run in ONE IMMEDIATE transaction, with every step between them:
- * a start that fails in any of them leaves the schema and every row as they were, and the next
- * start makes the whole move. The transaction is opened only when a look that takes no write lock
- * finds one of them with something to do (`migrationSpanHasWork`), so a start that finds the
- * database in its shape never waits for another process's write; under the lock each step looks
- * again, and a step another process made in between writes nothing. The ops lines of those steps
- * are written once the transaction has committed.
+ * a start that fails in any of them undoes that transaction. On a database the builds before this
+ * one made, that is every change this build makes; a column that a still older database gains
+ * before the transaction (a guarded ADD COLUMN) stays. The next start makes the whole move. The
+ * transaction is opened only when a look that takes no write lock finds one of them with
+ * something to do (`migrationSpanHasWork`), so a start that finds the database in its shape never
+ * waits for another process's write; under the lock each step looks again, and a step another
+ * process made in between writes nothing. The ops lines of those steps are written once the
+ * transaction has committed.
  */
 export function migrate(db: Database.Database, options: MigrateOptions = {}): MigrationReport {
   db.exec(`
@@ -4561,9 +4563,11 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
   );
   if (!pkCols.includes("revoked_at")) db.exec("ALTER TABLE passkeys ADD COLUMN revoked_at INTEGER");
 
-  // WHERE THE ESCROW OF A DEAD JOB IS. Two columns, added the only way this schema adds one: a
-  // guarded ADD COLUMN, never a rebuild — `jobs` is the table that holds the failed rows whose
-  // budget is still in the contract, and those are the rows this feature exists to repay.
+  // WHERE THE ESCROW OF A DEAD JOB IS. Two columns, added by a guarded ADD COLUMN, which touches
+  // no row: `jobs` is the table that holds the failed rows whose budget is still in the contract,
+  // and those are the rows this feature exists to repay. At the end of the migration's
+  // transaction, a table whose stored text differs from its definition is brought to it by the
+  // checked rebuild (`alignOlderTable`), every row kept.
   //
   // NULL is the right value for every row written before this change: nobody has read the chain
   // for them yet, so "unknown" is the truth, and `listEscrowedUnrefunded` treats NULL and
@@ -4727,8 +4731,9 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     // history got some of their columns one build at a time, each added last, and may store them
     // in another layout than a fresh database's: a table stored otherwise than its definition is
     // rebuilt to it, every row kept under its row number; one stored as defined is left alone. A
-    // column, an index or a table rule its definition does not have stops the start, and the
-    // database stays as it was (`alignOlderTable`).
+    // column, an index or a table rule its definition does not have stops the start
+    // (`alignOlderTable`): the migration's transaction is undone, and the columns added before it
+    // stay.
     //
     // The rule for every later build. Any ALTER TABLE on one of these tables comes before these
     // steps, and its column is also written into the table's definition, last, as SQLite writes an

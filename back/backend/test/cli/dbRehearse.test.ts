@@ -4,8 +4,9 @@
  * JSON object. It exits 1 when a count moved, a key dangles or the file is not intact, and refuses
  * the deployment's own database before it opens anything.
  *
- * The copies are the three earlier shapes (`earlierShapeDb`), seeded (`seedEarlierShape`), written
- * to a file. The live database is the one the configuration names, in its own data directory.
+ * The copies are the earlier shapes (`earlierShapeDb`), the database with history among them,
+ * seeded (`seedEarlierShape`), written to a file. The live database is the one the configuration
+ * names, in its own data directory.
  *
  * And what the rehearsal looks at beyond the counts: the schema against a fresh database's, the
  * kept content of every table but `meta`, the account ids with no account and the values that are no
@@ -29,8 +30,10 @@ import {
 import { buildCli } from "../../src/cli/index";
 import { type MigrationReport, migrate, openDatabase } from "../../src/persistence/db";
 import {
+  BOX_SHAPE,
   EARLIER_SHAPES,
   type EarlierShape,
+  OLDER_TABLES,
   SEED_MS,
   type SeededShape,
   earlierShapeDb,
@@ -131,6 +134,13 @@ const REBUILT = [
   "grant_presence_checks",
 ];
 
+/** What `migrate` rebuilds on the seeded database with history, in its order: the five it rebuilds
+ *  on the shape at fd12acea, then the seven older tables. */
+const REBUILT_ON_THE_BOX = [...REBUILT.slice(0, 5), ...OLDER_TABLES];
+
+/** The backup service's own tables, which only the database with history holds. */
+const LITESTREAM = ["_litestream_lock", "_litestream_seq"];
+
 /** The accounts the backfill opens on a seeded shape: A, B and C, and E where the shape has it. */
 const accountsOf = (seeded: SeededShape): number => (seeded.worldNullifiers.E === null ? 3 : 4);
 
@@ -146,6 +156,7 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
       "tables",
       "rebuilt",
       "schemaDiffers",
+      "notOurs",
       "contentKept",
       "accountsBackfilled",
       "credentialsWithoutWallet",
@@ -157,9 +168,15 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
       "secondRunWrote",
     ]);
     // The six tables this build rebuilds, in the order `migrate` rebuilds them: those the shape
-    // holds. A shape without the presence checks gets that table new, in its lasting shape.
-    expect(report.rebuilt).toEqual(REBUILT.filter((t) => !tablesNewTo(shape).includes(t)));
-    expect(report.rebuilt).toHaveLength(shape === "6470356c" ? 6 : 5);
+    // holds. A shape without the presence checks gets that table new, in its lasting shape. On the
+    // database with history, the seven older tables after them.
+    expect(report.rebuilt).toEqual([
+      ...REBUILT.filter((t) => !tablesNewTo(shape).includes(t)),
+      ...(shape === BOX_SHAPE ? OLDER_TABLES : []),
+    ]);
+    expect(report.rebuilt).toHaveLength(
+      { fd12acea: 5, c51924dd: 5, "6470356c": 6, "fd12acea-box": 12 }[shape],
+    );
     expect(report.accountsBackfilled).toBe(accountsOf(seeded));
     expect(report.credentialsWithoutWallet).toEqual({ total: 0, ids: [] });
     expect(report.quotesWithoutPayer).toEqual({ total: 0, ids: [] });
@@ -188,12 +205,40 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
   });
 });
 
+describe("on a copy of the seeded database with history", () => {
+  test("it exits 0: the backup service's two tables are listed apart, no object of the schema differs, the twelve tables are rebuilt, every table kept its content, and a second run writes nothing", async () => {
+    const copy = join(dir, "copy.db");
+    seededFile(BOX_SHAPE, copy);
+
+    const report = await rehearsed(copy);
+
+    expect(process.exitCode).toBeUndefined();
+    expect(report.notOurs).toEqual(LITESTREAM);
+    expect(report.schemaDiffers).toEqual([]);
+    expect(report.rebuilt).toEqual(REBUILT_ON_THE_BOX);
+    expect(report.rebuilt).toHaveLength(12);
+    expect(tablesNewTo(BOX_SHAPE)).toEqual(tablesNewTo("fd12acea"));
+    expect(Object.keys(report.contentKept)).toEqual(
+      expect.arrayContaining([...REBUILT_ON_THE_BOX, ...LITESTREAM]),
+    );
+    for (const [table, kept] of Object.entries(report.contentKept))
+      expect(kept.after, table).toBe(kept.before);
+    // The backup service's tables are counted and compared as every other table is.
+    for (const table of LITESTREAM) {
+      expect(report.tables[table], table).toEqual({ before: 0, after: 0 });
+      expect(report.contentKept[table]?.columns, table).toContain("id");
+    }
+    expect(report.secondRunWrote).toBe(false);
+  });
+});
+
 describe("the exit rule", () => {
   /** A report with every check passed and `tables` as given. */
   const reportWith = (tables: RehearsalReport["tables"]): RehearsalReport => ({
     tables,
     rebuilt: [],
     schemaDiffers: [],
+    notOurs: [],
     contentKept: {},
     accountsBackfilled: 0,
     credentialsWithoutWallet: { total: 0, ids: [] },
@@ -343,6 +388,75 @@ describe("what the rehearsal looks at", () => {
       expect(report.secondRunWrote).toBe(false);
     },
   );
+
+  test("a table whose name starts with _litestream_ that only the copy has is listed apart and does not fail the run: its rows are counted and its content compared", async () => {
+    const report = await rehearsedAfter((raw) => {
+      raw.exec("CREATE TABLE _litestream_x (id INTEGER)");
+      raw.exec("INSERT INTO _litestream_x (id) VALUES (7)");
+    });
+
+    expect(report.notOurs).toEqual(["_litestream_x"]);
+    expect(report.schemaDiffers).toEqual([]);
+    expect(report.tables._litestream_x).toEqual({ before: 1, after: 1 });
+    expect(report.contentKept._litestream_x?.columns).toEqual(["id", "rowid"]);
+    expect(report.contentKept._litestream_x?.after).toBe(report.contentKept._litestream_x?.before);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  test.each(["litestream_x", "_other"])(
+    "a table named %s that only the copy has is an object of the schema that differs, and exits 1",
+    async (name) => {
+      const report = await rehearsedAfter((raw) => {
+        raw.exec(`CREATE TABLE "${name}" (id INTEGER)`);
+      });
+
+      expect(report.notOurs).toEqual([]);
+      expect(report.schemaDiffers).toEqual([{ type: "table", name, in: "copy" }]);
+      expect(process.exitCode).toBe(1);
+    },
+  );
+
+  test("a table of the backup service whose content a migration changed fails the run, on its content", () => {
+    const db = earlierShapeDb(BOX_SHAPE);
+    try {
+      seedEarlierShape(db);
+      db.prepare("INSERT INTO _litestream_seq (id, seq) VALUES (1, 41)").run();
+      let runs = 0;
+      // A faulty migration: on its first run only, the backup service's sequence reads one more.
+      const faulty = (d: Database.Database): MigrationReport => {
+        const done = migrate(d);
+        runs += 1;
+        if (runs === 1)
+          expect(
+            d.prepare("UPDATE _litestream_seq SET seq = seq + 1 WHERE id = 1").run().changes,
+          ).toBe(1);
+        return done;
+      };
+
+      const report = rehearse(db, faulty);
+
+      expect(runs).toBe(2);
+      expect(report.notOurs).toEqual(LITESTREAM);
+      expect(report.schemaDiffers).toEqual([]);
+      expect(report.tables._litestream_seq).toEqual({ before: 1, after: 1 });
+      const kept = report.contentKept._litestream_seq;
+      expect(kept?.after).not.toBe(kept?.before);
+      for (const [table, k] of Object.entries(report.contentKept))
+        if (table !== "_litestream_seq") expect(k.after, table).toBe(k.before);
+      expect(report.secondRunWrote).toBe(false);
+      expect(rehearsalFailed(report)).toBe(true);
+      // On its content alone: the same report with that one digest kept passes.
+      if (kept === undefined) throw new Error("no content of _litestream_seq");
+      expect(
+        rehearsalFailed({
+          ...report,
+          contentKept: { ...report.contentKept, _litestream_seq: { ...kept, after: kept.before } },
+        }),
+      ).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
 
   test("an object of the copy's own, and one of this build stored with another definition, are named and exit 1", async () => {
     const report = await rehearsedAfter((raw) => {
@@ -684,6 +798,7 @@ describe("what the rehearsal looks at", () => {
       tables: { meta: { before: 5, after: 6 } },
       rebuilt: ["tenant_first_seen"],
       schemaDiffers: [],
+      notOurs: [...LITESTREAM],
       contentKept: {
         tenant_first_seen: { columns: ["rowid"], dropped: [], before: "a", after: "a" },
       },
@@ -715,7 +830,17 @@ describe("what the rehearsal looks at", () => {
   test("the command's description says how to go back", () => {
     const command = buildCli(noChain).commands.find((c) => c.name() === "db:rehearse");
     expect(command?.description()).toContain(
-      "Going back: a start that fails leaves the file as it was; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+      "Going back: a start that fails undoes the migration's one transaction, which holds every change this build makes to a database the builds before it made (a column that a still older database gains before that transaction stays); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+    );
+  });
+
+  test("the command's description says what notOurs is", () => {
+    const command = buildCli(noChain).commands.find((c) => c.name() === "db:rehearse");
+    expect(command?.description()).toContain(
+      "notOurs lists the tables of Litestream, the backup service, whose names start with _litestream_: they are not this build's, so they are not compared as schema.",
+    );
+    expect(command?.description()).toContain(
+      "Their rows are still counted and their content still compared.",
     );
   });
 });

@@ -13,7 +13,7 @@
  *  - `tenant_first_seen`: the account id of either form, in `account_id`, where `address` was.
  *
  * Test 3.3, the rule of `legal_bodies` on its own rows, is in `legalBodySchema.test.ts`, where it
- * replaces the rule it changes. The shapes are the frozen schemas of three earlier builds
+ * replaces the rule it changes. The shapes are the earlier shapes, frozen schemas
  * (`earlierShapeDb`), seeded with rows of every kind (`seedEarlierShape`). Every address is a
  * placeholder.
  */
@@ -26,6 +26,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { newAccountId } from "../../src/accounts/accountId";
 import { migrate, normalizeSchemaSql, openDatabase } from "../../src/persistence/db";
 import {
+  BOX_SHAPE,
   EARLIER_SHAPES,
   SEED_CHAIN_ID,
   SEED_FACTORY,
@@ -187,7 +188,15 @@ describe.each(EARLIER_SHAPES)("3.1 the shape at %s, seeded, after migrate", (sha
 
       quiet(() => migrate(db));
 
-      expect(schemaOf(db)).toEqual(fresh);
+      // Litestream's two tables, which only the database with history holds, are the backup
+      // service's own: every other object is a fresh database's.
+      const litestream = (o: SchemaRow) => o.type === "table" && o.name.startsWith("_litestream_");
+      expect(schemaOf(db).filter((o) => !litestream(o))).toEqual(fresh);
+      expect(
+        schemaOf(db)
+          .filter(litestream)
+          .map((o) => o.name),
+      ).toEqual(shape === BOX_SHAPE ? ["_litestream_lock", "_litestream_seq"] : []);
       expect(db.pragma("foreign_key_check")).toEqual([]);
       expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
       // `meta` gains a key at each one-shot step a healthy run takes (the accounts' backfill):
