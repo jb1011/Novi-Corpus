@@ -238,6 +238,18 @@ describe("the signature", () => {
     expectRefused(`v1;1798329601;203.0.113.9;${IPV4_SIGNATURE}`, "bad_signature");
   });
 
+  // The signature is checked before the time, so `stale` is said only of a header the website
+  // really signed.
+  test("a wrong signature on a time more than 300 seconds off: bad_signature, not stale", () => {
+    const last = IPV4_SIGNATURE.at(-1) === "0" ? "1" : "0";
+    const forged = `v1;1798329600;203.0.113.9;${IPV4_SIGNATURE.slice(0, -1)}${last}`;
+    expectRefused(forged, "bad_signature", [SECRET_11], NOW + 301);
+    expectRefused(forged, "bad_signature", [SECRET_11], NOW - 301);
+    expectRefused(signed(SECRET_22, String(NOW - 3_600), "203.0.113.9"), "bad_signature");
+    // The same header, rightly signed, at that clock: stale.
+    expectRefused(IPV4_VECTOR, "stale", [SECRET_11], NOW + 301);
+  });
+
   test("signed with the previous secret while the reader holds both: believed", () => {
     const value = signed(SECRET_22, String(NOW), "203.0.113.9");
     expect(verify(value, [SECRET_11, SECRET_22])).toEqual({ address: "203.0.113.9" });

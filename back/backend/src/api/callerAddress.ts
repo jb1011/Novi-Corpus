@@ -132,7 +132,7 @@ export function verifyCallerHeader(
  * Last, because every entry before it is one the caller was free to write. Non-empty, because a
  * trailing comma is legal there and is what a proxy appending to an empty inbound value leaves
  * behind. Trimmed and in lower case, so one caller cannot hold two allowances by spelling itself
- * two ways. Only a header with nothing in it at all is `direct`.
+ * two ways. No header, or a header with no non-empty entry, is `direct`.
  */
 export function peerAddressOf(header: string | undefined): string {
   const appended = header

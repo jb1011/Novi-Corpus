@@ -1,0 +1,749 @@
+/**
+ * Who is calling, wired: every limit and count the API keeps per caller reads the caller through
+ * `deps.callerAddress`, the one reader (`src/api/callerAddress.ts`), and the API's start builds that
+ * reader once (`websiteCallerAddress`), with the three ops lines by which an operator sees the
+ * website's signed hop work or fail.
+ *
+ *  - The guard: the header `x-forwarded-for` is named in code in `src/api/callerAddress.ts` alone;
+ *    anywhere else in `src`, only in a comment.
+ *  - Founding applications, the public lookups' allowance, a notice door and the statement read
+ *    record: two signed visitors behind one website server are two callers, and one signed visitor
+ *    is one caller whichever website server its requests come through.
+ *  - The lines: `website_caller_configured` at start, `website_caller_seen` the first time a header
+ *    is believed, `website_caller_refused` at most once a minute for each reason. No line holds an
+ *    address or a header's value.
+ *
+ * Every signature is made here with `node:crypto` from the shared test secret, at the shared test
+ * time, as the website makes them. Every address is a documentation address (RFC 5737).
+ */
+import { createHmac } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { buildApiApp } from "../../src/api/app";
+import { callerAddressReader } from "../../src/api/callerAddress";
+import { TokenBucket } from "../../src/api/routes/agentBook";
+import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
+import { websiteCallerAddress } from "../../src/api/websiteCaller";
+import { loadConfig } from "../../src/config/env";
+import { toSecret } from "../../src/formation/pii";
+import { foundingLimiter } from "../../src/founding/config";
+import { migrate, openDatabase } from "../../src/persistence/db";
+import {
+  SqliteStatementReadRepository,
+  callerDayHash,
+  utcDay,
+} from "../../src/persistence/statementReadRepository";
+import {
+  CLOCK_MS,
+  FakeStatementChain,
+  type StatementStores,
+  bodyIn,
+  openStatementStores,
+  passedCheck,
+  readyCompany,
+  statementDeps,
+} from "../helpers/legalBodyStatementFixtures";
+
+/** The shared test secret: `11` repeated 32 times. */
+const SECRET_11 = "11".repeat(32);
+/** A secret the readers here do not hold, unless named as the previous one. */
+const SECRET_22 = "22".repeat(32);
+/** The shared test time: 27 December 2026, 00:00:00 UTC. */
+const NOW = 1798329600;
+/** Two visitors of the website. */
+const VISITOR_A = "203.0.113.9";
+const VISITOR_B = "203.0.113.10";
+/** Two of the website's servers, as the reverse proxy in front of the API writes them. */
+const WEBSITE_1 = "198.51.100.7";
+const WEBSITE_2 = "198.51.100.8";
+const SALT = "5a".repeat(32);
+
+/** `x-novi-caller` for `address`, signed with `secret` at `time`, as the website writes it. */
+function signed(address: string, secret = SECRET_11, time = NOW): string {
+  const signature = createHmac("sha256", Buffer.from(secret, "hex"))
+    .update(`novi-caller-v1\n${time}\n${address}`)
+    .digest("hex");
+  return `v1;${time};${address};${signature}`;
+}
+
+/** A request through website server `website`, for `visitor` when given (signed). */
+function through(website: string, visitor?: string): Record<string, string> {
+  return {
+    "x-forwarded-for": website,
+    ...(visitor === undefined ? {} : { "x-novi-caller": signed(visitor) }),
+  };
+}
+
+/** A reader that holds the test secret, on the test time. */
+const signedReader = () =>
+  callerAddressReader({ secrets: [toSecret(SECRET_11)], nowSec: () => NOW });
+
+let printed: string[];
+beforeEach(() => {
+  printed = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    printed.push(args.map(String).join(" "));
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Every ops line printed so far, parsed. */
+const allOpsLines = (): Record<string, unknown>[] =>
+  printed.flatMap((line) => {
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      return typeof parsed.opslog === "string" ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+
+/** The ops lines for `event`, each without its `opslog` and `at` fields. */
+const opsLines = (event: string) =>
+  allOpsLines()
+    .filter((line) => line.opslog === event)
+    .map(({ opslog: _o, at: _a, ...rest }) => rest);
+
+/** The three lines of this hop, in the order printed. */
+const websiteCallerLines = () =>
+  allOpsLines().filter((line) => String(line.opslog).startsWith("website_caller_"));
+
+// ── the guard: one reader of the header ────────────────────────────────────────────────────
+
+const SRC = join(import.meta.dirname, "..", "..", "src");
+/** The one file whose code may name the header. */
+const THE_READER = "api/callerAddress.ts";
+
+/** Every `.ts` under `src/`, as its path from there and its text. */
+function sources(): { rel: string; source: string }[] {
+  const out: { rel: string; source: string }[] = [];
+  const walk = (dir: string, prefix: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(join(dir, e.name), `${prefix}${e.name}/`);
+      else if (e.name.endsWith(".ts"))
+        out.push({ rel: `${prefix}${e.name}`, source: readFileSync(join(dir, e.name), "utf8") });
+    }
+  };
+  walk(SRC, "");
+  return out;
+}
+
+type ScanState = "code" | "line_comment" | "block_comment" | "'" | '"' | "`";
+
+/**
+ * A TypeScript source with its comments taken out, line by line, and the state the scan ends in.
+ *
+ * Strings and templates are code: the header's name is always read from one. A `//` or `/*` inside
+ * a string or a template opens no comment, and a `${...}` inside a template is code again until its
+ * closing brace. A quoted string ends at the end of its line at the latest, so a quote the scan
+ * mistakes for one (in a regular expression) cannot carry past that line.
+ */
+function codeOf(source: string): { lines: string[]; end: ScanState } {
+  const lines: string[] = [""];
+  let state: ScanState = "code";
+  /** For each `${` still open, how many `{` inside it are open. */
+  const holes: number[] = [];
+  const keep = (text: string) => {
+    lines[lines.length - 1] += text;
+  };
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i] as string;
+    const next = source[i + 1];
+    if (ch === "\n") {
+      lines.push("");
+      if (state === "line_comment" || state === "'" || state === '"') state = "code";
+      continue;
+    }
+    if (state === "line_comment") continue;
+    if (state === "block_comment") {
+      if (ch === "*" && next === "/") {
+        state = "code";
+        i += 1;
+      }
+      continue;
+    }
+    if (state === "'" || state === '"' || state === "`") {
+      keep(ch);
+      if (ch === "\\" && next !== undefined && next !== "\n") {
+        keep(next);
+        i += 1;
+      } else if (ch === state) state = "code";
+      else if (state === "`" && ch === "$" && next === "{") {
+        keep(next);
+        i += 1;
+        holes.push(0);
+        state = "code";
+      }
+      continue;
+    }
+    // Code.
+    if (ch === "/" && next === "/") {
+      state = "line_comment";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      state = "block_comment";
+      i += 1;
+      continue;
+    }
+    keep(ch);
+    const open = holes.length - 1;
+    if (ch === "'" || ch === '"' || ch === "`") state = ch;
+    else if (open >= 0 && ch === "{") holes[open] = (holes[open] ?? 0) + 1;
+    else if (open >= 0 && ch === "}") {
+      if (holes[open] === 0) {
+        holes.pop();
+        state = "`";
+      } else holes[open] = (holes[open] ?? 0) - 1;
+    }
+  }
+  return { lines, end: state };
+}
+
+/** Each code line of `files` outside the reader that names the header, as `file:line`. */
+function headerReadsOutsideTheReader(files: { rel: string; source: string }[]): string[] {
+  return files
+    .filter(({ rel }) => rel !== THE_READER)
+    .flatMap(({ rel, source }) =>
+      codeOf(source)
+        .lines.map((code, index) => ({ code, line: index + 1 }))
+        .filter(({ code }) => /x-forwarded-for/i.test(code))
+        .map(({ line }) => `${rel}:${line}`),
+    );
+}
+
+describe("the guard: x-forwarded-for is named in code in the reader alone", () => {
+  test("no code line of src outside api/callerAddress.ts names it, in any letter case", () => {
+    const files = sources();
+    // If this is ever small the guard has quietly stopped guarding anything.
+    expect(files.length).toBeGreaterThan(300);
+    expect(headerReadsOutsideTheReader(files)).toEqual([]);
+  });
+
+  test("the scan sees the reader's own read of it, so it does see code", () => {
+    const reader = sources().find(({ rel }) => rel === THE_READER);
+    expect(reader).toBeDefined();
+    const reads = headerReadsOutsideTheReader([
+      { rel: "api/elsewhere.ts", source: reader!.source },
+    ]);
+    expect(reads.length).toBeGreaterThan(0);
+  });
+
+  test("every file of src ends outside a comment, a string and a template, so the scan kept step", () => {
+    const offTrack = sources()
+      .map(({ rel, source }) => ({ rel, end: codeOf(source).end }))
+      .filter(({ end }) => end !== "code");
+    expect(offTrack).toEqual([]);
+  });
+
+  test("one definition of HeaderBearing, the reader's", () => {
+    const defining = sources()
+      .filter(({ source }) => /^(?:export\s+)?(?:type|interface)\s+HeaderBearing\b/m.test(source))
+      .map(({ rel }) => rel);
+    expect(defining).toEqual([THE_READER]);
+  });
+
+  const hits = (source: string) =>
+    headerReadsOutsideTheReader([{ rel: "api/routes/x.ts", source }]);
+
+  test("a read of the header in code is a hit, naming the file and the line", () => {
+    expect(
+      hits(['import x from "y";', "", 'const key = c.req.header("x-forwarded-for");'].join("\n")),
+    ).toEqual(["api/routes/x.ts:3"]);
+  });
+
+  test.each([
+    ["upper case", 'c.req.header("X-FORWARDED-FOR")'],
+    ["mixed case, single quotes", "c.req.header('X-Forwarded-For')"],
+    ["in a template", "c.req.header(`x-forwarded-for`)"],
+  ])("in %s, a hit", (_name, line) => {
+    expect(hits(line)).toEqual(["api/routes/x.ts:1"]);
+  });
+
+  test.each([
+    ["a // line", "// the caller is the last X-Forwarded-For entry"],
+    ["an indented // line", "    // x-forwarded-for"],
+    ["a /* */ block on one line", "/* x-forwarded-for */"],
+    ["a /* */ block over lines", ["/*", " * x-forwarded-for", " */", "const a = 1;"].join("\n")],
+    [
+      "a /** */ block over lines",
+      ["/**", " * The last `X-Forwarded-For` entry.", " */", "export const b = 2;"].join("\n"),
+    ],
+    ["a trailing // after code", "const a = 1; // x-forwarded-for"],
+    ["a /* */ block after code", "const a = 1; /* x-forwarded-for */"],
+  ])("only in %s: no hit", (_name, source) => {
+    expect(hits(source)).toEqual([]);
+  });
+
+  test.each([
+    ["after a trailing //", 'c.req.header("x-forwarded-for"); // read it', 1],
+    ["after a /* */ block on its line", '/* note */ c.req.header("x-forwarded-for");', 1],
+    [
+      "after a block that closes on its line",
+      ["/* one", ' two */ h("x-forwarded-for");'].join("\n"),
+      2,
+    ],
+    ["after a string holding //", 'const u = "https://x.example/"; h("x-forwarded-for");', 1],
+    ["after a string holding /*", 'const g = "a/*b"; h("x-forwarded-for");', 1],
+    ["after a template holding //", 'const u = `https://${host}/`; h("x-forwarded-for");', 1],
+    ["inside a template's ${}", "const v = `${h('x-forwarded-for')}`;", 1],
+    [
+      "after a template over lines",
+      ["const t = `a", "// b`;", 'h("x-forwarded-for");'].join("\n"),
+      3,
+    ],
+  ])("code %s: a hit", (_name, source, line) => {
+    expect(hits(source)).toEqual([`api/routes/x.ts:${line}`]);
+  });
+
+  test("a line of a template is code, not a comment, even when it starts with //", () => {
+    expect(hits(["const t = `", '// h("x-forwarded-for")', "`;"].join("\n"))).toEqual([
+      "api/routes/x.ts:2",
+    ]);
+  });
+
+  test("the reader itself is allowed", () => {
+    expect(
+      headerReadsOutsideTheReader([{ rel: THE_READER, source: 'c.req.header("x-forwarded-for")' }]),
+    ).toEqual([]);
+  });
+});
+
+// ── founding applications ──────────────────────────────────────────────────────────────────
+
+/** The API with the founding form and its real limiter (5 at once), and `callerAddress` if given. */
+function foundingApp(callerAddress?: ReturnType<typeof signedReader>) {
+  const db = openDatabase(":memory:");
+  migrate(db);
+  return buildApiApp({
+    webOrigin: "https://www.example.test",
+    jwtSecret: "s",
+    founding: { db, enabled: true, take: foundingLimiter() },
+    ...(callerAddress === undefined ? {} : { callerAddress }),
+  } as never);
+}
+
+/** An application with the honeypot filled: it spends the caller's allowance and stores nothing. */
+async function apply(app: ReturnType<typeof foundingApp>, headers: Record<string, string>) {
+  const res = await app.request("/founding/applications", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ company_website: "https://spam.example" }),
+  });
+  return res.status;
+}
+
+describe("founding applications", () => {
+  test("two signed visitors behind one website server draw from two allowances", async () => {
+    const app = foundingApp(signedReader());
+    for (let i = 0; i < 5; i += 1)
+      expect(await apply(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await apply(app, through(WEBSITE_1, VISITOR_A))).toBe(429);
+    expect(await apply(app, through(WEBSITE_1, VISITOR_B))).toBe(200);
+  });
+
+  test("one signed visitor through two website servers draws from one", async () => {
+    const app = foundingApp(signedReader());
+    for (let i = 0; i < 5; i += 1)
+      expect(await apply(app, through(i % 2 === 0 ? WEBSITE_1 : WEBSITE_2, VISITOR_A))).toBe(200);
+    expect(await apply(app, through(WEBSITE_2, VISITOR_A))).toBe(429);
+  });
+
+  test("an app built without a reader believes no header: both visitors are the website server", async () => {
+    const app = foundingApp();
+    for (let i = 0; i < 5; i += 1)
+      expect(await apply(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await apply(app, through(WEBSITE_1, VISITOR_B))).toBe(429);
+    expect(await apply(app, through(WEBSITE_2, VISITOR_B))).toBe(200);
+  });
+});
+
+// ── the public lookups' allowance ──────────────────────────────────────────────────────────
+
+/** The API with the public lookup, its shared budget room enough, so only the per-caller
+ *  allowance (10 at once) can refuse. */
+function lookupApp(callerAddress: ReturnType<typeof signedReader>) {
+  return buildApiApp({
+    webOrigin: "https://www.example.test",
+    jwtSecret: "s",
+    legalBody: {
+      resolver: { resolve: async () => ({ kind: "none" }) },
+      readBudget: new TokenBucket(1_000, 1_000),
+      links: {
+        transparency: "https://www.example.test/transparency",
+        metadataBase: "https://api.example.test",
+      },
+      network: "testnet" as const,
+    },
+    callerAddress,
+  } as never);
+}
+
+/** A distinct address per lookup, so no answer is replayed from the memo. */
+const addr = (i: number) => `0x${i.toString(16).padStart(40, "0")}`;
+let looked = 0;
+async function lookup(app: ReturnType<typeof lookupApp>, headers: Record<string, string>) {
+  looked += 1;
+  const res = await app.request(`/legal-bodies/${addr(looked)}`, { headers });
+  return res.status;
+}
+
+describe("the public lookups' allowance", () => {
+  test("two signed visitors behind one website server draw from two allowances", async () => {
+    const app = lookupApp(signedReader());
+    for (let i = 0; i < 10; i += 1)
+      expect(await lookup(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await lookup(app, through(WEBSITE_1, VISITOR_A))).toBe(429);
+    expect(await lookup(app, through(WEBSITE_1, VISITOR_B))).toBe(200);
+  });
+
+  test("one signed visitor through two website servers draws from one", async () => {
+    const app = lookupApp(signedReader());
+    for (let i = 0; i < 10; i += 1)
+      expect(await lookup(app, through(i % 2 === 0 ? WEBSITE_1 : WEBSITE_2, VISITOR_A))).toBe(200);
+    expect(await lookup(app, through(WEBSITE_2, VISITOR_A))).toBe(429);
+  });
+});
+
+// ── a notice door ──────────────────────────────────────────────────────────────────────────
+
+/** The API with the notice doors, their budget one request per caller. A request with no token
+ *  is the door's 404 once the budget lets it through, and 429 when it does not. */
+function noticeApp(callerAddress: ReturnType<typeof signedReader>) {
+  return buildApiApp({
+    webOrigin: "https://www.example.test",
+    jwtSecret: "s",
+    legalBodyNotices: { orders: {}, links: {}, callerBucket: bucketsByKey(1, 0) },
+    callerAddress,
+  } as never);
+}
+
+async function readNotice(app: ReturnType<typeof noticeApp>, headers: Record<string, string>) {
+  const res = await app.request("/legal-body-notices/read", { method: "POST", headers });
+  return res.status;
+}
+
+describe("a notice door", () => {
+  test("two signed visitors behind one website server draw from two allowances", async () => {
+    const app = noticeApp(signedReader());
+    expect(await readNotice(app, through(WEBSITE_1, VISITOR_A))).toBe(404);
+    expect(await readNotice(app, through(WEBSITE_1, VISITOR_A))).toBe(429);
+    expect(await readNotice(app, through(WEBSITE_1, VISITOR_B))).toBe(404);
+  });
+
+  test("one signed visitor through two website servers draws from one", async () => {
+    const app = noticeApp(signedReader());
+    expect(await readNotice(app, through(WEBSITE_1, VISITOR_A))).toBe(404);
+    expect(await readNotice(app, through(WEBSITE_2, VISITOR_A))).toBe(429);
+  });
+});
+
+// ── the statement read record ──────────────────────────────────────────────────────────────
+
+describe("the statement read record", () => {
+  let s: StatementStores;
+  beforeEach(() => {
+    s = openStatementStores();
+  });
+  afterEach(() => {
+    s.db.close();
+  });
+
+  /** The by-agent route over a linked body of agent 42, recording reads with the test salt. */
+  function statementApp(callerAddress: ReturnType<typeof signedReader>) {
+    const chain = new FakeStatementChain();
+    const companyId = readyCompany(s);
+    s.checks.append(passedCheck(companyId));
+    chain.link(bodyIn("linked", s, companyId, { agentId: "42" }));
+    return buildApiApp({
+      webOrigin: "https://www.example.test",
+      jwtSecret: "s",
+      now: () => CLOCK_MS,
+      legalBodyStatements: statementDeps(s, chain, { now: () => CLOCK_MS }),
+      statementReads: { repo: new SqliteStatementReadRepository(s.db), salt: SALT },
+      callerAddress,
+    } as never);
+  }
+
+  /** A read of agent 42's statement, then its deferred write. */
+  async function readStatement(
+    app: ReturnType<typeof statementApp>,
+    headers: Record<string, string>,
+  ) {
+    const res = await app.request("/legal-bodies/by-agent/42", { headers });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return res.status;
+  }
+
+  const hashes = () =>
+    (
+      s.db.prepare("SELECT caller_day_hash FROM statement_reads").all() as {
+        caller_day_hash: string;
+      }[]
+    )
+      .map((row) => row.caller_day_hash)
+      .sort();
+
+  const day = utcDay(CLOCK_MS);
+
+  test("two signed visitors on one day give two different caller hashes", async () => {
+    const app = statementApp(signedReader());
+    expect(await readStatement(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await readStatement(app, through(WEBSITE_1, VISITOR_B))).toBe(200);
+    expect(hashes()).toEqual(
+      [callerDayHash(VISITOR_A, day, SALT), callerDayHash(VISITOR_B, day, SALT)].sort(),
+    );
+  });
+
+  test("one signed visitor through two website servers gives one", async () => {
+    const app = statementApp(signedReader());
+    expect(await readStatement(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await readStatement(app, through(WEBSITE_2, VISITOR_A))).toBe(200);
+    expect(hashes()).toEqual([callerDayHash(VISITOR_A, day, SALT)]);
+  });
+});
+
+// ── the three lines ────────────────────────────────────────────────────────────────────────
+
+/** The settings every config here is loaded with; placeholders only. */
+const BASE_ENV = {
+  PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
+  CUSTOMER_PRIVATE_KEY: `0x${"2".repeat(64)}`,
+  AUTH_JWT_SECRET: "s".repeat(16),
+  ARC_TESTNET_RPC_URL: "http://localhost:8545",
+};
+
+/** A clock the test moves, in seconds. */
+let clockSec: number;
+
+/** The reader as the API's start builds it, from the config `env` loads, on the test's clock. */
+function started(env: Record<string, string> = { WEBSITE_CALLER_SECRET: SECRET_11 }) {
+  const cfg = loadConfig({ ...BASE_ENV, ...env });
+  return websiteCallerAddress({
+    secrets: cfg.websiteCaller?.secrets ?? [],
+    nowSec: () => clockSec,
+  });
+}
+
+/** A request that carries these headers, looked up by name in any case, as Hono does. */
+function request(headers: Record<string, string>) {
+  const bag = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+  return { req: { header: (name: string) => bag.get(name.toLowerCase()) } };
+}
+
+/** A header the website signed with a secret the reader does not hold. */
+const BAD_SIGNATURE = signed(VISITOR_A, SECRET_22);
+/** A header the website signed rightly, 301 seconds before the reader's clock. */
+const STALE = signed(VISITOR_A, SECRET_11, NOW - 301);
+const MALFORMED = `v1;${NOW};not-an-address;${"0".repeat(64)}`;
+
+/** The values no line may hold: every address and every header value used here, and the secrets. */
+const NEVER_LOGGED = [
+  VISITOR_A,
+  VISITOR_B,
+  WEBSITE_1,
+  WEBSITE_2,
+  signed(VISITOR_A),
+  signed(VISITOR_B),
+  BAD_SIGNATURE,
+  STALE,
+  MALFORMED,
+  SECRET_11,
+  SECRET_22,
+];
+
+/** Each line of this hop holds exactly its own fields, of the right kind, and nothing else. */
+function expectOnlyTheirFields() {
+  const lines = websiteCallerLines();
+  for (const line of lines) {
+    expect(typeof line.at).toBe("string");
+    const { opslog, at: _at, ...fields } = line;
+    if (opslog === "website_caller_configured") {
+      expect(Object.keys(fields).sort()).toEqual(["configured", "previous"]);
+      expect(typeof fields.configured).toBe("boolean");
+      expect(typeof fields.previous).toBe("boolean");
+    } else if (opslog === "website_caller_seen") {
+      expect(fields).toEqual({});
+    } else if (opslog === "website_caller_refused") {
+      expect(Object.keys(fields)).toEqual(["reason"]);
+      expect(["not_configured", "malformed", "stale", "bad_signature"]).toContain(fields.reason);
+    } else {
+      throw new Error(`a line of this hop not known here: ${String(opslog)}`);
+    }
+  }
+  for (const line of printed)
+    for (const value of NEVER_LOGGED) expect(line.includes(value), value).toBe(false);
+}
+
+describe("the lines", () => {
+  beforeEach(() => {
+    clockSec = NOW;
+  });
+
+  test.each([
+    ["the current secret", { WEBSITE_CALLER_SECRET: SECRET_11 }, true, false],
+    [
+      "the current and the previous secret",
+      { WEBSITE_CALLER_SECRET: SECRET_11, WEBSITE_CALLER_SECRET_PREVIOUS: SECRET_22 },
+      true,
+      true,
+    ],
+    ["no secret", {}, false, false],
+  ])("at start with %s: one website_caller_configured line", (_name, env, configured, previous) => {
+    started(env);
+    expect(opsLines("website_caller_configured")).toEqual([{ configured, previous }]);
+    expect(websiteCallerLines()).toHaveLength(1);
+    expectOnlyTheirFields();
+  });
+
+  test("the first good header writes one website_caller_seen line, and the second writes none", () => {
+    const read = started();
+    expect(read(request(through(WEBSITE_1, VISITOR_A)))).toBe(VISITOR_A);
+    expect(opsLines("website_caller_seen")).toEqual([{}]);
+    expect(read(request(through(WEBSITE_1, VISITOR_B)))).toBe(VISITOR_B);
+    // An hour later, a fresh header is believed and still writes no second line.
+    clockSec += 3_600;
+    const fresh = signed(VISITOR_A, SECRET_11, clockSec);
+    expect(read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": fresh }))).toBe(VISITOR_A);
+    expect(opsLines("website_caller_seen")).toEqual([{}]);
+    expectOnlyTheirFields();
+  });
+
+  test("a header signed with the previous secret is seen too", () => {
+    const read = started({
+      WEBSITE_CALLER_SECRET: SECRET_22,
+      WEBSITE_CALLER_SECRET_PREVIOUS: SECRET_11,
+    });
+    expect(read(request(through(WEBSITE_1, VISITOR_A)))).toBe(VISITOR_A);
+    expect(opsLines("website_caller_seen")).toEqual([{}]);
+  });
+
+  test("the seen line is once per start: each reader built writes its own, once", () => {
+    const first = started();
+    const second = started();
+    first(request(through(WEBSITE_1, VISITOR_A)));
+    first(request(through(WEBSITE_1, VISITOR_B)));
+    expect(opsLines("website_caller_seen")).toEqual([{}]);
+    second(request(through(WEBSITE_1, VISITOR_A)));
+    expect(opsLines("website_caller_seen")).toEqual([{}, {}]);
+  });
+
+  test("the seen line is once per start, not once per route", async () => {
+    const callerAddress = started();
+    const db = openDatabase(":memory:");
+    migrate(db);
+    const app = buildApiApp({
+      webOrigin: "https://www.example.test",
+      jwtSecret: "s",
+      founding: { db, enabled: true, take: foundingLimiter() },
+      legalBody: {
+        resolver: { resolve: async () => ({ kind: "none" }) },
+        readBudget: new TokenBucket(1_000, 1_000),
+        links: {
+          transparency: "https://www.example.test/transparency",
+          metadataBase: "https://api.example.test",
+        },
+        network: "testnet" as const,
+      },
+      callerAddress,
+    } as never);
+    const lookedUp = await app.request(`/legal-bodies/${addr(9_001)}`, {
+      headers: through(WEBSITE_1, VISITOR_A),
+    });
+    expect(lookedUp.status).toBe(200);
+    const applied = await app.request("/founding/applications", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...through(WEBSITE_1, VISITOR_B) },
+      body: JSON.stringify({ company_website: "https://spam.example" }),
+    });
+    expect(applied.status).toBe(200);
+    expect(opsLines("website_caller_seen")).toEqual([{}]);
+    expectOnlyTheirFields();
+  });
+
+  test("three bad signatures within a minute write one refused line; a fourth after 60 seconds writes a second", () => {
+    const read = started();
+    for (const at of [NOW, NOW + 1, NOW + 59]) {
+      clockSec = at;
+      expect(read(request(through(WEBSITE_1, undefined)))).toBe(WEBSITE_1);
+      expect(read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }))).toBe(
+        WEBSITE_1,
+      );
+    }
+    expect(opsLines("website_caller_refused")).toEqual([{ reason: "bad_signature" }]);
+    clockSec = NOW + 60;
+    read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }));
+    expect(opsLines("website_caller_refused")).toEqual([
+      { reason: "bad_signature" },
+      { reason: "bad_signature" },
+    ]);
+    // The minute starts again from that second line.
+    clockSec = NOW + 119;
+    read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }));
+    expect(opsLines("website_caller_refused")).toHaveLength(2);
+    expect(opsLines("website_caller_seen")).toEqual([]);
+    expectOnlyTheirFields();
+  });
+
+  test("each reason has its own minute: a malformed header in a bad signature's minute writes its own line", () => {
+    const read = started();
+    const refuse = (value: string) =>
+      read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": value }));
+    refuse(BAD_SIGNATURE);
+    clockSec = NOW + 1;
+    refuse(MALFORMED);
+    refuse(STALE);
+    clockSec = NOW + 2;
+    refuse(BAD_SIGNATURE);
+    refuse(MALFORMED);
+    refuse(STALE);
+    expect(opsLines("website_caller_refused")).toEqual([
+      { reason: "bad_signature" },
+      { reason: "malformed" },
+      { reason: "stale" },
+    ]);
+    expectOnlyTheirFields();
+  });
+
+  test("an API with no secret says so once a minute for a header it cannot check", () => {
+    const read = started({});
+    expect(read(request(through(WEBSITE_1, VISITOR_A)))).toBe(WEBSITE_1);
+    expect(read(request(through(WEBSITE_1, VISITOR_B)))).toBe(WEBSITE_1);
+    expect(opsLines("website_caller_refused")).toEqual([{ reason: "not_configured" }]);
+    expect(opsLines("website_caller_seen")).toEqual([]);
+    expectOnlyTheirFields();
+  });
+
+  test("a request without x-novi-caller writes no line", () => {
+    const read = started();
+    expect(read(request({ "x-forwarded-for": WEBSITE_1 }))).toBe(WEBSITE_1);
+    expect(read(request({}))).toBe("direct");
+    expect(websiteCallerLines().map((line) => line.opslog)).toEqual(["website_caller_configured"]);
+  });
+
+  test("a clock that reads NaN writes the first refused line of a reason, and no more", () => {
+    const read = started();
+    clockSec = Number.NaN;
+    for (let i = 0; i < 3; i += 1)
+      read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }));
+    expect(opsLines("website_caller_refused")).toEqual([{ reason: "bad_signature" }]);
+  });
+
+  test("the API's start builds the reader once, from the config's secrets and the real clock", () => {
+    const main = readFileSync(join(SRC, "api", "main.ts"), "utf8");
+    const built = main.indexOf("const callerAddress = websiteCallerAddress({");
+    expect(built).toBeGreaterThan(-1);
+    // Built once: the one call in the file.
+    expect(main.split("websiteCallerAddress(").length - 1).toBe(1);
+    expect(main.slice(built, built + 200)).toContain("secrets: cfg.websiteCaller?.secrets ?? []");
+    expect(main.slice(built, built + 200)).toContain("nowSec: () => Math.floor(Date.now() / 1000)");
+    const app = main.indexOf("const app = buildApiApp({");
+    expect(built).toBeLessThan(app);
+    // Handed to the app: a key of the literal `buildApiApp` is called with, which ends at `  });`.
+    const literal = main.slice(app, main.indexOf("\n  });\n", app) + 1);
+    expect(literal).toMatch(/\n {4}callerAddress,\n/);
+  });
+});

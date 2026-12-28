@@ -162,6 +162,20 @@ test("WEBSITE_CALLER_SECRET_PREVIOUS without WEBSITE_CALLER_SECRET refuses boot,
   expect(onMainnet).not.toContain(PREVIOUS);
 });
 
+test("a blank WEBSITE_CALLER_SECRET beside a real previous one is no current one: refused, the previous never a key alone", () => {
+  for (const blank of ["", "   "]) {
+    const message = thrownBy(() =>
+      loadConfig({
+        ...BASE,
+        WEBSITE_CALLER_SECRET: blank,
+        WEBSITE_CALLER_SECRET_PREVIOUS: PREVIOUS,
+      }),
+    );
+    expect(message, JSON.stringify(blank)).toBe(PREVIOUS_ALONE);
+    expect(message).not.toContain(PREVIOUS);
+  }
+});
+
 test("a production deployment boots only with WEBSITE_CALLER_SECRET", () => {
   expect(secretsOf(MAINNET)).toEqual([SECRET]);
   for (const env of [

@@ -14,7 +14,7 @@ export type FoundingDeps = {
   /** False stops new applications. Unset in the environment means they stay open. */
   enabled: boolean;
   /** False when this caller is over the public submission allowance. */
-  take: (callerKey: string) => boolean;
+  take: (caller: string) => boolean;
   /** Injectable clock (ms). Defaults to Date.now. */
   now?: () => number;
 };
@@ -22,21 +22,21 @@ export type FoundingDeps = {
 /**
  * One bucket per caller, bounded and least-recently-used.
  *
- * Keyed the same way as the public legal-body limiter: the last `X-Forwarded-For` entry, which is
- * the one the receiving proxy appended. The capacity is the founding form's own (5 per hour), so
- * it does not share that limiter's burst. The address is not stored.
+ * Keyed the same way as the public legal-body limiter: the caller's address as `callerAddress`
+ * reads it (`deps.callerAddress`). The capacity is the founding form's own (5 per hour), so it
+ * does not share that limiter's burst. The address is not stored.
  */
-export function foundingLimiter(): (callerKey: string) => boolean {
+export function foundingLimiter(): (caller: string) => boolean {
   const clients = new Map<string, TokenBucket>();
-  return (callerKey) => {
-    const found = clients.get(callerKey);
+  return (caller) => {
+    const found = clients.get(caller);
     if (found) {
-      clients.delete(callerKey);
-      clients.set(callerKey, found);
+      clients.delete(caller);
+      clients.set(caller, found);
       return found.take();
     }
     const fresh = new TokenBucket(FOUNDING_BURST, FOUNDING_REFILL_PER_SECOND);
-    clients.set(callerKey, fresh);
+    clients.set(caller, fresh);
     while (clients.size > FOUNDING_MAX_KEYS) {
       const oldest = clients.keys().next().value;
       if (oldest === undefined) break;

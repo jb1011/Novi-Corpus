@@ -178,6 +178,7 @@ import type { PilotCaseDeps } from "./routes/pilotCases";
 import { type WorldIdDeps, buildWorldIdDeps, exceptionCountsInPublic } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
 import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown";
+import { websiteCallerAddress } from "./websiteCaller";
 
 /**
  * The legal-body factory's kind as the start check proved it: a number of versions, or `null` for
@@ -1598,6 +1599,12 @@ async function main() {
   // they still hold.
   const statementReadLines = cfg.funnel?.salt ? new StatementReadLines() : undefined;
   const foundingEnv = foundingFromEnv(process.env);
+  // Who is calling, for every limit and count kept per caller: built once, over the secret the
+  // website signs its visitor's address with. Its start line says whether this API holds one.
+  const callerAddress = websiteCallerAddress({
+    secrets: cfg.websiteCaller?.secrets ?? [],
+    nowSec: () => Math.floor(Date.now() / 1000),
+  });
 
   const app = buildApiApp({
     webOrigin: cfg.webOrigin,
@@ -1801,6 +1808,7 @@ async function main() {
     // The pilot's cases, where the pilot or the Kleros block is set.
     pilotCases,
     founding: { ...foundingEnv, db, take: foundingLimiter() },
+    callerAddress,
   });
 
   const port = Number(process.env.PORT ?? 8789);
