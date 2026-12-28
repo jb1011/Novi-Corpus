@@ -62,12 +62,13 @@ import { operatorConfig, print, refuse } from "./operator";
  * the path of the deployment's own database (`cfg.dbPath`, or another name for the same file). It
  * writes nothing else and never opens the live database.
  *
- * GOING BACK. A start of this build that fails undoes `migrate`'s one transaction. On a database
- * the builds before this one made, that transaction holds every change this build makes, so a
- * failed start leaves the earlier shape whole; a column that a still older database gains before
- * the transaction (a guarded ADD COLUMN) stays. Once this build has started on the deployment's
- * file, going back is the earlier build on the copy taken before the deploy, never the earlier
- * build on the migrated file: what was written since the deploy is lost.
+ * GOING BACK. A start of this build that fails undoes `migrate`'s one transaction. On a database of
+ * the shapes the tests hold (`EARLIER_SHAPES`), that leaves the file as it was. An older database
+ * first gains, before that transaction, what the builds in between added (tables, columns, indexes,
+ * table rules and their one-time data moves), and that stays after a failed start. Once this build
+ * has started on the deployment's file, going back is the earlier build on the copy taken before
+ * the deploy, never the earlier build on the migrated file: what was written since the deploy is
+ * lost.
  */
 
 export const LIVE_DATABASE_REFUSAL = "db:rehearse works on a copy: this path is the live database";
@@ -632,7 +633,7 @@ export function registerDbRehearseCommand(program: Command): void {
     .command("db:rehearse")
     .argument("<copy>", "a copy of the database file (SQLite's .backup), never the live file")
     .description(
-      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each table's kept columns before and after (meta's aside), the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. notOurs lists the tables of Litestream, the backup service, whose names start with _litestream_: they are not this build's, so they are not compared as schema. Their rows are still counted and their content still compared. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails undoes the migration's one transaction, which holds every change this build makes to a database the builds before it made (a column that a still older database gains before that transaction stays); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each table's kept columns before and after (meta's aside), the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. notOurs lists the tables of Litestream, the backup service, whose names start with _litestream_: they are not this build's, so they are not compared as schema. Their rows are still counted and their content still compared. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails undoes the migration's one transaction; on a database of main at fd12acea (23 December 2026) that leaves the file as it was, and an older database keeps what the builds in between added before that transaction (tables, columns, indexes, table rules and their one-time data moves); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
     )
     .action((copy: string) => {
       const cfg = operatorConfig();

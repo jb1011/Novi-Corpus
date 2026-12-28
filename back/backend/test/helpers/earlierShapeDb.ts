@@ -38,9 +38,11 @@ export const EARLIER_SHAPES = ["fd12acea", "c51924dd", "6470356c", BOX_SHAPE] as
 export type EarlierShape = (typeof EARLIER_SHAPES)[number];
 /** The schema this build's `migrate` makes, as `dump-schema.mts` wrote it. */
 export const THIS_BUILD_SHAPE = "part-1a" as const;
+/** The first build with all seven older tables, older than those above; the seed does not fit. */
+export const OLDER_THAN_THE_FIXTURES = "4bb56601" as const;
 /** A shape the fixtures hold: an earlier build's or that of a database with history
- *  (`EARLIER_SHAPES`), or this build's. */
-export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE;
+ *  (`EARLIER_SHAPES`), this build's, or one older than those (`OLDER_THAN_THE_FIXTURES`). */
+export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE | typeof OLDER_THAN_THE_FIXTURES;
 
 /**
  * The seven older tables, in the order the steps that bring them to their definitions run: a

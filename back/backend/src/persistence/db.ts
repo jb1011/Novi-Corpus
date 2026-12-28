@@ -1221,10 +1221,13 @@ const WORLD_USAGE_DDL = tableDefinition(WORLD_USAGE_STATEMENTS);
  * A column a fresh database gets from a guarded ADD COLUMN is written into the table's text after
  * the columns before it, one a line, exactly as its ADD COLUMN names it (`name TYPE`), in the
  * order those run. A database that got the column by the ADD COLUMN stores it as SQLite writes an
- * added column (`, name TYPE` before the closing bracket): the two texts differ only in spacing,
- * which the comparison ignores (`normalizeSchemaSql`), so neither is rebuilt for it. Every
- * character of a table's text, a comment inside it included, is part of what the database stores:
- * an edit to any of it but its spacing makes every database differ from its definition.
+ * added column: on a table with no table constraint, `, name TYPE` before the closing bracket; on
+ * `jobs` and `world_usage`, which end with table constraints, `, name TYPE` after the last column
+ * and before the first table constraint. Either way the two texts differ only in spacing, which
+ * the comparison ignores (`normalizeSchemaSql`), so neither is rebuilt for it. Every character of
+ * a table's text, a comment inside it included, is part of what the database stores: an edit to
+ * any of it but its spacing makes every database differ from its definition, and every database
+ * with history then rebuilds that table at its next start.
  *
  * `prelude` is what a definition needs to exist before it runs alone in an empty database. None of
  * the seven needs one: a foreign key may name a table that does not exist yet, and the one table
@@ -3848,10 +3851,11 @@ function migrationSpanHasWork(db: Database.Database): boolean {
  * The rebuilds of tables of an earlier shape (`legal_bodies` through `grant_presence_checks`), the
  * accounts' tables, the accounts' backfill and, last, the seven older tables brought to their
  * definitions (`OLDER_TABLE_DDL`) run in ONE IMMEDIATE transaction, with every step between them:
- * a start that fails in any of them undoes that transaction. On a database the builds before this
- * one made, that is every change this build makes; a column that a still older database gains
- * before the transaction (a guarded ADD COLUMN) stays. The next start makes the whole move. The
- * transaction is opened only when a look that takes no write lock finds one of them with
+ * a start that fails in any of them undoes that transaction. On a database of the shapes the tests
+ * hold (`EARLIER_SHAPES`), that leaves the file as it was. An older database first gains, before
+ * that transaction, what the builds in between added (tables, columns, indexes, table rules and
+ * their one-time data moves), and keeps it after a failed start. The next start makes the whole
+ * move. The transaction is opened only when a look that takes no write lock finds one of them with
  * something to do (`migrationSpanHasWork`), so a start that finds the database in its shape never
  * waits for another process's write; under the lock each step looks again, and a step another
  * process made in between writes nothing. The ops lines of those steps are written once the
@@ -4771,18 +4775,31 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     const counts = backfillAccounts(db, hold);
     after("accounts_backfill");
     // THE SEVEN OLDER TABLES TAKE THEIR DEFINITIONS (`OLDER_TABLE_DDL`), last. A database with
-    // history got some of their columns one build at a time, each added last, and may store them
-    // in another layout than a fresh database's: a table stored otherwise than its definition is
+    // history got some of their columns one build at a time, each added last, and may store them in
+    // another layout than a fresh database's: a table stored otherwise than its definition is
     // rebuilt to it, every row kept under its row number; one stored as defined is left alone. A
     // column, an index or a table rule its definition does not have stops the start
-    // (`alignOlderTable`): the migration's transaction is undone, and the columns added before it
-    // stay.
+    // (`alignOlderTable`): the migration's transaction is undone. On a database of the shapes the
+    // tests hold (`EARLIER_SHAPES`) that leaves the file as it was; an older database keeps what
+    // the builds in between added before that transaction (tables, columns, indexes, table rules
+    // and their one-time data moves).
     //
     // The rule for every later build. Any ALTER TABLE on one of these tables comes before these
     // steps, and its column is also written into the table's definition, last, on a line of its
     // own, as its ALTER names it; a column missing from the definition would stop every start on
-    // every database. A new index or table rule on one of them is a named statement of its
-    // `<T>_STATEMENTS`, with its own run site in `migrate` after the ALTER of every column it names.
+    // every database. "Last" means last of the COLUMNS, before the table's constraints: on `jobs`
+    // and `world_usage`, which end with table constraints, SQLite puts a column added by ALTER
+    // TABLE before the first table constraint. The new column is written into the definition with
+    // no SQL comment inside the table's text: a comment is part of the stored text, so every
+    // database that got the column by ALTER TABLE would be rebuilt once more. A new index or table
+    // rule on one of them is a named statement of its `<T>_STATEMENTS`, with its own run site in
+    // `migrate` after the ALTER of every column it names.
+    //
+    // Taking away or renaming a column, an index or a table rule of one of the seven is not covered
+    // by these steps: `alignOlderTable` has no way to leave a column behind, and the rebuild
+    // refuses a column, an index or a rule the definition does not name. Such a change needs its
+    // own step before these, as the earlier rebuilds have (`dropColumns`), or every database with
+    // history stops at its start.
     rebuiltWhen("companies", alignOlderTable(db, "companies"));
     after("aligned_companies");
     rebuiltWhen("formation_parties", alignOlderTable(db, "formation_parties"));

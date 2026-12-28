@@ -885,7 +885,7 @@ describe("what the rehearsal looks at", () => {
   test("the command's description says how to go back", () => {
     const command = buildCli(noChain).commands.find((c) => c.name() === "db:rehearse");
     expect(command?.description()).toContain(
-      "Going back: a start that fails undoes the migration's one transaction, which holds every change this build makes to a database the builds before it made (a column that a still older database gains before that transaction stays); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+      "Going back: a start that fails undoes the migration's one transaction; on a database of main at fd12acea (23 December 2026) that leaves the file as it was, and an older database keeps what the builds in between added before that transaction (tables, columns, indexes, table rules and their one-time data moves); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
     );
   });
 
