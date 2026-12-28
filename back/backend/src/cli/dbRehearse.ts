@@ -250,9 +250,10 @@ function contentPlan(table: string, was: TableShape, will: TableShape): ContentP
 
 /**
  * A digest of each compared column of `table` on one side of the run, the table being of `shape`
- * there: every value as SQLite's own literal (`quote`, so a value that changed its storage class
- * reads differently), in the plan's order. A column the table lacks on that side, or a table that
- * is not there, has no digest.
+ * there, in the plan's order: a text as `T` and its bytes in hex, which reads past a NUL character
+ * where `quote` stops, and every other value as SQLite's own literal (`quote`). No literal starts
+ * with T, so a value that changed its storage class reads differently. A column the table lacks on
+ * that side, or a table that is not there, has no digest.
  */
 function columnDigests(
   db: Database.Database,
@@ -270,12 +271,12 @@ function columnDigests(
   return plan.compared.map((column) => {
     const name = column[side];
     if (!has(name)) return undefined;
+    const value = name === "rowid" ? "rowid" : quoted(name);
     const hash = createHash("sha256");
     for (const literal of db
       .prepare(
-        `SELECT quote(${name === "rowid" ? "rowid" : quoted(name)}) FROM ${quoted(table)}${
-          ordered === "" ? "" : ` ORDER BY ${ordered}`
-        }`,
+        `SELECT CASE typeof(${value}) WHEN 'text' THEN 'T' || hex(${value}) ELSE quote(${value}) END
+           FROM ${quoted(table)}${ordered === "" ? "" : ` ORDER BY ${ordered}`}`,
       )
       .pluck()
       .iterate() as IterableIterator<string>)

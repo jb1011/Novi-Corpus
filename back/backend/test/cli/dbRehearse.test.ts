@@ -459,6 +459,48 @@ describe("what the rehearsal looks at", () => {
     }
   });
 
+  test.each([
+    ["a text, only after a NUL character", "'a' || char(0) || 'b'", "'a' || char(0) || 'c'"],
+    ["a text to the number it reads as", "'1'", "1"],
+    ["a text to the number its bytes read as in hex", "'1'", "31"],
+    ["a text to a binary value of the same bytes", "'1'", "x'31'"],
+  ])(
+    "a migration that changes %s, in a table that is not rebuilt, fails the run on its content alone",
+    (_, before, after) => {
+      const db = earlierShapeDb(BOX_SHAPE);
+      try {
+        seedEarlierShape(db);
+        // A column with no type stores each value in the class it is written in.
+        db.exec(`CREATE TABLE _litestream_x (v); INSERT INTO _litestream_x (v) VALUES (${before})`);
+        let runs = 0;
+        // A faulty migration: on its first run only, it writes the other value.
+        const faulty = (d: Database.Database): MigrationReport => {
+          const done = migrate(d);
+          runs += 1;
+          if (runs === 1) d.exec(`UPDATE _litestream_x SET v = ${after}`);
+          return done;
+        };
+
+        const report = rehearse(db, faulty);
+
+        expect(runs).toBe(2);
+        expect(report.rebuilt).not.toContain("_litestream_x");
+        const kept = report.contentKept._litestream_x;
+        if (kept === undefined) throw new Error("no content of _litestream_x");
+        expect(kept.after).not.toBe(kept.before);
+        expect(rehearsalFailed(report)).toBe(true);
+        expect(
+          rehearsalFailed({
+            ...report,
+            contentKept: { ...report.contentKept, _litestream_x: { ...kept, after: kept.before } },
+          }),
+        ).toBe(false);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
   test("a table of the backup service whose stored text a migration changed is not set apart: it stays in schemaDiffers, and the run fails", () => {
     const db = earlierShapeDb(BOX_SHAPE);
     try {
