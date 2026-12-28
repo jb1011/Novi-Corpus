@@ -24,7 +24,7 @@ import { normalizeSchemaSql } from "./schemaSql";
  *     sequence of AUTOINCREMENT is set back to where it stood, so no id is given out twice.
  *  6. The indexes, then the triggers: after the rows, so that a trigger that refuses a row not
  *     born in its first state (`trg_legal_bodies_insert`) never sees the copy.
- *  7. The copy is dropped, once the first two checks have read it.
+ *  7. The copy is dropped, once the second check has read it.
  *
  * Four checks, each a throw from inside the caller's transaction, which rolls everything back: the
  * table holds the number of rows it started with; every value it kept is the one from before
@@ -35,25 +35,27 @@ import { normalizeSchemaSql } from "./schemaSql";
  * exact text).
  *
  * What the second check compares is every column of the new definition that keeps an old one: under
- * its own name with no `fill`, or renamed, its `fill` being that one old column and nothing else
- * (`o.name` or `o."name"`). A column with a computed `fill`, one that takes its DEFAULT and an old
- * one in `dropColumns` keep nothing and are not compared. So a rebuild that is meant to change a
- * value it keeps (a column's type, say, under which SQLite stores the value otherwise) must say so
- * with a `fill` that computes it, or it is refused. The rows are paired by rowid or, in a table
- * WITHOUT ROWID, by primary key: a rebuild that gives a row another rowid (another column becomes
- * the INTEGER PRIMARY KEY), or whose key is filled by an expression that does not give the same
- * value twice, is refused too. The sentence of a refusal names the table, the columns and the
- * number of rows, never a value: these tables hold names, email addresses and encrypted numbers.
+ * its own name with no `fill`, or with a `fill` that is one old column and nothing else, however it
+ * is written (`o.name`, `(o."name")`): SQLite says which column it is, not the text. A column with a
+ * computed `fill`, one that takes its DEFAULT and an old one in `dropColumns` keep nothing and are
+ * not compared. So a rebuild that is meant to change a value it keeps (a column's type, say, under
+ * which SQLite stores the value otherwise) must say so with a `fill` that computes it,
+ * `CAST(o.v AS INTEGER)` say, or it is refused. The rows are paired by rowid or, in a table WITHOUT
+ * ROWID, by primary key: a rebuild that gives a row another rowid (another column becomes the
+ * INTEGER PRIMARY KEY), or whose key is filled by an expression that does not give the same value
+ * twice, is refused too. The sentence of a refusal names the table, the columns and the number of
+ * rows, never a value: these tables hold names, email addresses and encrypted numbers.
  *
  * Before anything is written, it refuses a call outside a transaction, a table that is not stored
  * under that exact name, a table that a foreign key with an action (ON DELETE or ON UPDATE other
  * than NO ACTION) points at, since the drop would fire it, a table that already has such a broken
  * key (its rows, or the rows that point at it: they are to be repaired first, and the check after
  * the rebuild then speaks only of what the rebuild did), a table that carries an index or a trigger
- * the spec does not name, since the drop would take it and nothing would make it again, and an old
- * column that has no place in the new definition under its own name and is not in `dropColumns`,
- * since its values would be lost. A row elsewhere that points at nothing is no work of this
- * rebuild, and stops it neither before nor after.
+ * the spec does not name, since the drop would take it and nothing would make it again, a table
+ * that has a generated column, in its old or its new shape, since a rebuild neither copies nor
+ * compares one, and an old column that has no place in the new definition under its own name and is
+ * not in `dropColumns`, since its values would be lost. A row elsewhere that points at nothing is
+ * no work of this rebuild, and stops it neither before nor after.
  */
 export interface TableRebuildSpec {
   /** The table, under its exact stored name. */
@@ -63,8 +65,12 @@ export interface TableRebuildSpec {
   indexes: readonly string[];
   /** The triggers that stand ON `table`. Created after the rows are back. */
   triggers: readonly string[];
-  /** New column -> SQL expression over the old row, whose alias is `o`. A new column with
-   *  no entry takes the old column of the same name, or its DEFAULT when there is none. */
+  /** New column -> SQL expression over the old row, whose alias is `o`. Every column of the old row
+   *  is written with it, `o.`: in the key of a table WITHOUT ROWID, a name without it that the new
+   *  table has too is ambiguous in the check, and stops the rebuild. A `fill` that is one old
+   *  column, however it is written, keeps it and is compared; one meant to change the value
+   *  computes it, `CAST(o.v AS INTEGER)` say. A new column with no entry takes the old column of
+   *  the same name, or its DEFAULT when there is none. */
   fill?: Readonly<Record<string, string>>;
   /** The old columns this rebuild leaves behind on purpose (a renamed column's old name). Any
    *  other old column must have a place in the new definition under its own name. A name the
@@ -114,6 +120,7 @@ function scratchSchema(
 ): TableSchema & {
   createTable: string;
   columns: string[];
+  generated: string[];
   hasRowid: boolean;
   autoincrement: boolean;
 } {
@@ -128,6 +135,7 @@ function scratchSchema(
       ...schema,
       createTable: schema.createTable,
       columns: columnsOf(scratch, table),
+      generated: generatedColumnsOf(scratch, table),
       hasRowid: hasRowid(scratch, table),
       // SQLite makes `sqlite_sequence` with the first AUTOINCREMENT table: in a scratch database
       // that holds nothing but this definition, it exists only if this table is one.
@@ -209,6 +217,18 @@ function columnsOf(db: Database.Database, table: string): string[] {
   );
 }
 
+/** The table's generated columns, which `columnsOf` does not list: `table_info` leaves them out. */
+function generatedColumnsOf(db: Database.Database, table: string): string[] {
+  return (
+    db.prepare(`PRAGMA main.table_xinfo(${quoted(table)})`).all() as {
+      name: string;
+      hidden: number | bigint;
+    }[]
+  )
+    .filter((c) => Number(c.hidden) !== 0)
+    .map((c) => c.name);
+}
+
 function hasRowid(db: Database.Database, table: string): boolean {
   const row = db
     .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
@@ -259,7 +279,7 @@ export interface KeptValues {
  * and nothing else. The unary `+` takes away the column's affinity, so no side is converted for the
  * comparison (`'1'` is not 1), and `COLLATE BINARY` stands over the column's own collation, so a
  * text is compared byte for byte whatever the column's rule (`'A'` is not `'a'` in a NOCASE
- * column), past a NUL character too.
+ * column), past a NUL character too. SQLite reads -0.0 and 0.0 as equal, and so does the check.
  *
  * In the pairing it is the other way round: the key keeps its affinity and its collation, and the
  * expression has none (`+`), so each row is found under the key the copy back stored for it, even
@@ -303,12 +323,6 @@ export function compareKeptValues(
 
 /** A column under one of these names hides the rowid from every query that names it. */
 const ROWID_NAMES = new Set(["rowid", "oid", "_rowid_"]);
-
-/** True when `expression` is the old column `column` and nothing else: `o.name` or `o."name"`. */
-function isJustColumn(expression: string, column: string): boolean {
-  const text = expression.trim().toLowerCase();
-  return [column, quoted(column)].some((name) => text === `o.${name}`.toLowerCase());
-}
 
 /** Rebuilds `spec.table` in place, as the comment of `TableRebuildSpec` says, inside the caller's
  *  transaction; answers the number of rows it copied back. */
@@ -390,6 +404,13 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     throw new Error(
       `rebuildTable: the trigger ${unnamed.name} stands on ${table} and is not in the spec; the rebuild would drop it`,
     );
+  // `columnsOf` does not list a generated column, so its values would be lost, or computed again,
+  // without a word.
+  const [generated] = [...generatedColumnsOf(db, table), ...defined.generated];
+  if (generated !== undefined)
+    throw new Error(
+      `rebuildTable: ${table} has a generated column, ${generated}, which a rebuild neither copies nor compares`,
+    );
   const fill = spec.fill ?? {};
   const newColumns = new Map(defined.columns.map((c) => [c.toLowerCase(), c]));
   for (const column of Object.keys(fill))
@@ -461,6 +482,17 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
   // 5. The rows back. The rowid comes first in the list, so that a column that is the new rowid
   //    (INTEGER PRIMARY KEY) is the one that decides it.
   const fillByName = new Map(Object.entries(fill).map(([c, e]) => [c.toLowerCase(), e]));
+  // The old column that `expression` is, when it is one and nothing else. SQLite is asked, not the
+  // text: it names the column a result comes from unchanged, however it is written, and none for a
+  // computed one. A column of another table, or the rowid, is no old column. A subquery that
+  // answers a column of the copy counts as that column, so one that gives a row another value than
+  // its own is refused. Preparing the statement runs nothing.
+  const justColumn = (expression: string): string | undefined => {
+    const [origin] = db.prepare(`SELECT (${expression}) FROM ${aside} AS o`).columns();
+    return origin?.database === "temp" && origin.table === `rebuild_${table}`
+      ? oldColumns.find((c) => c === origin.column)
+      : undefined;
+  };
   const targets: string[] = [];
   const values: string[] = [];
   const kept: KeptColumn[] = [];
@@ -472,9 +504,7 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
   for (const column of defined.columns) {
     const expression = fillByName.get(column.toLowerCase());
     const from =
-      expression === undefined
-        ? oldByName.get(column.toLowerCase())
-        : oldColumns.find((c) => isJustColumn(expression, c));
+      expression === undefined ? oldByName.get(column.toLowerCase()) : justColumn(expression);
     if (from !== undefined) kept.push({ column, from });
     if (expression !== undefined) given.set(column, `(${expression})`);
     else if (from !== undefined) given.set(column, `o.${quoted(from)}`);
@@ -510,7 +540,10 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
   if (after !== rows)
     throw new Error(`rebuildTable: ${table} holds ${after} rows after its rebuild, ${rows} before`);
   // A key column that took its DEFAULT was given no value, and tells no row from another: it is
-  // paired with itself.
+  // paired with itself. When such a column leads the key, the key cannot be searched from its
+  // start, and the pairing leans on the index SQLite builds by itself for the join, which the
+  // connection leaves on (`PRAGMA automatic_index`): without it, each row would read the whole
+  // table.
   const pairing: RowPairing = defined.hasRowid
     ? "rowid"
     : primaryKeyOf(db, table).map((column) => ({

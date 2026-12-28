@@ -545,7 +545,9 @@ describe("rebuildTable", () => {
       );
     });
 
-    describe.each(["o.v", 'o."v"'])("through a rename, `%s`", (source) => {
+    // One old column and nothing else, in each way SQL can write it.
+    const spellings = ["o.v", 'o."v"', "(o.v)", "o.[v]", "o.`v`", "o . v", '"o".v', "O.V", "v"];
+    describe.each(spellings)("through a rename, `%s`", (source) => {
       const renamed = (own: TableRebuildSpec, type: string): TableRebuildSpec => ({
         ...own,
         createTable: own.createTable.replace("v TEXT", `w ${type}`),
@@ -583,6 +585,48 @@ describe("rebuildTable", () => {
         "four",
         "seven",
       ]);
+    });
+
+    // Each of them gives the new column a value that is not the old one, or not in its class: were
+    // it taken for the old column, the rebuild would be refused.
+    test.each([
+      ["+o.v", "INTEGER", [7, "n/a", null, 42]],
+      ["CAST(o.v AS TEXT)", "INTEGER", [7, "n/a", null, 42]],
+      ["lower(o.v)", "INTEGER", [7, "n/a", null, 42]],
+      ["CASE WHEN o.v <> 'n/a' THEN o.v END", "INTEGER", [7, null, null, 42]],
+      ["o.rowid", "TEXT", ["1", "2", "4", "7"]],
+      // The column of the same name of another table, beside the copy in `temp`…
+      [
+        "(SELECT x.v FROM temp.other AS x WHERE x.k = o.k)",
+        "TEXT",
+        ["other one", "other two", null, null],
+      ],
+      // …and of one under the copy's own name, in the database itself.
+      [
+        "(SELECT x.v FROM main.rebuild_rebuild_probe AS x WHERE x.k = o.k)",
+        "TEXT",
+        ["other one", "other two", null, null],
+      ],
+    ])("a rename that is computed, `%s`, is not compared", (source, type, values) => {
+      const own = probe();
+      for (const other of ["temp.other", "main.rebuild_rebuild_probe"])
+        db.exec(`
+          CREATE TABLE ${other} (k TEXT, v TEXT);
+          INSERT INTO ${other} VALUES ('one', 'other one'), ('two', 'other two');
+        `);
+
+      expect(
+        rebuildInTransaction({
+          ...own,
+          createTable: own.createTable.replace("v TEXT", `w ${type}`),
+          fill: { w: source },
+          dropColumns: ["v"],
+        }),
+      ).toEqual({ rows: 4 });
+
+      expect(db.prepare("SELECT w FROM rebuild_probe ORDER BY rowid").pluck().all()).toEqual(
+        values,
+      );
     });
 
     test("a row that finds no row it came from is counted, and no value is spoken of", () => {
@@ -691,6 +735,50 @@ describe("rebuildTable", () => {
           ["key", "q", "08", "n/a"],
           ["key", "q", "Y", null],
         ]);
+      });
+    });
+  });
+
+  describe("1.17 a generated column, neither copied nor compared, refuses the rebuild before anything is written", () => {
+    const without = "CREATE TABLE rebuild_probe (id INTEGER PRIMARY KEY, a TEXT)";
+    const plain = "CREATE TABLE rebuild_probe (id INTEGER PRIMARY KEY, a TEXT, b TEXT)";
+    const generated = (kind: string) =>
+      `CREATE TABLE rebuild_probe (id INTEGER PRIMARY KEY, a TEXT,
+         b TEXT GENERATED ALWAYS AS (upper(a)) ${kind})`;
+
+    describe.each(["VIRTUAL", "STORED"])("%s", (kind) => {
+      test.each([
+        ["made plain", generated(kind), plain],
+        ["that stays generated", generated(kind), generated(kind)],
+        ["that the new definition adds", without, generated(kind)],
+        ["made of a plain one", plain, generated(kind)],
+      ])("one %s", (_, before, createTable) => {
+        db.exec(before);
+        db.exec("INSERT INTO rebuild_probe (id, a) VALUES (1, 'x'), (5, 'y')");
+        const look = () => ({
+          rows: rowsOf("rebuild_probe"),
+          classes: storageClassesOf("rebuild_probe"),
+          schema: db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").all(),
+          temp: db.prepare("SELECT name FROM temp.sqlite_master").all(),
+          // Counts the rows a transaction wrote even once it is rolled back.
+          written: db.prepare("SELECT total_changes()").pluck().get(),
+        });
+        const was = look();
+        expect(was.temp).toEqual([]);
+
+        expect(() =>
+          rebuildInTransaction({
+            table: "rebuild_probe",
+            createTable,
+            indexes: [],
+            triggers: [],
+          }),
+        ).toThrow(
+          /^rebuildTable: rebuild_probe has a generated column, b, which a rebuild neither copies nor compares$/,
+        );
+
+        expect(db.inTransaction).toBe(false);
+        expect(look()).toEqual(was);
       });
     });
   });

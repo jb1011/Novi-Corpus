@@ -10,9 +10,10 @@
  * numbers, its empty values and its binary values; a second start writes nothing; and two
  * connections that start together on one file both finish, one of them making the move. Over the
  * three earlier shapes and a fresh database: none of the seven is rebuilt. A database no build
- * made, whose job points at no entity, gets a stop that names the table. A start that fails, or
- * that finds what no definition has, is in `migrateOneTransaction.test.ts`. Every address is a
- * placeholder.
+ * made, whose job points at no entity, gets a stop that names the table; so does one that holds a
+ * value a definition would store otherwise, in a column kept or renamed, and it is byte for byte
+ * as it was. A start that fails, or that finds what no definition has, is in
+ * `migrateOneTransaction.test.ts`. Every address is a placeholder.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -359,5 +360,71 @@ describe("a database no build made", () => {
     expect(db.inTransaction).toBe(false);
     expect(job()).toEqual(before);
     expect(db.pragma("foreign_key_list(jobs)")).toEqual([]);
+  });
+
+  /** The start of `db` stops with exactly `sentence`, and leaves the database byte for byte as it
+   *  was, nothing in `temp` and no transaction open. */
+  function stops(db: Database.Database, sentence: string) {
+    const bytes = db.serialize();
+    let message = "";
+    try {
+      migrate(db);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    vi.restoreAllMocks();
+
+    expect(message).toBe(sentence);
+    expect(db.serialize().equals(bytes)).toBe(true);
+    expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
+    expect(db.inTransaction).toBe(false);
+  }
+
+  test("gets a stop that leaves it byte for byte as it was, when a definition would store a value otherwise: world_usage counting in a TEXT column", () => {
+    const db = shapeDb(BOX_SHAPE);
+    seedEarlierShape(db);
+    db.exec(`
+      DROP TABLE world_usage;
+      CREATE TABLE world_usage (
+        human_id TEXT NOT NULL, resource TEXT NOT NULL, used TEXT NOT NULL DEFAULT 0,
+        paid_attempts INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (human_id, resource)
+      );
+      INSERT INTO world_usage (human_id, resource, used, updated_at)
+        VALUES ('human-a', 'entity', '007', 1), ('human-b', 'entity', 'n/a', 1),
+               ('human-c', 'entity', '42', 1);
+    `);
+
+    stops(
+      db,
+      "rebuildTable: after its rebuild, world_usage does not hold what it held before: used (2 rows)",
+    );
+  });
+
+  test("the first sign-ins renamed from address to account_id are compared: under a planted definition that would store them otherwise, the start stops and names account_id", () => {
+    // The real definition takes a text that is an account id and nothing else, so no value it
+    // takes can change on the way: the definition is planted, and the rows are ones it changes.
+    const db = shapeDb(BOX_SHAPE);
+    seedEarlierShape(db);
+    db.exec(`
+      DROP TABLE tenant_first_seen;
+      CREATE TABLE tenant_first_seen (address TEXT PRIMARY KEY NOT NULL, first_seen_at INTEGER NOT NULL);
+      INSERT INTO tenant_first_seen (address, first_seen_at)
+        VALUES ('007', 1790000000000), ('n/a', 1790000000001), ('42', 1790000000002);
+    `);
+    const planted: string[] = [];
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation(((source: string) => {
+      if (!/^\s*CREATE TABLE tenant_first_seen\b/.test(source)) return prepare(source);
+      planted.push(source);
+      return prepare(`CREATE TABLE tenant_first_seen (
+        account_id NUMERIC PRIMARY KEY NOT NULL, first_seen_at INTEGER NOT NULL)`);
+    }) as typeof db.prepare);
+
+    stops(
+      db,
+      "rebuildTable: after its rebuild, tenant_first_seen does not hold what it held before: account_id (2 rows)",
+    );
+    expect(planted).toHaveLength(1);
   });
 });
