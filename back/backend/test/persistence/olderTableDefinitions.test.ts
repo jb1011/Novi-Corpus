@@ -5,8 +5,8 @@
  * Pinned here: a fresh database is unchanged by them (it reads as the committed fixture of this
  * build, `at-part-1a.sql`, under the rehearsal's own comparison); each definition runs alone in an
  * empty database and makes its table, its indexes and its table rules, and nothing else; a fresh
- * database stores each as defined; and the database with history (`BOX_SHAPE`), seeded and
- * migrated, stores none of the seven as defined.
+ * database stores each as defined; and the database with history (`BOX_SHAPE`), seeded, stores
+ * none of the seven as defined until the migration's seven last steps, and each after them.
  */
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -122,12 +122,18 @@ describe.each([...OLDER_TABLES])("the definition of %s", (table) => {
     expect(storedAs(freshDb(), ddl, table, prelude)).toBe(true);
   });
 
-  test("the seeded database with history, after the migration, does not store it as defined yet", () => {
+  test("the seeded database with history does not store it as defined before the migration's seven last steps, and stores it as defined after them", () => {
     const { ddl, prelude } = definitionOf(table);
     const copy = earlierShapeDb(BOX_SHAPE);
     open.push(copy);
     seedEarlierShape(copy);
-    migrate(copy);
-    expect(storedAs(copy, ddl, table, prelude)).toBe(false);
+    let beforeTheSeven: boolean | undefined;
+    migrate(copy, {
+      afterStep: (step) => {
+        if (step === "accounts_backfill") beforeTheSeven = storedAs(copy, ddl, table, prelude);
+      },
+    });
+    expect(beforeTheSeven).toBe(false);
+    expect(storedAs(copy, ddl, table, prelude)).toBe(true);
   });
 });

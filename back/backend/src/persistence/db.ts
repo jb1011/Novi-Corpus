@@ -46,8 +46,7 @@ export function openDatabase(path: string): Database.Database {
 /**
  * One table's definition: its statements joined, in the order a fresh database makes them, the
  * table's one CREATE TABLE first, then each index and each table rule. `migrate` runs each
- * statement at its own place, from the same entry (see `OLDER_TABLE_DDL`). A function declaration,
- * so the definitions above its text can call it.
+ * statement at its own place, from the same entry (see `OLDER_TABLE_DDL`).
  */
 function tableDefinition(statements: Readonly<Record<string, string>>): string {
   return Object.values(statements).join("\n");
@@ -1182,8 +1181,8 @@ const WORLD_USAGE_DDL = tableDefinition(WORLD_USAGE_STATEMENTS);
  * SQLite writes it there: `, name TYPE` before the closing bracket, exactly as its ADD COLUMN
  * writes it, in the order those run. The definition is then, character for character, the text a
  * fresh database has always stored. Every character of a table's text, a comment inside it
- * included, is part of what the database stores: an edit to any of it makes every database differ
- * from its definition.
+ * included, is part of what the database stores: an edit to any of it but its spacing makes every
+ * database differ from its definition.
  *
  * `prelude` is what a definition needs to exist before it runs alone in an empty database. None of
  * the seven needs one: a foreign key may name a table that does not exist yet, and the one table
@@ -3611,13 +3610,29 @@ const hasColumn = (db: Database.Database, table: string, column: string): boolea
     (c) => c.name === column,
   );
 
+/** The definition of `table`, one of the seven older tables (`OLDER_TABLE_DDL`). */
+function olderTableDefinition(table: string): { ddl: string; prelude?: string } {
+  const definition = OLDER_TABLE_DDL[table];
+  if (definition === undefined) throw new Error(`OLDER_TABLE_DDL has no ${table}`);
+  return definition;
+}
+
+/** True while `table`, one of the seven older tables, is stored otherwise than its definition
+ *  (`storedAs`), or is missing. */
+function differsFromDefinition(db: Database.Database, table: string): boolean {
+  const { ddl, prelude } = olderTableDefinition(table);
+  return !storedAs(db, ddl, table, prelude);
+}
+
 /**
  * The look of each rebuild of an earlier shape: true while the table still has that shape. A
  * missing table reads as one to make, so `migrate`'s own look, made before the tables are
  * created, counts it as work; all but `tenant_first_seen`'s, which reads a missing table as nothing
  * to rebuild (it looks for the `address` column). The look is true there anyway: a database
  * without that table is older than the accounts' tables and has none of them, and a missing object
- * of `ACCOUNTS_DDL` is work.
+ * of `ACCOUNTS_DDL` is work. Each of the seven older tables has one too, made from its entry of
+ * `OLDER_TABLE_DDL`, so that none of them can be left out: true while the table is stored
+ * otherwise than its definition (`differsFromDefinition`).
  */
 const REBUILD_LOOKS = {
   agreement_adoptions: (db: Database.Database) =>
@@ -3628,6 +3643,12 @@ const REBUILD_LOOKS = {
   pot_declarations: (db: Database.Database) => !hasColumn(db, "pot_declarations", "guardian"),
   grant_presence_checks: (db: Database.Database) =>
     !storedAs(db, GRANT_PRESENCE_CHECKS_DDL, "grant_presence_checks"),
+  ...Object.fromEntries(
+    Object.keys(OLDER_TABLE_DDL).map((table) => [
+      table,
+      (db: Database.Database) => differsFromDefinition(db, table),
+    ]),
+  ),
 } as const;
 
 /**
@@ -3712,6 +3733,19 @@ export function migratePresenceAccountId(db: Database.Database): boolean {
   );
 }
 
+/**
+ * One of the seven older tables brought to its definition (`OLDER_TABLE_DDL`), by one call of
+ * `rebuildEarlierShape` with its look: a table stored otherwise than its definition is rebuilt,
+ * every row kept under its row number, and one stored as defined is left alone. Nothing is filled
+ * and no column is left behind, so a column, an index or a table rule that the definition does not
+ * have stops the start with `rebuildTable`'s own sentence, naming it. Answers whether it rebuilt
+ * the table.
+ */
+function alignOlderTable(db: Database.Database, table: string): boolean {
+  const { ddl, prelude } = olderTableDefinition(table);
+  return rebuildEarlierShape(db, () => differsFromDefinition(db, table), ddl, table, { prelude });
+}
+
 /** What a run of `migrate` did that a rehearsal of it reports (`db:rehearse`). */
 export interface MigrationReport {
   /** The counts of `backfillAccounts`; undefined when it had already run. */
@@ -3730,7 +3764,14 @@ export type MigrationSpanStep =
   | "pot_declarations"
   | "grant_presence_checks"
   | "accounts"
-  | "accounts_backfill";
+  | "accounts_backfill"
+  | "aligned_companies"
+  | "aligned_formation_parties"
+  | "aligned_formation_payments"
+  | "aligned_entities"
+  | "aligned_documents"
+  | "aligned_jobs"
+  | "aligned_world_usage";
 
 export interface MigrateOptions {
   /** A test's seam: called after each step of the one transaction with the step's name. A throw
@@ -3740,9 +3781,10 @@ export interface MigrateOptions {
 
 /**
  * `migrate`'s look at the steps of its one transaction, which takes no write lock: true when any
- * of them has something to do (the legal-body schema step, one of the five other rebuilds, an
- * object or a column of the accounts' tables missing, or the accounts' backfill not yet run). Each
- * step looks again once the transaction holds the lock.
+ * of them has something to do (the legal-body schema step, one of the five other rebuilds of an
+ * earlier shape, an object or a column of the accounts' tables missing, the accounts' backfill not
+ * yet run, or one of the seven older tables stored otherwise than its definition). Each step looks
+ * again once the transaction holds the lock.
  */
 function migrationSpanHasWork(db: Database.Database): boolean {
   if (legalBodySchemaHasWork(db)) return true;
@@ -3762,13 +3804,14 @@ function migrationSpanHasWork(db: Database.Database): boolean {
  * Create tables if absent, and bring a database of an earlier build up to this one. Idempotent.
  *
  * The rebuilds of tables of an earlier shape (`legal_bodies` through `grant_presence_checks`), the
- * accounts' tables and the accounts' backfill run in ONE IMMEDIATE transaction, with every step
- * between them: a start that fails in any of them leaves the schema and every row as they were,
- * and the next start makes the whole move. The transaction is opened only when a look that takes
- * no write lock finds one of them with something to do (`migrationSpanHasWork`), so a start that
- * finds the database in its shape never waits for another process's write; under the lock each
- * step looks again, and a step another process made in between writes nothing. The ops lines of
- * those steps are written once the transaction has committed.
+ * accounts' tables, the accounts' backfill and, last, the seven older tables brought to their
+ * definitions (`OLDER_TABLE_DDL`) run in ONE IMMEDIATE transaction, with every step between them:
+ * a start that fails in any of them leaves the schema and every row as they were, and the next
+ * start makes the whole move. The transaction is opened only when a look that takes no write lock
+ * finds one of them with something to do (`migrationSpanHasWork`), so a start that finds the
+ * database in its shape never waits for another process's write; under the lock each step looks
+ * again, and a step another process made in between writes nothing. The ops lines of those steps
+ * are written once the transaction has committed.
  */
 export function migrate(db: Database.Database, options: MigrateOptions = {}): MigrationReport {
   db.exec(`
@@ -3846,7 +3889,7 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     );
     CREATE INDEX IF NOT EXISTS idx_passkeys_tenant ON passkeys(owner_tenant);
 
-    ${JOBS_DDL}
+    ${JOBS_STATEMENTS.table}
 
     CREATE TABLE IF NOT EXISTS job_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3961,7 +4004,7 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     );
 
     -- Per-human AUTHORIZATION allowance per resource.
-    ${WORLD_USAGE_DDL}
+    ${WORLD_USAGE_STATEMENTS.table}
 
     -- Cache of AgentBook lookupHuman(address) reads (World Chain RPC) so demo-time RPC
     -- flakiness cannot stall the paywall. Only POSITIVE results are cached (fail-closed).
@@ -4113,8 +4156,12 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     -- the money path. Without it the count is a full scan of every formation ever opened.
     CREATE INDEX IF NOT EXISTS idx_formation_created ON formation_requests(step, created_at);
 
-    ${COMPANIES_DDL}
-    ${FORMATION_PAYMENTS_DDL}
+    ${COMPANIES_STATEMENTS.table}
+    ${COMPANIES_STATEMENTS.idx_companies_tenant_created}
+    ${FORMATION_PAYMENTS_STATEMENTS.table}
+    ${FORMATION_PAYMENTS_STATEMENTS.idx_formation_payments_one_live}
+    ${FORMATION_PAYMENTS_STATEMENTS.idx_formation_payments_company}
+    ${FORMATION_PAYMENTS_STATEMENTS.idx_formation_payments_status_window}
     -- A customer's declaration of an existing company, and the operator's checks of it.
     ${COMPANY_DECLARATIONS_DDL}
     ${COMPANY_CHECKS_DDL}
@@ -4676,6 +4723,32 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     after("accounts");
     const counts = backfillAccounts(db, hold);
     after("accounts_backfill");
+    // THE SEVEN OLDER TABLES TAKE THEIR DEFINITIONS (`OLDER_TABLE_DDL`), last. A database with
+    // history got some of their columns one build at a time, each added last, and may store them
+    // in another layout than a fresh database's: a table stored otherwise than its definition is
+    // rebuilt to it, every row kept under its row number; one stored as defined is left alone. A
+    // column, an index or a table rule its definition does not have stops the start, and the
+    // database stays as it was (`alignOlderTable`).
+    //
+    // The rule for every later build. Any ALTER TABLE on one of these tables comes before these
+    // steps, and its column is also written into the table's definition, last, as SQLite writes an
+    // added column there; a column missing from the definition would stop every start on every
+    // database. A new index or table rule on one of them is a named statement of its
+    // `<T>_STATEMENTS`, with its own run site in `migrate` after the ALTER of every column it names.
+    rebuiltWhen("companies", alignOlderTable(db, "companies"));
+    after("aligned_companies");
+    rebuiltWhen("formation_parties", alignOlderTable(db, "formation_parties"));
+    after("aligned_formation_parties");
+    rebuiltWhen("formation_payments", alignOlderTable(db, "formation_payments"));
+    after("aligned_formation_payments");
+    rebuiltWhen("entities", alignOlderTable(db, "entities"));
+    after("aligned_entities");
+    rebuiltWhen("documents", alignOlderTable(db, "documents"));
+    after("aligned_documents");
+    rebuiltWhen("jobs", alignOlderTable(db, "jobs"));
+    after("aligned_jobs");
+    rebuiltWhen("world_usage", alignOlderTable(db, "world_usage"));
+    after("aligned_world_usage");
     return counts;
   };
   const accountsBackfill = migrationSpanHasWork(db) ? db.transaction(span).immediate() : span();

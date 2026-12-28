@@ -22,36 +22,81 @@ describe("jobs migration", () => {
  * The box's `jobs` table holds the rows this feature exists for: the failed jobs whose budget is
  * still in the contract. So the two new columns have to reach it the way every other column in
  * this schema reached it — `ALTER TABLE … ADD COLUMN` behind a `PRAGMA table_info` guard, with
- * the existing rows untouched and the status CHECK list exactly as it was. Rebuilding the table
- * to add them would mean dropping and recreating the one table nothing may be lost from.
+ * the existing rows untouched and the status CHECK list exactly as it was. At the end of the
+ * migration's transaction the table is then brought to its definition by the checked rebuild
+ * (`rebuildTable`), with every row kept, or the whole start is undone.
  *
  * `PRE_ESCROW_JOBS_DDL` is the shape as it stood before this change, frozen. It must never be
  * "kept in sync" with `db.ts`: if it drifts, the fixture stops proving anything.
  */
 const PRE_ESCROW_JOBS_DDL = `
-  CREATE TABLE jobs (
-    job_key TEXT PRIMARY KEY,
-    job_id TEXT,
-    entity_key TEXT NOT NULL,
-    owner_tenant_id TEXT,
-    status TEXT NOT NULL CHECK (status IN ('pending','created','funded','submitted','completed','reputed','failed')),
-    client_address TEXT NOT NULL,
-    evaluator_address TEXT NOT NULL,
-    provider_address TEXT NOT NULL,
-    budget_amount TEXT NOT NULL,
-    description TEXT NOT NULL,
-    deliverable_hash TEXT, deliverable_path TEXT,
-    create_tx_hash TEXT, fund_tx_hash TEXT, submit_tx_hash TEXT, complete_tx_hash TEXT, sweep_tx_hash TEXT, reputation_tx_hash TEXT,
-    error TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
+    CREATE TABLE IF NOT EXISTS jobs (
+      job_key TEXT PRIMARY KEY,
+      job_id TEXT,
+      entity_key TEXT NOT NULL,
+      owner_tenant_id TEXT,
+      status TEXT NOT NULL CHECK (status IN ('pending','created','funded','submitted','completed','reputed','failed')),
+      client_address TEXT NOT NULL,
+      evaluator_address TEXT NOT NULL,
+      provider_address TEXT NOT NULL,
+      budget_amount TEXT NOT NULL,
+      description TEXT NOT NULL,
+      deliverable_hash TEXT, deliverable_path TEXT,
+      create_tx_hash TEXT, fund_tx_hash TEXT, submit_tx_hash TEXT, complete_tx_hash TEXT, sweep_tx_hash TEXT, reputation_tx_hash TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (entity_key) REFERENCES entities(idempotency_key)
+    );
+`;
+
+/**
+ * `PRE_ESCROW_ENTITIES_DDL` is the `entities` table of the same build, frozen with it: the table
+ * the job's foreign key names. It must never be "kept in sync" with `db.ts` either.
+ */
+const PRE_ESCROW_ENTITIES_DDL = `
+    CREATE TABLE IF NOT EXISTS entities (
+      idempotency_key TEXT PRIMARY KEY,
+      name            TEXT NOT NULL,
+      status          TEXT NOT NULL CHECK (status IN ('pending','provisioned','translating','created','bound','funded','failed')),
+      manager         TEXT NOT NULL,
+      guardian        TEXT NOT NULL,
+      operator        TEXT,
+      turnkey_sub_org_id TEXT,
+      turnkey_wallet_id  TEXT,
+      owner_tenant_id    TEXT,
+      error              TEXT,
+      spec_json          TEXT,
+      amendment_delay TEXT NOT NULL,
+      ein             TEXT NOT NULL,
+      formation_date  INTEGER NOT NULL,
+      oa_hash         TEXT,
+      metadata_uri    TEXT,
+      doc_path        TEXT,
+      treasury_config TEXT,             -- JSON (bigints as decimal strings)
+      agent_id        TEXT,             -- uint256 as decimal string
+      proxy           TEXT,
+      treasury        TEXT,
+      create_tx_hash  TEXT,
+      bind_tx_hash    TEXT,
+      fund_tx_hash    TEXT,
+      created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
 `;
 
 function legacyJobsDb(): Database.Database {
   const db = new Database(":memory:");
   db.pragma("foreign_keys = OFF");
+  db.exec(PRE_ESCROW_ENTITIES_DDL);
   db.exec(PRE_ESCROW_JOBS_DDL);
+  db.prepare(`
+    INSERT INTO entities (
+      idempotency_key, name, status, manager, guardian,
+      amendment_delay, ein, formation_date, created_at, updated_at
+    ) VALUES ('t:agent', 'agent', 'failed', '0xM', '0xG', '172800', '00-0000000', 1790000000,
+      '2026-09-01 00:00:00', '2026-09-01 00:00:00')
+  `).run();
   db.prepare(`
     INSERT INTO jobs (
       job_key, job_id, entity_key, owner_tenant_id, status,

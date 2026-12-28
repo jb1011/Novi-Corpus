@@ -216,7 +216,7 @@ describe.each([...EARLIER_SHAPES, BOX_SHAPE])("the seed's older rows on %s", (sh
 });
 
 describe("migrate on the seeded fixture of a database with history", () => {
-  test("rebuilds the five tables it rebuilds on fd12acea, and leaves nine tables different from a fresh database: Litestream's two and the seven older tables", () => {
+  test("rebuilds the five tables it rebuilds on fd12acea, then the seven older tables, and leaves only Litestream's two tables different from a fresh database", () => {
     const copy = shapeDb(BOX_SHAPE);
     seedEarlierShape(copy);
     const report = migrate(copy);
@@ -226,12 +226,11 @@ describe("migrate on the seeded fixture of a database with history", () => {
       "charter_grant_changes",
       "tenant_first_seen",
       "pot_declarations",
+      ...OLDER_TABLES,
     ]);
-    // The goal is Litestream's two alone; the seven differ until they take their definitions.
     expect(schemaDifferences(copy, freshDb())).toEqual([
       { type: "table", name: "_litestream_lock", in: "copy" },
       { type: "table", name: "_litestream_seq", in: "copy" },
-      ...[...OLDER_TABLES].sort().map((name) => ({ type: "table", name, in: "both" })),
     ]);
   });
 });
