@@ -22,10 +22,13 @@ import { operatorConfig, print, refuse } from "./operator";
  *    database of this build stores, compared as the earlier-shape tests compare them (a table's
  *    or an index's text normalised, `normalizeSchemaSql`; a trigger's exact), each with where it
  *    stands: `both` (another text), `copy` (only the copy has it) or `fresh` (only a fresh
- *    database has it); a table of `notOurs` aside, where only the copy has it (`schemaDiffersOf`);
- *  - `notOurs`: the tables of Litestream, the backup service (`NOT_OURS_PREFIX`), that the copy
- *    holds, by name. They are not compared as schema; their rows are counted in `tables` and their
- *    content compared in `contentKept`, as every other table's;
+ *    database has it); the tables listed in `notOurs` are left out of it (`schemaDiffersOf`);
+ *  - `notOurs`: by name, the tables of Litestream, the backup service (`NOT_OURS_PREFIX`), that the
+ *    copy alone holds and whose stored text `migrate` left exactly as it was (read before the first
+ *    `migrate` and after it). Only those are not compared as schema: a table of the backup service
+ *    that a fresh database also holds, or whose stored text `migrate` made or changed, stays in
+ *    `schemaDiffers`, and the run fails. Their rows are counted in `tables` and their content
+ *    compared in `contentKept`, as every other table's;
  *  - `contentKept`: per table the copy had before but `meta`, rebuilt or not, the columns it
  *    compared, a digest of their values `before` and `after`, and the columns it `dropped` on
  *    purpose. A column of before is kept under its own name (its rowid among them, where it has
@@ -77,7 +80,9 @@ const LISTED = 20;
  * (`_litestream_seq`, `_litestream_lock`) into the database file it copies. They are not this
  * build's: no build defines them and a fresh database never has them, so they are no difference
  * of the schema, and the report lists them apart (`notOurs`). `migrate` has no business with
- * them: their rows are still counted and their content still compared.
+ * them: the report checks that it left the stored text of each as it was (one whose text it
+ * changed is a difference of the schema), and their rows are still counted and their content
+ * still compared.
  */
 const NOT_OURS_PREFIX = "_litestream_";
 
@@ -103,7 +108,8 @@ export type RehearsalReport = {
   tables: Record<string, { before?: number; after?: number }>;
   rebuilt: string[];
   schemaDiffers: SchemaDifference[];
-  /** The tables of the backup service's own the copy holds, by name (`NOT_OURS_PREFIX`). */
+  /** The tables that belong to the backup service and that the copy alone holds, with the stored
+   *  text they had before `migrate` ran, by name (`NOT_OURS_PREFIX`). */
   notOurs: string[];
   contentKept: Record<
     string,
@@ -349,18 +355,53 @@ export function schemaDifferences(
   return out;
 }
 
+/** The stored text (the `sql` of `sqlite_master`) of each table of the backup service
+ *  (`isNotOurs`) that `db` holds, by name. */
+function backupTableTexts(db: Database.Database): Map<string, string> {
+  const texts = new Map<string, string>();
+  for (const { name, sql } of db
+    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all() as { name: string; sql: string | null }[])
+    if (isNotOurs(name) && sql !== null) texts.set(name, sql);
+  return texts;
+}
+
+/**
+ * The tables the report sets apart as the backup service's (`notOurs`), by name: each table of
+ * `copy` whose name starts with `NOT_OURS_PREFIX`, that `fresh` does not hold and, where `before`
+ * is given (`backupTableTexts` of the copy, read before `migrate` ran), whose stored text is still
+ * exactly the one it had then. One that `migrate` made, or whose stored text it changed, is not
+ * set apart.
+ */
+function notOursOf(
+  copy: Database.Database,
+  fresh: Database.Database,
+  before?: ReadonlyMap<string, string>,
+): string[] {
+  const freshTables = new Set(tableNames(fresh));
+  return [...backupTableTexts(copy)]
+    .filter(
+      ([name, sql]) => !freshTables.has(name) && (before === undefined || before.get(name) === sql),
+    )
+    .map(([name]) => name)
+    .sort();
+}
+
 /**
  * The objects of `copy`'s schema that differ from `fresh`'s (`schemaDifferences`), as the report
- * names them: every one but a table of the backup service (`isNotOurs`) that only the copy holds.
- * Such a table that a fresh database also has, or that only a fresh database has, is named: no
- * build defines one, so it is a difference of the schema like any other.
+ * names them: every one but a table the report sets apart as the backup service's (`notOursOf`,
+ * with the same `before`). Such a table that a fresh database also has, or that only a fresh
+ * database has, is named: no build defines one, so it is a difference of the schema like any
+ * other; and so is one whose stored text `migrate` made or changed.
  */
 export function schemaDiffersOf(
   copy: Database.Database,
   fresh: Database.Database,
+  before?: ReadonlyMap<string, string>,
 ): SchemaDifference[] {
+  const apart = new Set(notOursOf(copy, fresh, before));
   return schemaDifferences(copy, fresh).filter(
-    (d) => !(d.type === "table" && d.in === "copy" && isNotOurs(d.name)),
+    (d) => !(d.type === "table" && d.in === "copy" && apart.has(d.name)),
   );
 }
 
@@ -508,6 +549,8 @@ function rehearseAgainst(
       columnDigests(db, table, shapesBefore.get(table), plan, "before"),
     ]),
   );
+  // What the backup service's tables store before `migrate` runs: one it changes is not set apart.
+  const backupTextsBefore = backupTableTexts(db);
   const { accountsBackfill, rebuilt } = run(db);
   const after = rowCounts(db);
 
@@ -543,8 +586,8 @@ function rehearseAgainst(
   const report: Omit<RehearsalReport, "secondRunWrote"> = {
     tables,
     rebuilt,
-    schemaDiffers: schemaDiffersOf(db, fresh),
-    notOurs: tableNames(db).filter(isNotOurs).sort(),
+    schemaDiffers: schemaDiffersOf(db, fresh, backupTextsBefore),
+    notOurs: notOursOf(db, fresh, backupTextsBefore),
     contentKept,
     accountsBackfilled: accountsBackfill?.accounts ?? null,
     credentialsWithoutWallet: left?.credentials ?? null,

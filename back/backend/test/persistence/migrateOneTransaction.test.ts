@@ -20,6 +20,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import {
   BOX_SHAPE,
   EARLIER_SHAPES,
+  OLDER_TABLES,
   type SchemaShape,
   earlierShapeDb,
   seedEarlierShape,
@@ -358,6 +359,93 @@ describe("a start whose only work is one of the seven older tables", () => {
     } finally {
       db.close();
       fresh.close();
+    }
+  });
+});
+
+describe("the ops line of a start that rebuilds tables", () => {
+  /** What one start rebuilds on the seeded database with history, in its order: the five tables it
+   *  rebuilds on a database of fd12acea, then the seven older tables. */
+  const REBUILT_ON_THE_BOX = [
+    "legal_bodies",
+    "agreement_adoptions",
+    "charter_grant_changes",
+    "tenant_first_seen",
+    "pot_declarations",
+    ...OLDER_TABLES,
+  ];
+  /** The `tables_rebuilt` lines among `lines`. */
+  const tablesRebuilt = (lines: Record<string, unknown>[]) =>
+    lines.filter((l) => l.opslog === "tables_rebuilt");
+  /** The one line a start that rebuilt `tables` writes about them. */
+  const lineOf = (tables: string[]) => ({
+    opslog: "tables_rebuilt",
+    at: new Date(NOW).toISOString(),
+    tables,
+  });
+
+  /** The seeded database with history, in memory. */
+  function seededBox(): Database.Database {
+    const db = earlierShapeDb(BOX_SHAPE);
+    try {
+      seedEarlierShape(db);
+    } catch (e) {
+      db.close();
+      throw e;
+    }
+    return db;
+  }
+
+  test("one start on the seeded database with history writes exactly one tables_rebuilt line, naming the twelve tables in the order it rebuilt them; a second start writes none", () => {
+    const db = seededBox();
+    try {
+      let rebuilt: string[] = [];
+      const start = linesOf(() => {
+        rebuilt = migrate(db).rebuilt;
+      });
+      expect(start.thrown).toBeUndefined();
+      expect(rebuilt).toEqual(REBUILT_ON_THE_BOX);
+      expect(tablesRebuilt(start.lines)).toEqual([lineOf(REBUILT_ON_THE_BOX)]);
+
+      const again = linesOf(() => {
+        rebuilt = migrate(db).rebuilt;
+      });
+      expect(again.thrown).toBeUndefined();
+      expect(rebuilt).toEqual([]);
+      expect(tablesRebuilt(again.lines)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a start on a fresh database rebuilds nothing and writes no tables_rebuilt line", () => {
+    const db = openDatabase(":memory:");
+    try {
+      let rebuilt: string[] = ["not read"];
+      const start = linesOf(() => {
+        rebuilt = migrate(db).rebuilt;
+      });
+      expect(start.thrown).toBeUndefined();
+      expect(rebuilt).toEqual([]);
+      expect(tablesRebuilt(start.lines)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a start that fails after the step aligned_jobs, its rebuilds undone, writes no tables_rebuilt line; the next start names the twelve", () => {
+    const db = seededBox();
+    try {
+      const failed = linesOf(() => migrate(db, failAfter("aligned_jobs")));
+      expect(String(failed.thrown)).toContain("injected after aligned_jobs");
+      expect(db.inTransaction).toBe(false);
+      expect(tablesRebuilt(failed.lines)).toEqual([]);
+
+      const recovered = linesOf(() => migrate(db));
+      expect(recovered.thrown).toBeUndefined();
+      expect(tablesRebuilt(recovered.lines)).toEqual([lineOf(REBUILT_ON_THE_BOX)]);
+    } finally {
+      db.close();
     }
   });
 });

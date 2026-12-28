@@ -3855,7 +3855,8 @@ function migrationSpanHasWork(db: Database.Database): boolean {
  * something to do (`migrationSpanHasWork`), so a start that finds the database in its shape never
  * waits for another process's write; under the lock each step looks again, and a step another
  * process made in between writes nothing. The ops lines of those steps are written once the
- * transaction has committed.
+ * transaction has committed, and after them, when the start rebuilt a table, one line,
+ * `tables_rebuilt`, naming the tables in the order they were rebuilt.
  */
 export function migrate(db: Database.Database, options: MigrateOptions = {}): MigrationReport {
   db.exec(`
@@ -4800,6 +4801,10 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
   };
   const accountsBackfill = migrationSpanHasWork(db) ? db.transaction(span).immediate() : span();
   for (const write of held) write();
+  // A start that rebuilt tables says so once the transaction that rebuilt them has committed: one
+  // line, naming them in the order they were rebuilt. A start that rebuilt nothing writes none, and
+  // a start that failed has thrown before this line and rebuilt nothing in the end.
+  if (rebuilt.length > 0) opsLog("tables_rebuilt", { tables: [...rebuilt] });
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

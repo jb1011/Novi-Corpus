@@ -459,6 +459,37 @@ describe("what the rehearsal looks at", () => {
     }
   });
 
+  test("a table of the backup service whose stored text a migration changed is not set apart: it stays in schemaDiffers, and the run fails", () => {
+    const db = earlierShapeDb(BOX_SHAPE);
+    try {
+      seedEarlierShape(db);
+      let runs = 0;
+      // A faulty migration: on its first run only, the backup service's sequence gains a column.
+      const faulty = (d: Database.Database): MigrationReport => {
+        const done = migrate(d);
+        runs += 1;
+        if (runs === 1) d.exec("ALTER TABLE _litestream_seq ADD COLUMN added_by_migrate TEXT");
+        return done;
+      };
+
+      const report = rehearse(db, faulty);
+
+      expect(runs).toBe(2);
+      expect(report.schemaDiffers).toEqual([
+        { type: "table", name: "_litestream_seq", in: "copy" },
+      ]);
+      expect(report.notOurs).toEqual(["_litestream_lock"]);
+      for (const [table, k] of Object.entries(report.contentKept))
+        expect(k.after, table).toBe(k.before);
+      expect(report.secondRunWrote).toBe(false);
+      expect(rehearsalFailed(report)).toBe(true);
+      // On its schema alone: the same report with no object of the schema named passes.
+      expect(rehearsalFailed({ ...report, schemaDiffers: [] })).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
   test("an object of the copy's own, and one of this build stored with another definition, are named and exit 1", async () => {
     const report = await rehearsedAfter((raw) => {
       raw.exec("CREATE INDEX idx_rehearsal_own ON api_keys(label)");
