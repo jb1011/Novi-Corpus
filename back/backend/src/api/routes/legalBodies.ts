@@ -194,8 +194,8 @@ export const NO_STORE = "no-store";
  *
  * Keyed by the caller's address as `callerAddress` reads it (`deps.callerAddress`): a visitor's
  * address only when the website signed it, else the address the reverse proxy in front of this
- * API wrote, and never a value the request arrived carrying, so a caller cannot mint a fresh
- * allowance per request by writing a fresh fake one. It is still best-effort — the shared bucket
+ * API wrote, and never a value the caller chose, so a caller cannot mint a fresh allowance per
+ * request by writing a fresh fake one. It is still best-effort — the shared bucket
  * below is the backstop that holds whatever the key does not.
  */
 const CLIENT_BURST = 10;

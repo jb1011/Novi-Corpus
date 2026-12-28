@@ -17,7 +17,8 @@ const REFUSED_LINE_EVERY_SEC = 60;
  *    so once per start: if it never comes once the website has been used, the hop is not working;
  *  - `website_caller_refused` `{ reason }`, when a header is not believed, at most once a minute
  *    for each reason, by `nowSec`: a `malformed` header in the minute of a `bad_signature` one
- *    writes its own line.
+ *    writes its own line, and a clock that reads earlier than a reason's last line writes a new
+ *    one at once.
  *
  * No line holds an address or a header's value: the reader hands its callbacks neither.
  */
@@ -46,8 +47,11 @@ export function websiteCallerAddress(options: {
     onRefused: (reason) => {
       const at = nowSec();
       const last = refusedAt.get(reason);
-      // Written so that a clock which reads NaN keeps a reason quiet after its first line.
-      if (last !== undefined && !(at - last >= REFUSED_LINE_EVERY_SEC)) return;
+      // A line when this reason has none yet, when a minute or more has passed since its last one,
+      // or when the clock reads earlier than that last one (a clock stepped back, which would
+      // otherwise keep the reason quiet for the step and a minute). Written so that a clock which
+      // reads NaN keeps a reason quiet after its first line: both comparisons are then false.
+      if (last !== undefined && !(at - last >= REFUSED_LINE_EVERY_SEC || at < last)) return;
       refusedAt.set(reason, at);
       opsLog("website_caller_refused", { reason });
     },

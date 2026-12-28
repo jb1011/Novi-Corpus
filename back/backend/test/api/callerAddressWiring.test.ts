@@ -312,6 +312,90 @@ describe("the guard: x-forwarded-for is named in code in the reader alone", () =
   });
 });
 
+/**
+ * The backstop, which does not lean on `codeOf`: each line of the RAW text of a file outside the
+ * reader where the header's name, in any letter case, comes right after a straight single quote, a
+ * straight double quote or a backtick, as `file:line`, unless the line is plainly a comment line
+ * (trimmed, it starts with `//`, `/*` or `*`).
+ *
+ * `codeOf` does not know regular-expression literals, so a `//` or `/*` inside one would open a
+ * comment there and hide the code after it. This rule keeps no state from line to line, so nothing
+ * can throw it off: a read of the header names it inside a quote, whatever comes before it on its
+ * line. Its price: a comment written after code on the same line must not quote the name.
+ */
+function quotedNamesOutsideTheReader(files: { rel: string; source: string }[]): string[] {
+  return files
+    .filter(({ rel }) => rel !== THE_READER)
+    .flatMap(({ rel, source }) =>
+      source
+        .split("\n")
+        .map((text, index) => ({ text, line: index + 1 }))
+        .filter(({ text }) => !/^(?:\/\/|\/\*|\*)/.test(text.trim()))
+        .filter(({ text }) => /['"`]x-forwarded-for/i.test(text))
+        .map(({ line }) => `${rel}:${line}`),
+    );
+}
+
+describe("the backstop: the header's name in quotes, outside the reader, only on a comment line", () => {
+  test("no line of src outside api/callerAddress.ts quotes it, in any letter case, but a comment line", () => {
+    const files = sources();
+    expect(files.length).toBeGreaterThan(300);
+    expect(quotedNamesOutsideTheReader(files)).toEqual([]);
+  });
+
+  test("the backstop sees the reader's own read of it, so it does see code", () => {
+    const reader = sources().find(({ rel }) => rel === THE_READER);
+    expect(reader).toBeDefined();
+    const reads = quotedNamesOutsideTheReader([
+      { rel: "api/elsewhere.ts", source: reader!.source },
+    ]);
+    expect(reads.length).toBeGreaterThan(0);
+  });
+
+  const backstopHits = (source: string) =>
+    quotedNamesOutsideTheReader([{ rel: "api/routes/x.ts", source }]);
+
+  test.each([
+    [
+      "a regular expression that holds //",
+      'const scheme = /^https?:\\/\\//; const key = c.req.header("x-forwarded-for");',
+    ],
+    [
+      "a regular expression that holds /*",
+      "const stars = /a\\/*b/; const key = c.req.header('X-Forwarded-For');",
+    ],
+  ])("a read hidden after %s is caught", (_name, line) => {
+    expect(backstopHits(["const a = 1;", line].join("\n"))).toEqual(["api/routes/x.ts:2"]);
+  });
+
+  test.each([
+    ["a double quote", 'c.req.header("x-forwarded-for")'],
+    ["a single quote, upper case", "c.req.header('X-FORWARDED-FOR')"],
+    ["a backtick, mixed case", "c.req.header(`X-Forwarded-For`)"],
+    ["a trailing comment after code", "const a = 1; // the `x-forwarded-for` header"],
+  ])("the name right after %s is a hit", (_name, line) => {
+    expect(backstopHits(line)).toEqual(["api/routes/x.ts:1"]);
+  });
+
+  test.each([
+    ["a // line", "  // the `X-Forwarded-For` header"],
+    ["a /* line", '/* "x-forwarded-for" */'],
+    ["a * line of a block", " * The last `x-forwarded-for` entry."],
+    [
+      "a line that names it with no quote before it",
+      "const note = 1; // the X-Forwarded-For header",
+    ],
+  ])("%s that names it is not a hit", (_name, line) => {
+    expect(backstopHits(line)).toEqual([]);
+  });
+
+  test("the reader itself is allowed", () => {
+    expect(
+      quotedNamesOutsideTheReader([{ rel: THE_READER, source: 'c.req.header("x-forwarded-for")' }]),
+    ).toEqual([]);
+  });
+});
+
 // ── founding applications ──────────────────────────────────────────────────────────────────
 
 /** The API with the founding form and its real limiter (5 at once), and `callerAddress` if given. */
@@ -722,6 +806,40 @@ describe("the lines", () => {
     expect(read(request({ "x-forwarded-for": WEBSITE_1 }))).toBe(WEBSITE_1);
     expect(read(request({}))).toBe("direct");
     expect(websiteCallerLines().map((line) => line.opslog)).toEqual(["website_caller_configured"]);
+  });
+
+  test("a clock that steps back writes a refused line at once, and the minute starts again from it", () => {
+    const read = started();
+    const refuse = () =>
+      read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }));
+    refuse();
+    expect(opsLines("website_caller_refused")).toHaveLength(1);
+    // The clock steps back 500 seconds: the reason is not kept quiet for those 500 and a minute.
+    clockSec = NOW - 500;
+    refuse();
+    expect(opsLines("website_caller_refused")).toHaveLength(2);
+    // One second after that line: within its minute, so none.
+    clockSec = NOW - 499;
+    refuse();
+    expect(opsLines("website_caller_refused")).toHaveLength(2);
+    // A minute after it: a line.
+    clockSec = NOW - 440;
+    refuse();
+    expect(opsLines("website_caller_refused")).toEqual([
+      { reason: "bad_signature" },
+      { reason: "bad_signature" },
+      { reason: "bad_signature" },
+    ]);
+    expectOnlyTheirFields();
+  });
+
+  test("a clock that reads NaN after a reason's line is not a step back: it writes no more", () => {
+    const read = started();
+    read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }));
+    clockSec = Number.NaN;
+    for (let i = 0; i < 3; i += 1)
+      read(request({ "x-forwarded-for": WEBSITE_1, "x-novi-caller": BAD_SIGNATURE }));
+    expect(opsLines("website_caller_refused")).toEqual([{ reason: "bad_signature" }]);
   });
 
   test("a clock that reads NaN writes the first refused line of a reason, and no more", () => {

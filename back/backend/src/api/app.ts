@@ -686,7 +686,8 @@ export function buildApiApp(deps: ApiDeps) {
   // An app a test builds without a reader of who is calling gets one that holds no secret: every
   // caller is then the address the reverse proxy wrote, and no line is written. It is set on the
   // object itself, so every mount and the MCP server read the one object (`createClientLimiter`
-  // keys its buckets on it). The API's start always hands its own (`main.ts`).
+  // keeps one limiter per such object, and that limiter keys its buckets by the caller's address
+  // this reader gives). The API's start always hands its own (`main.ts`).
   deps.callerAddress ??= callerAddressWithoutSecret;
   const app = new Hono<{ Variables: AuthVars }>();
   app.use(
