@@ -280,6 +280,13 @@ test("one of the two empty or only commas gives null", () => {
   expect(platformCallerAddress(both(" , "))).toBeNull();
 });
 
+test("an address with a zone id in both headers is not an address: null", () => {
+  // `isIP` takes a zone id of any length; a zone id is never a public caller.
+  expect(platformCallerAddress(both("fe80::1%eth0"))).toBeNull();
+  expect(platformCallerAddress(both("2001:db8::9%1"))).toBeNull();
+  expect(platformCallerAddress(both(`fe80::1%${"z".repeat(150)}`))).toBeNull();
+});
+
 test("neither header gives null", () => {
   expect(platformCallerAddress(platform({}))).toBeNull();
 });

@@ -5,7 +5,9 @@
  * website's signed hop work or fail.
  *
  *  - The guard: the header `x-forwarded-for` is named in code in `src/api/callerAddress.ts` alone;
- *    anywhere else in `src`, only in a comment.
+ *    anywhere else in `src`, only in a comment. So are the other ways to read a caller (the other
+ *    headers that say an address, the socket's own address, Hono's reader of it) and the header
+ *    the website signs, `x-novi-caller`.
  *  - Founding applications, the public lookups' allowance, a notice door and the statement read
  *    record: two signed visitors behind one website server are two callers, and one signed visitor
  *    is one caller whichever website server its requests come through.
@@ -117,6 +119,40 @@ const SRC = join(import.meta.dirname, "..", "..", "src");
 /** The one file whose code may name the header. */
 const THE_READER = "api/callerAddress.ts";
 
+/**
+ * The other ways to read who is calling, each written in code as a new reader would write it: the
+ * other headers by which a proxy says a caller's address, the socket's own address, Hono's reader
+ * of it, and the header the website signs, which only the reader may name.
+ */
+const OTHER_CALLER_SOURCES: [string, string][] = [
+  ["x-real-ip", 'const ip = c.req.header("x-real-ip");'],
+  ["X-Real-IP, upper case", 'const ip = c.req.header("X-Real-IP");'],
+  ["cf-connecting-ip", "const ip = c.req.header('CF-Connecting-IP');"],
+  ["true-client-ip", "const ip = c.req.header(`True-Client-IP`);"],
+  ["x-client-ip", 'const ip = c.req.header("x-client-ip");'],
+  ['"forwarded"', 'const ip = c.req.header("forwarded");'],
+  ["'Forwarded', in single quotes", "const ip = c.req.header('Forwarded');"],
+  ["the socket's remoteAddress", "const ip = c.env.incoming.socket.remoteAddress;"],
+  ["getConnInfo", "const ip = getConnInfo(c).remote.address;"],
+  ["an import of getConnInfo", 'import { getConnInfo } from "@hono/node-server/conninfo";'],
+  ["x-novi-caller", 'const signed = c.req.header("x-novi-caller");'],
+];
+
+/** Words near those that are not a read of a caller, and the names of them in comments. */
+const NOT_CALLER_SOURCES: [string, string][] = [
+  ["a quoted word that holds forwarded", 'const status = "forwarded_to_review";'],
+  ["a quoted sentence that holds forwarded", "const note = 'already forwarded';"],
+  ["a name that holds FORWARDED", "export const FORWARDED_FIELDS = [];"],
+  [
+    "a // line naming them",
+    "  // x-real-ip, cf-connecting-ip, the socket's remoteAddress, getConnInfo",
+  ],
+  [
+    "a /** */ block naming them",
+    ["/**", ' * "forwarded", `x-novi-caller`, true-client-ip, x-client-ip', " */"].join("\n"),
+  ],
+];
+
 /** Every `.ts` under `src/`, as its path from there and its text. */
 function sources(): { rel: string; source: string }[] {
   const out: { rel: string; source: string }[] = [];
@@ -203,14 +239,24 @@ function codeOf(source: string): { lines: string[]; end: ScanState } {
   return { lines, end: state };
 }
 
-/** Each code line of `files` outside the reader that names the header, as `file:line`. */
+/**
+ * A way to read who is calling, as code names it, in any letter case: the header the reader reads
+ * (`x-forwarded-for`), the other headers by which a proxy says a caller's address (`x-real-ip`,
+ * `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, and `forwarded` as a quoted name of its
+ * own), the socket's own address (`remoteAddress`), Hono's reader of it (`getConnInfo`), and the
+ * header the website signs (`x-novi-caller`), which only the reader may check.
+ */
+const CALLER_SOURCE_IN_CODE =
+  /x-forwarded-for|x-real-ip|cf-connecting-ip|true-client-ip|x-client-ip|x-novi-caller|(['"`])forwarded\1|remoteAddress|getConnInfo/i;
+
+/** Each code line of `files` outside the reader that names a way to read a caller, as `file:line`. */
 function headerReadsOutsideTheReader(files: { rel: string; source: string }[]): string[] {
   return files
     .filter(({ rel }) => rel !== THE_READER)
     .flatMap(({ rel, source }) =>
       codeOf(source)
         .lines.map((code, index) => ({ code, line: index + 1 }))
-        .filter(({ code }) => /x-forwarded-for/i.test(code))
+        .filter(({ code }) => CALLER_SOURCE_IN_CODE.test(code))
         .map(({ line }) => `${rel}:${line}`),
     );
 }
@@ -310,18 +356,43 @@ describe("the guard: x-forwarded-for is named in code in the reader alone", () =
       headerReadsOutsideTheReader([{ rel: THE_READER, source: 'c.req.header("x-forwarded-for")' }]),
     ).toEqual([]);
   });
+
+  test.each(OTHER_CALLER_SOURCES)("another way to read a caller, %s, is a hit", (_name, line) => {
+    expect(hits(["const a = 1;", line].join("\n"))).toEqual(["api/routes/x.ts:2"]);
+  });
+
+  test.each(NOT_CALLER_SOURCES)("%s: no hit", (_name, source) => {
+    expect(hits(source)).toEqual([]);
+  });
+
+  test("the reader may name the header the website signs", () => {
+    expect(
+      headerReadsOutsideTheReader([{ rel: THE_READER, source: 'c.req.header("x-novi-caller")' }]),
+    ).toEqual([]);
+  });
 });
+
+/**
+ * The backstop's rule, on one line of raw text, in any letter case: a header's name of
+ * `CALLER_SOURCE_IN_CODE` right after a straight single quote, a straight double quote or a
+ * backtick (`forwarded` only as a quoted name of its own), or `remoteAddress` or `getConnInfo`
+ * anywhere, which code names without a quote.
+ */
+const CALLER_SOURCE_ON_A_LINE =
+  /['"`](?:x-forwarded-for|x-real-ip|cf-connecting-ip|true-client-ip|x-client-ip|x-novi-caller)|(['"`])forwarded\1|remoteAddress|getConnInfo/i;
 
 /**
  * The backstop, which does not lean on `codeOf`: each line of the RAW text of a file outside the
  * reader where the header's name, in any letter case, comes right after a straight single quote, a
  * straight double quote or a backtick, as `file:line`, unless the line is plainly a comment line
- * (trimmed, it starts with `//`, `/*` or `*`).
+ * (trimmed, it starts with `//`, `/*` or `*`). The same for the other ways to read a caller
+ * (`CALLER_SOURCE_ON_A_LINE`).
  *
  * `codeOf` does not know regular-expression literals, so a `//` or `/*` inside one would open a
  * comment there and hide the code after it. This rule keeps no state from line to line, so nothing
  * can throw it off: a read of the header names it inside a quote, whatever comes before it on its
- * line. Its price: a comment written after code on the same line must not quote the name.
+ * line. Its price: a comment written after code on the same line must not quote the name, nor
+ * name `remoteAddress` or `getConnInfo` at all.
  */
 function quotedNamesOutsideTheReader(files: { rel: string; source: string }[]): string[] {
   return files
@@ -331,7 +402,7 @@ function quotedNamesOutsideTheReader(files: { rel: string; source: string }[]): 
         .split("\n")
         .map((text, index) => ({ text, line: index + 1 }))
         .filter(({ text }) => !/^(?:\/\/|\/\*|\*)/.test(text.trim()))
-        .filter(({ text }) => /['"`]x-forwarded-for/i.test(text))
+        .filter(({ text }) => CALLER_SOURCE_ON_A_LINE.test(text))
         .map(({ line }) => `${rel}:${line}`),
     );
 }
@@ -392,6 +463,28 @@ describe("the backstop: the header's name in quotes, outside the reader, only on
   test("the reader itself is allowed", () => {
     expect(
       quotedNamesOutsideTheReader([{ rel: THE_READER, source: 'c.req.header("x-forwarded-for")' }]),
+    ).toEqual([]);
+  });
+
+  test.each(OTHER_CALLER_SOURCES)("another way to read a caller, %s, is a hit", (_name, line) => {
+    expect(backstopHits(["const a = 1;", line].join("\n"))).toEqual(["api/routes/x.ts:2"]);
+  });
+
+  test.each([
+    ["x-real-ip", 'const scheme = /^https?:\\/\\//; const ip = c.req.header("x-real-ip");'],
+    ["remoteAddress", "const scheme = /^https?:\\/\\//; const ip = socket.remoteAddress;"],
+    ["getConnInfo", "const stars = /a\\/*b/; const ip = getConnInfo(c).remote.address;"],
+  ])("%s hidden after a regular expression that holds // or /* is caught", (_name, line) => {
+    expect(backstopHits(["const a = 1;", line].join("\n"))).toEqual(["api/routes/x.ts:2"]);
+  });
+
+  test.each(NOT_CALLER_SOURCES)("%s: not a hit", (_name, source) => {
+    expect(backstopHits(source)).toEqual([]);
+  });
+
+  test("the reader may name the header the website signs", () => {
+    expect(
+      quotedNamesOutsideTheReader([{ rel: THE_READER, source: 'c.req.header("x-novi-caller")' }]),
     ).toEqual([]);
   });
 });

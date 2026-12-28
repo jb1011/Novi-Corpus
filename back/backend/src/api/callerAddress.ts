@@ -20,11 +20,11 @@ import type { Secret } from "../formation/pii";
  *
  * The header is believed only when it is at most 200 characters of four parts, its version is
  * `v1`, its time is decimal digits within 300 seconds of this API's clock, its address is an IP
- * address, and its signature matches one of the secrets (the current one, or the previous one
- * during a change of secret). Anything else is refused, and a refusal never refuses the request:
- * the caller is then the address the reverse proxy wrote, as if the header had not been sent. A
- * caller who writes its own `x-novi-caller` straight to the API holds no secret, so it gains
- * nothing by it.
+ * address without a zone id, and its signature matches one of the secrets (the current one, or the
+ * previous one during a change of secret). Anything else is refused, and a refusal never refuses
+ * the request: the caller is then the address the reverse proxy wrote, as if the header had not
+ * been sent. A caller who writes its own `x-novi-caller` straight to the API holds no secret, so
+ * it gains nothing by it.
  *
  * The address is never logged and never put in an error. The two callbacks hear that a header was
  * believed, or why one was refused, and nothing more.
@@ -102,7 +102,7 @@ export function verifyCallerHeader(
   const parts = value.split(";");
   if (parts.length !== 4) return { refused: "malformed" };
   const [version, time, address, signature] = parts as [string, string, string, string];
-  if (version !== VERSION || !TIME.test(time) || isIP(address) === 0)
+  if (version !== VERSION || !TIME.test(time) || !isCallerAddress(address))
     return { refused: "malformed" };
 
   // A signature of any other length or alphabet is refused here, so the two buffers compared below
@@ -141,6 +141,16 @@ export function peerAddressOf(header: string | undefined): string {
     .filter((entry) => entry !== "")
     .pop();
   return appended ?? "direct";
+}
+
+/**
+ * Whether `text` is a caller's address: an IP address, and not one with a zone id
+ * (`fe80::1%eth0`). `isIP` accepts a zone id, of any length; a zone id names a network interface
+ * of the machine that wrote it, and is never a public caller. The website's signer holds the same
+ * rule, so it never signs one.
+ */
+function isCallerAddress(text: string): boolean {
+  return isIP(text) !== 0 && !text.includes("%");
 }
 
 /**

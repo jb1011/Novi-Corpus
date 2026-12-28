@@ -9,10 +9,11 @@
  * The module imports `node:crypto` and `node:net` and nothing else, so it loads here as it does
  * there.
  *
- * The values are the plan's shared ones: the test secret (`11` repeated 32 times), the test time
+ * The values are the shared test values: the test secret (`11` repeated 32 times), the test time
  * (27 December 2026, 00:00:00 UTC) and the two vectors. Every address is a documentation address
  * (RFC 5737, RFC 3849).
  */
+import { createHmac } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { callerAddressReader, verifyCallerHeader } from "../../src/api/callerAddress";
 import { toSecret } from "../../src/formation/pii";
@@ -122,6 +123,25 @@ describe("what the website signs, the API accepts", () => {
     expect(verifyCallerHeader(signed, holds, NOW)).toEqual({ address: "203.0.113.9" });
     // The upper-case text as it stands signs the same header: the key is the 32 bytes either way.
     expect(website.signCaller("203.0.113.9", "AB".repeat(32), NOW)).toBe(signed);
+  });
+
+  test("an address with a zone id: the website refuses to sign it, and one hand-signed for it is malformed on the API", () => {
+    const zoned = "fe80::1%eth0";
+    expect(
+      website.platformCallerAddress(
+        new Headers({ "x-forwarded-for": zoned, "x-vercel-forwarded-for": zoned }),
+      ),
+    ).toBeNull();
+    expect(() => website.signCaller(zoned, SECRET_11, NOW)).toThrow(
+      "signCaller: the address is not an IP address.",
+    );
+    // Signed by hand with the test secret, as the website would sign it if it did.
+    const signature = createHmac("sha256", Buffer.from(SECRET_11, "hex"))
+      .update(`novi-caller-v1\n${NOW}\n${zoned}`)
+      .digest("hex");
+    expect(verifyCallerHeader(`v1;${NOW};${zoned};${signature}`, api([SECRET_11]), NOW)).toEqual({
+      refused: "malformed",
+    });
   });
 
   test("during a change of secret, a header signed with either one is accepted", () => {

@@ -307,6 +307,11 @@ describe("a header of the wrong shape is malformed", () => {
     ["an IPv4 address with a port", signed(SECRET_11, String(NOW), "203.0.113.9:443")],
     ["an IPv6 address with a port", signed(SECRET_11, String(NOW), "[2001:db8::9]:443")],
     ["an IPv6 address in brackets", signed(SECRET_11, String(NOW), "[2001:db8::9]")],
+    ["an IPv6 address with a zone id", signed(SECRET_11, String(NOW), "fe80::1%eth0")],
+    [
+      "an IPv6 address with a long zone id, in a header of 200 characters or fewer",
+      signed(SECRET_11, String(NOW), `fe80::1%${"z".repeat(100)}`),
+    ],
     ["an address with a space", signed(SECRET_11, String(NOW), " 203.0.113.9")],
     ["an empty address", signed(SECRET_11, String(NOW), "")],
     ["a header of 201 characters", signedOfLength(201)],
@@ -315,6 +320,16 @@ describe("a header of the wrong shape is malformed", () => {
     ["only semicolons", ";;;"],
   ])("%s", (_name, value) => {
     expectRefused(value, "malformed");
+  });
+
+  test("an address with a zone id is malformed before any signature work", () => {
+    // `isIP` takes a zone id of any length; a zone id is never a public caller. Refused for its
+    // shape, so a signature that is wrong too does not make it bad_signature.
+    expect(signed(SECRET_11, String(NOW), `fe80::1%${"z".repeat(100)}`).length).toBeLessThanOrEqual(
+      200,
+    );
+    expectRefused(`v1;1798329600;fe80::1%eth0;${"0".repeat(64)}`, "malformed");
+    expectRefused(`v1;1798329600;fe80::1%eth0;${IPV4_SIGNATURE}`, "malformed");
   });
 });
 

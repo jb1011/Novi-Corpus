@@ -9,7 +9,7 @@
  * that header: the proxy builds its outgoing headers from an allowlist that does not name it, and
  * it never forwards `x-forwarded-for` at all.
  *
- * The values here are the plan's shared ones, used verbatim on the API's side too: the test secret
+ * The values here are the shared test values, used verbatim on the API's side too: the test secret
  * (`11` repeated 32 times), the test time (27 December 2026, 00:00:00 UTC) and the two vectors.
  * Every address is a documentation address (RFC 5737, RFC 3849).
  */
@@ -95,6 +95,15 @@ describe("signCaller", () => {
     for (const bad of ["not-an-address", "203.0.113.9;x", "203.0.113.9\nx", " 203.0.113.9", ""]) {
       const error = thrown(() => signCaller(bad, SECRET, NOW));
       if (bad !== "") expect(error.message).not.toContain(bad);
+    }
+  });
+
+  test("refuses an address with a zone id, with the same sentence, and never says it", () => {
+    // `isIP` takes a zone id of any length; a zone id is never a public caller.
+    for (const zoned of ["fe80::1%eth0", "2001:db8::9%1", `fe80::1%${"z".repeat(150)}`]) {
+      const error = thrown(() => signCaller(zoned, SECRET, NOW));
+      expect(error.message).toBe("signCaller: the address is not an IP address.");
+      expect(error.message).not.toContain(zoned);
     }
   });
 

@@ -64,8 +64,8 @@ export function platformSetsTheAddress(env: { VERCEL?: string }): boolean {
 /**
  * The visitor's address as the platform gives it: the last non-empty entry of `x-forwarded-for`
  * and the last non-empty entry of `x-vercel-forwarded-for`, each trimmed and in lower case, when
- * both headers are there, both entries are IP addresses and the two are the same text; else
- * `null`, and the proxy then sends no `x-novi-caller`.
+ * both headers are there, both entries are IP addresses (`isCallerAddress`: one with a zone id is
+ * not) and the two are the same text; else `null`, and the proxy then sends no `x-novi-caller`.
  *
  * Both, because the host documents that it overwrites the first and says nothing of a second one
  * a browser sends (`PLATFORM_HEADERS`): a browser would have to choose both for its choice to be
@@ -80,7 +80,16 @@ export function platformCallerAddress(headers: {
 }): string | null {
   const [general, own] = PLATFORM_HEADERS.map((name) => lastEntryOf(headers.get(name)));
   if (general === undefined || own === undefined || general !== own) return null;
-  return isIP(general) === 0 ? null : general;
+  return isCallerAddress(general) ? general : null;
+}
+
+/**
+ * Whether `text` is a caller's address: an IP address, and not one with a zone id
+ * (`fe80::1%eth0`). `isIP` accepts a zone id, of any length; a zone id names a network interface
+ * of the machine that wrote it, and is never a public caller. The API's reader holds the same rule.
+ */
+function isCallerAddress(text: string): boolean {
+  return isIP(text) !== 0 && !text.includes("%");
 }
 
 /** A header's last non-empty entry, trimmed and in lower case; none for no header, or no entry. */
@@ -97,13 +106,14 @@ function lastEntryOf(value: string | null): string | undefined {
  * characters are `secretHex`. The address and the time are signed exactly as given.
  *
  * Throws, naming neither the secret nor the address, when the secret is not 64 hex characters,
- * the address is not an IP address, or the time is not a whole, non-negative number of seconds:
- * each would make a header the API refuses, or a key that is not the secret.
+ * the address is not an IP address (`isCallerAddress`: one with a zone id is not), or the time is
+ * not a whole, non-negative number of seconds: each would make a header the API refuses, or a key
+ * that is not the secret.
  */
 export function signCaller(address: string, secretHex: string, nowSec: number): string {
   if (!SECRET_HEX.test(secretHex))
     throw new Error("signCaller: the secret is not 64 hex characters.");
-  if (isIP(address) === 0) throw new Error("signCaller: the address is not an IP address.");
+  if (!isCallerAddress(address)) throw new Error("signCaller: the address is not an IP address.");
   if (!Number.isSafeInteger(nowSec) || nowSec < 0)
     throw new Error("signCaller: the time is not a whole, non-negative number of seconds.");
   const time = String(nowSec);
