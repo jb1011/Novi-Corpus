@@ -452,6 +452,7 @@ describe("scheduler:run", () => {
       ARC_NETWORK: "mainnet",
       ARC_CHAIN_ID: "8004",
       FUNNEL_SALT: "0f".repeat(32),
+      WEBSITE_CALLER_SECRET: "11".repeat(32),
       DOOLA_API_KEY: "dk_live_key",
       DOOLA_WEBHOOK_SECRET: "whsec_live",
       DOOLA_ENVIRONMENT: "production",
