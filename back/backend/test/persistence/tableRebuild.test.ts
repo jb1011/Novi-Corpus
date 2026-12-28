@@ -2,9 +2,10 @@
  * `rebuildTable`: a table that other tables point at, and that carries triggers, is rebuilt in
  * place. Its rows are copied aside, the table is dropped and created again under its own name,
  * the rows come back with their rowids, then its indexes, then its triggers. Then it checks: the
- * same number of rows, no dangling foreign key, and every object of the definition read back as
- * `definedFor` gives it. A failed check throws from inside the caller's transaction, so nothing
- * stays. `storedAs` compares a stored table with a definition the same way.
+ * same number of rows, every kept value the one from before (`compareKeptValues`), no dangling
+ * foreign key, and every object of the definition read back as `definedFor` gives it. A failed
+ * check throws from inside the caller's transaction, so nothing stays. `storedAs` compares a stored
+ * table with a definition the same way.
  *
  * Every test runs on the schema of `6470356c` (`earlierShapeDb`), with the rows `seedEarlierShape`
  * writes there: a draft, a linked and an abandoned legal body, and the eleven kinds of rows that
@@ -13,7 +14,9 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+  type RowPairing,
   type TableRebuildSpec,
+  compareKeptValues,
   definedFor,
   rebuildTable,
   storedAs,
@@ -487,6 +490,211 @@ describe("rebuildTable", () => {
     expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
   });
 
+  describe("1.16 a value that would not be the one from before refuses the rebuild", () => {
+    /** Four rows with a gap in their rowids. Under an INTEGER column, `'007'` and `'42'` would be
+     *  stored as numbers, `'n/a'` and NULL as they are. */
+    function probe(): TableRebuildSpec {
+      db.exec(`
+        CREATE TABLE rebuild_probe (k TEXT NOT NULL, v TEXT);
+        INSERT INTO rebuild_probe (rowid, k, v)
+          VALUES (1, 'one', '007'), (2, 'two', 'n/a'), (4, 'four', NULL), (7, 'seven', '42');
+      `);
+      return ownSpec("rebuild_probe");
+    }
+    /** The rebuild throws exactly `sentence`; the table, its rows and the schema are as before. */
+    function refused(spec: TableRebuildSpec, sentence: string, values: readonly string[]) {
+      const look = () => ({
+        rows: rowsOf(spec.table),
+        classes: storageClassesOf(spec.table),
+        schema: db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").all(),
+      });
+      const before = look();
+
+      let message = "";
+      try {
+        rebuildInTransaction(spec);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toBe(sentence);
+      for (const value of values) expect(message).not.toContain(value);
+      expect(db.inTransaction).toBe(false);
+      expect(look()).toEqual(before);
+      expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
+    }
+
+    test("a column whose type would change a stored value, and the message holds no value", () => {
+      const own = probe();
+
+      refused(
+        { ...own, createTable: own.createTable.replace("v TEXT", "v INTEGER") },
+        "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: v (2 rows)",
+        ["007", "42"],
+      );
+    });
+
+    test("every column that differs is named, in the new definition's order", () => {
+      const own = probe();
+      db.exec("UPDATE rebuild_probe SET k = '11' WHERE rowid = 4");
+
+      refused(
+        { ...own, createTable: "CREATE TABLE rebuild_probe (v INTEGER, k INTEGER NOT NULL)" },
+        "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: v (2 rows), k (1 rows)",
+        ["007", "42", "11"],
+      );
+    });
+
+    describe.each(["o.v", 'o."v"'])("through a rename, `%s`", (source) => {
+      const renamed = (own: TableRebuildSpec, type: string): TableRebuildSpec => ({
+        ...own,
+        createTable: own.createTable.replace("v TEXT", `w ${type}`),
+        fill: { w: source },
+        dropColumns: ["v"],
+      });
+
+      test("a value that would change refuses the rebuild, under the new name", () => {
+        refused(
+          renamed(probe(), "INTEGER"),
+          "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: w (2 rows)",
+          ["007", "42"],
+        );
+      });
+
+      test("the values kept, it passes", () => {
+        const own = probe();
+        const before = db.prepare("SELECT rowid, k, v AS w FROM rebuild_probe").all();
+
+        expect(rebuildInTransaction(renamed(own, "TEXT"))).toEqual({ rows: 4 });
+
+        expect(rowsOf("rebuild_probe")).toEqual(before);
+      });
+    });
+
+    test("a column filled by a computed expression over its own old values is not compared", () => {
+      const own = probe();
+      db.exec("UPDATE rebuild_probe SET k = upper(k)");
+
+      expect(rebuildInTransaction({ ...own, fill: { k: "lower(o.k)" } })).toEqual({ rows: 4 });
+
+      expect(db.prepare("SELECT k FROM rebuild_probe ORDER BY rowid").pluck().all()).toEqual([
+        "one",
+        "two",
+        "four",
+        "seven",
+      ]);
+    });
+
+    test("a row that finds no row it came from is counted, and no value is spoken of", () => {
+      // The rows are paired by rowid, and a column that becomes the rowid gives them others.
+      db.exec(`
+        CREATE TABLE rebuild_probe (n INTEGER NOT NULL, v TEXT);
+        INSERT INTO rebuild_probe (rowid, n, v) VALUES (1, 1, '007'), (2, 20, 'y'), (3, 30, 'z');
+      `);
+
+      refused(
+        {
+          table: "rebuild_probe",
+          createTable: "CREATE TABLE rebuild_probe (n INTEGER PRIMARY KEY, v INTEGER)",
+          indexes: [],
+          triggers: [],
+        },
+        "rebuildTable: after its rebuild, 2 rows of rebuild_probe have no row they came from",
+        ["007", "30"],
+      );
+    });
+
+    describe("in a table WITHOUT ROWID", () => {
+      function pairs(): TableRebuildSpec {
+        db.exec(`
+          CREATE TABLE rebuild_probe (a TEXT NOT NULL, b TEXT NOT NULL, v TEXT, PRIMARY KEY (a, b))
+            WITHOUT ROWID;
+          INSERT INTO rebuild_probe (a, b, v)
+            VALUES ('p', '7', '007'), ('p', 'y', 'n/a'), ('q', '08', 'n/a'), ('q', 'y', NULL);
+        `);
+        return ownSpec("rebuild_probe");
+      }
+
+      test("a value that would change refuses the rebuild", () => {
+        const own = pairs();
+
+        refused(
+          { ...own, createTable: own.createTable.replace("v TEXT", "v INTEGER") },
+          "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: v (1 rows)",
+          ["007"],
+        );
+      });
+
+      test("a key that would change refuses it too: the row is found under its new key", () => {
+        const own = pairs();
+
+        refused(
+          { ...own, createTable: own.createTable.replace("b TEXT", "b INTEGER") },
+          "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: b (2 rows)",
+          ["08"],
+        );
+
+        db.exec(`
+          DROP TABLE rebuild_probe;
+          CREATE TABLE rebuild_probe (a INTEGER PRIMARY KEY, v TEXT) WITHOUT ROWID;
+          INSERT INTO rebuild_probe (a, v) VALUES (71, 'x'), (72, 'y');
+        `);
+        refused(
+          {
+            ...own,
+            createTable: "CREATE TABLE rebuild_probe (a TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID",
+          },
+          "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: a (2 rows)",
+          ["71", "72"],
+        );
+      });
+
+      test("a table that takes a rowid, then gives it up again, is checked the same", () => {
+        const own = pairs();
+        const withRowid = own.createTable.replace(/\)\s*WITHOUT ROWID/, ")");
+        expect(withRowid).not.toBe(own.createTable);
+        const before = db.prepare("SELECT a, b, v FROM rebuild_probe").raw().all();
+
+        expect(rebuildInTransaction({ ...own, createTable: withRowid })).toEqual({ rows: 4 });
+
+        // The rows went back in the order of the key, which is the rowid each one got.
+        const now = db.prepare("SELECT rowid, a, b, v FROM rebuild_probe ORDER BY rowid").raw();
+        expect(now.all()).toEqual(before.map((row, i) => [i + 1, ...(row as unknown[])]));
+        for (const createTable of [withRowid, own.createTable])
+          refused(
+            { ...own, createTable: createTable.replace("v TEXT", "v INTEGER") },
+            "rebuildTable: after its rebuild, rebuild_probe does not hold what it held before: v (1 rows)",
+            ["007"],
+          );
+
+        expect(rebuildInTransaction(own)).toEqual({ rows: 4 });
+
+        expect(db.prepare("SELECT a, b, v FROM rebuild_probe").raw().all()).toEqual(before);
+      });
+
+      test("a key renamed, computed or taking its DEFAULT still pairs the rows", () => {
+        const own = pairs();
+
+        expect(
+          rebuildInTransaction({
+            ...own,
+            createTable: `CREATE TABLE rebuild_probe (c TEXT NOT NULL, b TEXT NOT NULL,
+              kind TEXT NOT NULL DEFAULT 'key', v TEXT, PRIMARY KEY (kind, c, b)) WITHOUT ROWID`,
+            fill: { c: "o.a", b: "upper(o.b)" },
+            dropColumns: ["a"],
+          }),
+        ).toEqual({ rows: 4 });
+
+        expect(db.prepare("SELECT kind, c, b, v FROM rebuild_probe").raw().all()).toEqual([
+          ["key", "p", "7", "007"],
+          ["key", "p", "Y", "n/a"],
+          ["key", "q", "08", "n/a"],
+          ["key", "q", "Y", null],
+        ]);
+      });
+    });
+  });
+
   describe("1.10 a table that a foreign key with an action points at is refused", () => {
     /** A scratch pair: `child` points at `parent` with `action`, one row each. */
     function pair(action: string): Database.Database {
@@ -575,5 +783,147 @@ describe("definedFor", () => {
     expect(defined.indexes).toEqual(own.indexes);
     expect([...defined.triggers].sort()).toEqual([...own.triggers].sort());
     expect(storedAs(db, ddl, "charter_grant_changes", `${grants.createTable};`)).toBe(true);
+  });
+});
+
+describe("compareKeptValues", () => {
+  let scratch: Database.Database;
+  beforeEach(() => {
+    scratch = new Database(":memory:");
+  });
+  afterEach(() => scratch.close());
+
+  /** The copy `was`, its columns without a type as the rebuild's copy has them, against `now`. */
+  const compare = (pairing: RowPairing, ...columns: string[]) =>
+    compareKeptValues(
+      scratch,
+      "main.now",
+      "temp.was",
+      pairing,
+      columns.map((column) => ({ column, from: column })),
+    );
+
+  test("equal tables answer nothing changed, whatever a value is", () => {
+    scratch.exec(`
+      CREATE TABLE now (a TEXT COLLATE NOCASE, b BLOB, c INTEGER, d REAL);
+      CREATE TABLE temp.was (a, b, c, d);
+      INSERT INTO now (rowid, a, b, c, d)
+        VALUES (1, 'Aa', x'00ff', 1, 1.0), (3, 'x' || char(0) || 'y', x'', -9007199254740993, 0.1),
+               (8, '', NULL, NULL, NULL), (9, NULL, 'text', 'n/a', 'n/a');
+      INSERT INTO was (rowid, a, b, c, d) SELECT rowid, a, b, c, d FROM now;
+    `);
+
+    expect(compare("rowid", "a", "b", "c", "d")).toEqual({ unpaired: 0, changed: [] });
+    expect(compare("rowid")).toEqual({ unpaired: 0, changed: [] });
+  });
+
+  test.each([
+    ["one letter in another case, in a NOCASE column", "TEXT COLLATE NOCASE", "'Name'", "'name'"],
+    ["one byte of a blob", "BLOB", "x'00ff01'", "x'00ff02'"],
+    [
+      "a text that differs only after a NUL character",
+      "TEXT",
+      "'x' || char(0) || 'y'",
+      "'x' || char(0) || 'z'",
+    ],
+    ["NULL against the empty text", "TEXT", "NULL", "''"],
+    ["1 against 1.0", "", "1", "1.0"],
+    ["the text '1' against the number 1", "", "'1'", "1"],
+  ])("%s is found, with its column and its count", (_, type, was, now) => {
+    scratch.exec(`
+      CREATE TABLE now (same TEXT, x ${type});
+      CREATE TABLE temp.was (same, x);
+      INSERT INTO was (rowid, same, x)
+        VALUES (1, 's', ${was}), (2, 's', ${was}), (5, 's', ${was}), (6, 's', NULL);
+      INSERT INTO now (rowid, same, x)
+        VALUES (1, 's', ${now}), (2, 's', ${was}), (5, 's', ${now}), (6, 's', NULL);
+    `);
+
+    const answer = { unpaired: 0, changed: [{ column: "x", rows: 2 }] };
+    expect(compare("rowid", "same", "x")).toEqual(answer);
+    // The same the other way round: neither side is the one that is trusted.
+    scratch.exec("UPDATE was SET x = (SELECT x FROM now WHERE now.rowid = was.rowid)");
+    scratch.exec(`UPDATE now SET x = ${was} WHERE rowid IN (1, 5)`);
+    expect(compare("rowid", "same", "x")).toEqual(answer);
+  });
+
+  test("the values of two rows swapped are found, which no count and no sorted list shows", () => {
+    scratch.exec(`
+      CREATE TABLE now (x TEXT);
+      CREATE TABLE temp.was (x);
+      INSERT INTO was (rowid, x) VALUES (1, 'a'), (2, 'b'), (3, 'c');
+      INSERT INTO now (rowid, x) VALUES (1, 'b'), (2, 'a'), (3, 'c');
+    `);
+
+    expect(compare("rowid", "x")).toEqual({ unpaired: 0, changed: [{ column: "x", rows: 2 }] });
+  });
+
+  test("a missing row is counted as unpaired, and its columns are not counted as changed", () => {
+    scratch.exec(`
+      CREATE TABLE now (x TEXT, y TEXT);
+      CREATE TABLE temp.was (x, y);
+      INSERT INTO was (rowid, x, y) VALUES (1, 'a', 'b'), (2, 'c', 'd'), (3, 'e', 'f');
+      INSERT INTO now (rowid, x, y) VALUES (1, 'a', 'b'), (3, 'e', 'other');
+    `);
+
+    expect(compare("rowid", "x", "y")).toEqual({
+      unpaired: 1,
+      changed: [{ column: "y", rows: 1 }],
+    });
+  });
+
+  test("a table WITHOUT ROWID is paired on every column of its key: one difference, under the right key", () => {
+    scratch.exec(`
+      CREATE TABLE now (a TEXT, b TEXT, x TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID;
+      CREATE TABLE temp.was (old_a, b, x);
+      INSERT INTO was (old_a, b, x)
+        VALUES ('p', 'y', '1'), ('p', 'z', '2'), ('q', 'y', '3'), ('q', 'z', '4');
+      INSERT INTO now (a, b, x)
+        VALUES ('p', 'y', '1'), ('p', 'z', '1'), ('q', 'y', '3'), ('q', 'z', '4');
+    `);
+    const pairing = [
+      { column: "a", value: "o.old_a" },
+      { column: "b", value: "o.b" },
+    ];
+
+    expect(compare(pairing, "b", "x")).toEqual({
+      unpaired: 0,
+      changed: [{ column: "x", rows: 1 }],
+    });
+    scratch.exec("DELETE FROM now WHERE a = 'q' AND b = 'y'");
+    expect(compare(pairing, "b", "x")).toEqual({
+      unpaired: 1,
+      changed: [{ column: "x", rows: 1 }],
+    });
+  });
+
+  test("a renamed column is compared with the column it came from, and named as it is now", () => {
+    scratch.exec(`
+      CREATE TABLE now ("new ""name""" TEXT, x TEXT);
+      CREATE TABLE temp.was ("old name", x);
+      INSERT INTO was (rowid, "old name", x) VALUES (1, 'a', 'z'), (2, 'b', 'z');
+      INSERT INTO now (rowid, "new ""name""", x) VALUES (1, 'a', 'a'), (2, 'c', 'b');
+    `);
+
+    expect(
+      compareKeptValues(scratch, "main.now", "temp.was", "rowid", [
+        { column: 'new "name"', from: "old name" },
+      ]),
+    ).toEqual({ unpaired: 0, changed: [{ column: 'new "name"', rows: 1 }] });
+  });
+
+  test("a connection that reads its integers as bigints gives the same answer, in numbers", () => {
+    scratch.exec(`
+      CREATE TABLE now (x INTEGER, y TEXT);
+      CREATE TABLE temp.was (x, y);
+      INSERT INTO was (rowid, x, y) VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c');
+      INSERT INTO now (rowid, x, y) VALUES (1, 1, 'a'), (2, 20, 'b');
+    `);
+    const answer = { unpaired: 1, changed: [{ column: "x", rows: 1 }] };
+    expect(compare("rowid", "x", "y")).toEqual(answer);
+
+    scratch.defaultSafeIntegers(true);
+
+    expect(compare("rowid", "x", "y")).toEqual(answer);
   });
 });

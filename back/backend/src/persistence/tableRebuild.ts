@@ -24,23 +24,36 @@ import { normalizeSchemaSql } from "./schemaSql";
  *     sequence of AUTOINCREMENT is set back to where it stood, so no id is given out twice.
  *  6. The indexes, then the triggers: after the rows, so that a trigger that refuses a row not
  *     born in its first state (`trg_legal_bodies_insert`) never sees the copy.
- *  7. The copy is dropped.
+ *  7. The copy is dropped, once the first two checks have read it.
  *
- * Then three checks, each a throw from inside the caller's transaction, which rolls everything
- * back: the table holds the number of rows it started with; `PRAGMA foreign_key_check` finds no
- * row of the table that points at nothing, and no row of another table that points at the table
- * and finds nothing there; and the table, its indexes and the triggers on it read back as
- * `definedFor` gives the spec's statements (a table and an index once normalised by
- * `normalizeSchemaSql`, a trigger by its exact text). Before anything is written, it refuses a
- * call outside a transaction, a table that is not stored under that exact name, a table that a
- * foreign key with an action (ON DELETE or ON UPDATE other than NO ACTION) points at, since the
- * drop would fire it, a table that already has such a broken key (its rows, or the rows that point
- * at it: they are to be repaired first, and the check after the rebuild then speaks only of what
- * the rebuild did), a table that carries an index or a trigger the spec does not name, since the
- * drop would take it and nothing would make it again, and an old column that has no place in the
- * new definition under its own name and is not in `dropColumns`, since its values would be lost.
- * A row elsewhere that points at nothing is no work of this rebuild, and stops it neither before
- * nor after.
+ * Four checks, each a throw from inside the caller's transaction, which rolls everything back: the
+ * table holds the number of rows it started with; every value it kept is the one from before
+ * (`compareKeptValues`, against the copy); `PRAGMA foreign_key_check` finds no row of the table
+ * that points at nothing, and no row of another table that points at the table and finds nothing
+ * there; and the table, its indexes and the triggers on it read back as `definedFor` gives the
+ * spec's statements (a table and an index once normalised by `normalizeSchemaSql`, a trigger by its
+ * exact text).
+ *
+ * What the second check compares is every column of the new definition that keeps an old one: under
+ * its own name with no `fill`, or renamed, its `fill` being that one old column and nothing else
+ * (`o.name` or `o."name"`). A column with a computed `fill`, one that takes its DEFAULT and an old
+ * one in `dropColumns` keep nothing and are not compared. So a rebuild that is meant to change a
+ * value it keeps (a column's type, say, under which SQLite stores the value otherwise) must say so
+ * with a `fill` that computes it, or it is refused. The rows are paired by rowid or, in a table
+ * WITHOUT ROWID, by primary key: a rebuild that gives a row another rowid (another column becomes
+ * the INTEGER PRIMARY KEY), or whose key is filled by an expression that does not give the same
+ * value twice, is refused too. The sentence of a refusal names the table, the columns and the
+ * number of rows, never a value: these tables hold names, email addresses and encrypted numbers.
+ *
+ * Before anything is written, it refuses a call outside a transaction, a table that is not stored
+ * under that exact name, a table that a foreign key with an action (ON DELETE or ON UPDATE other
+ * than NO ACTION) points at, since the drop would fire it, a table that already has such a broken
+ * key (its rows, or the rows that point at it: they are to be repaired first, and the check after
+ * the rebuild then speaks only of what the rebuild did), a table that carries an index or a trigger
+ * the spec does not name, since the drop would take it and nothing would make it again, and an old
+ * column that has no place in the new definition under its own name and is not in `dropColumns`,
+ * since its values would be lost. A row elsewhere that points at nothing is no work of this
+ * rebuild, and stops it neither before nor after.
  */
 export interface TableRebuildSpec {
   /** The table, under its exact stored name. */
@@ -204,8 +217,98 @@ function hasRowid(db: Database.Database, table: string): boolean {
   return row !== undefined && Number(row.wr) === 0;
 }
 
+/** The columns of the table's primary key, in the key's order. The numbers go through `Number`, so
+ *  that a connection that reads its integers as bigints compares and orders them the same. */
+function primaryKeyOf(db: Database.Database, table: string): string[] {
+  return (
+    db.prepare(`PRAGMA main.table_info(${quoted(table)})`).all() as {
+      name: string;
+      pk: number | bigint;
+    }[]
+  )
+    .filter((c) => Number(c.pk) > 0)
+    .sort((a, b) => Number(a.pk) - Number(b.pk))
+    .map((c) => c.name);
+}
+
+/** A column that keeps an old one's values, by its name now and the old column's name. */
+export interface KeptColumn {
+  column: string;
+  from: string;
+}
+
+/**
+ * How a row of the copy finds the row it became: by rowid, or on each column of the primary key,
+ * against the SQL expression that gave the column its value, over the copy's row (alias `o`).
+ */
+export type RowPairing = "rowid" | readonly { column: string; value: string }[];
+
+/** What `compareKeptValues` found: rows of the copy with no partner, and per column that differs
+ *  the number of paired rows where it does. */
+export interface KeptValues {
+  unpaired: number;
+  changed: { column: string; rows: number }[];
+}
+
+/**
+ * THE VALUE CHECK of a rebuild: whether every kept value of `rebuilt` is the one its row's old
+ * column holds in `copy` (both as SQL names, qualified and quoted). It reads the copy once, finds
+ * each row's partner by `pairing`, and counts; it writes nothing.
+ *
+ * The same means the same storage class (`typeof`) and an equal value under `IS`, so NULL is NULL
+ * and nothing else. The unary `+` takes away the column's affinity, so no side is converted for the
+ * comparison (`'1'` is not 1), and `COLLATE BINARY` stands over the column's own collation, so a
+ * text is compared byte for byte whatever the column's rule (`'A'` is not `'a'` in a NOCASE
+ * column), past a NUL character too.
+ *
+ * In the pairing it is the other way round: the key keeps its affinity and its collation, and the
+ * expression has none (`+`), so each row is found under the key the copy back stored for it, even
+ * when the store changed the value; the comparison then names the key's column.
+ */
+export function compareKeptValues(
+  db: Database.Database,
+  rebuilt: string,
+  copy: string,
+  pairing: RowPairing,
+  kept: readonly KeptColumn[],
+): KeptValues {
+  const keys =
+    pairing === "rowid"
+      ? [{ column: "n.rowid", value: "o.rowid" }]
+      : pairing.map((k) => ({ column: `n.${quoted(k.column)}`, value: `+(${k.value})` }));
+  const on = keys.map((k) => `${k.column} = ${k.value}`).join(" AND ");
+  // NULL only where a row found no partner: a rowid never is, nor a key's column WITHOUT ROWID.
+  const partner = keys[0]?.column;
+  const counts = kept.map(({ column, from }) => {
+    const [is, was] = [`n.${quoted(column)}`, `o.${quoted(from)}`];
+    return `count(*) FILTER (WHERE ${partner} IS NOT NULL
+      AND (typeof(${is}) <> typeof(${was}) OR +${is} COLLATE BINARY IS NOT +${was}))`;
+  });
+  const [unpaired, ...rows] = (
+    db
+      .prepare(
+        `SELECT ${[`count(*) FILTER (WHERE ${partner} IS NULL)`, ...counts].join(", ")}
+           FROM ${copy} AS o LEFT JOIN ${rebuilt} AS n ON ${on}`,
+      )
+      .raw()
+      .get() as (number | bigint)[]
+  ).map(Number);
+  return {
+    unpaired: unpaired ?? 0,
+    changed: kept
+      .map(({ column }, i) => ({ column, rows: rows[i] ?? 0 }))
+      .filter((c) => c.rows > 0),
+  };
+}
+
 /** A column under one of these names hides the rowid from every query that names it. */
 const ROWID_NAMES = new Set(["rowid", "oid", "_rowid_"]);
+
+/** True when `expression` is the old column `column` and nothing else: `o.name` or `o."name"`. */
+function isJustColumn(expression: string, column: string): boolean {
+  const text = expression.trim().toLowerCase();
+  return [column, quoted(column)].some((name) => text === `o.${name}`.toLowerCase());
+}
 
 /** Rebuilds `spec.table` in place, as the comment of `TableRebuildSpec` says, inside the caller's
  *  transaction; answers the number of rows it copied back. */
@@ -309,17 +412,8 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     throw new Error(`rebuildTable: ${table} has a column named ${hidden}, which hides its rowid`);
   const oldByName = new Map(oldColumns.map((c) => [c.toLowerCase(), c]));
   const oldHasRowid = hasRowid(db, table);
-  // The numbers read here go through `Number`, so that a connection that reads its integers as
-  // bigints compares and orders them the same.
-  const pk = (
-    db.prepare(`PRAGMA main.table_info(${quoted(table)})`).all() as {
-      name: string;
-      pk: number | bigint;
-    }[]
-  )
-    .filter((c) => Number(c.pk) > 0)
-    .sort((a, b) => Number(a.pk) - Number(b.pk))
-    .map((c) => quoted(c.name));
+  const pk = primaryKeyOf(db, table).map(quoted);
+  // The numbers read here go through `Number` too.
   const count = (): number =>
     Number(
       db
@@ -369,17 +463,25 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
   const fillByName = new Map(Object.entries(fill).map(([c, e]) => [c.toLowerCase(), e]));
   const targets: string[] = [];
   const values: string[] = [];
+  const kept: KeptColumn[] = [];
+  const given = new Map<string, string>();
   if (oldHasRowid && defined.hasRowid) {
     targets.push("rowid");
     values.push("o.rowid");
   }
   for (const column of defined.columns) {
     const expression = fillByName.get(column.toLowerCase());
-    const same = oldByName.get(column.toLowerCase());
-    if (expression !== undefined) values.push(`(${expression})`);
-    else if (same !== undefined) values.push(`o.${quoted(same)}`);
-    else continue;
+    const from =
+      expression === undefined
+        ? oldByName.get(column.toLowerCase())
+        : oldColumns.find((c) => isJustColumn(expression, c));
+    if (from !== undefined) kept.push({ column, from });
+    if (expression !== undefined) given.set(column, `(${expression})`);
+    else if (from !== undefined) given.set(column, `o.${quoted(from)}`);
+  }
+  for (const [column, value] of given) {
     targets.push(quoted(column));
+    values.push(value);
   }
   db.exec(
     `INSERT INTO ${main} (${targets.join(", ")}) SELECT ${values.join(", ")} FROM ${aside} AS o ORDER BY o.rowid`,
@@ -398,15 +500,34 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
       );
   }
 
-  // 6, 7. The indexes, the triggers, and the copy dropped.
+  // 6. The indexes, then the triggers.
   for (const index of spec.indexes) db.prepare(index).run();
   for (const trigger of spec.triggers) db.prepare(trigger).run();
-  db.exec(`DROP TABLE ${aside}`);
 
-  // The checks, inside the transaction: a throw rolls the caller's transaction back.
+  // The checks, inside the transaction: a throw rolls the caller's transaction back. The first two
+  // stand before 7, the drop of the copy, which the second one reads.
   const after = count();
   if (after !== rows)
     throw new Error(`rebuildTable: ${table} holds ${after} rows after its rebuild, ${rows} before`);
+  // A key column that took its DEFAULT was given no value, and tells no row from another: it is
+  // paired with itself.
+  const pairing: RowPairing = defined.hasRowid
+    ? "rowid"
+    : primaryKeyOf(db, table).map((column) => ({
+        column,
+        value: given.get(column) ?? `n.${quoted(column)}`,
+      }));
+  const { unpaired, changed } = compareKeptValues(db, main, aside, pairing, kept);
+  if (unpaired > 0)
+    throw new Error(
+      `rebuildTable: after its rebuild, ${unpaired} rows of ${table} have no row they came from`,
+    );
+  if (changed.length > 0)
+    throw new Error(
+      `rebuildTable: after its rebuild, ${table} does not hold what it held before: ${changed.map((c) => `${c.column} (${c.rows} rows)`).join(", ")}`,
+    );
+  // 7. The copy goes.
+  db.exec(`DROP TABLE ${aside}`);
   const dangling = brokenKeys();
   if (dangling.length > 0)
     throw new Error(
