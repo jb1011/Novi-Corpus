@@ -360,20 +360,24 @@ describe("off the host that is known to set the address, nothing is signed", () 
     vi.stubEnv("VERCEL", undefined);
   });
 
+  // Every row gives both address headers, and they agree: on the host each would be signed, so only
+  // the host's rule stops the signature here.
   test.each([
-    ["the platform's own header", { "x-vercel-forwarded-for": "203.0.113.9" }],
-    ["x-forwarded-for alone", { "x-forwarded-for": "203.0.113.9" }],
+    ["the same address in both address headers", fromHost("203.0.113.9")],
     [
-      "both, with a forged x-novi-caller",
+      "both address headers as lists whose last entries agree",
       {
-        "x-novi-caller": VECTOR_V4,
-        "x-vercel-forwarded-for": "203.0.113.9",
-        "x-forwarded-for": "203.0.113.9",
+        "x-forwarded-for": "1.1.1.1, 203.0.113.9",
+        "x-vercel-forwarded-for": "198.51.100.7, 203.0.113.9",
       },
     ],
     [
-      "x-forwarded-for and a forged x-novi-caller",
-      { "x-novi-caller": "forged", "x-forwarded-for": "203.0.113.9" },
+      "the same address in both, beside a forged x-novi-caller that is the real vector",
+      { "x-novi-caller": VECTOR_V4, ...fromHost("203.0.113.9") },
+    ],
+    [
+      "the same address in both, beside a forged x-novi-caller that is not of the header's shape",
+      { "x-novi-caller": "forged", ...fromHost("203.0.113.9") },
     ],
   ])(
     "with the secret and %s: no x-novi-caller and no x-forwarded-for go upstream",
@@ -442,10 +446,13 @@ describe("the website run locally", () => {
     expect(req.headers.get("x-forwarded-for")).toBeNull();
   });
 
-  test("with a secret, the address Next's own server fills in from the socket is not signed", async () => {
+  test("with a secret, the address Next's own server fills in from the socket is not signed, even when a browser gives the same one in x-vercel-forwarded-for", async () => {
     vi.stubEnv("VERCEL", undefined);
     vi.stubEnv("NODE_ENV", "development");
-    const res = await proxied("GET", VERIFY, { "x-forwarded-for": "2001:db8::9" });
+    const res = await proxied("GET", VERIFY, {
+      "x-forwarded-for": "2001:db8::9",
+      "x-vercel-forwarded-for": "2001:db8::9",
+    });
     expect(res.status).toBe(200);
     const req = sent();
     expect(req.headers.get(CALLER_HEADER)).toBeNull();
