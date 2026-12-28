@@ -3,10 +3,11 @@
  *
  * Every request the `/backend` proxy forwards reaches the API from the website's server, so the
  * address the API sees is that server's, for every visitor alike. The proxy therefore reads the
- * visitor's address from the header the platform sets, signs it with the secret it shares with the
- * API, and sends it as `x-novi-caller`. A browser cannot choose that header: the proxy builds its
- * outgoing headers from an allowlist that does not name it, and it never forwards
- * `x-forwarded-for` at all.
+ * visitor's address from the two headers the platform sets, `x-forwarded-for` and
+ * `x-vercel-forwarded-for`, and only when both name the same address does it sign that address
+ * with the secret it shares with the API and send it as `x-novi-caller`. A browser cannot choose
+ * that header: the proxy builds its outgoing headers from an allowlist that does not name it, and
+ * it never forwards `x-forwarded-for` at all.
  *
  * The values here are the plan's shared ones, used verbatim on the API's side too: the test secret
  * (`11` repeated 32 times), the test time (27 December 2026, 00:00:00 UTC) and the two vectors.
@@ -214,9 +215,15 @@ function sent(): Request {
 
 const VERIFY = ["verify", "9f8003f5-4c70-435a-9980-9a54625691b7"];
 
+/** The visitor's address as the host gives it: the same address in both of its address headers,
+ *  the one case in which the proxy signs an address (`platformCallerAddress`). */
+function fromHost(address: string): Record<string, string> {
+  return { "x-forwarded-for": address, "x-vercel-forwarded-for": address };
+}
+
 describe("the proxy sends the visitor's address, signed", () => {
   test("a GET goes upstream with the platform's address in x-novi-caller", async () => {
-    const res = await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    const res = await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     expect(res.status).toBe(200);
     expect(sent().headers.get(CALLER_HEADER)).toBe(VECTOR_V4);
   });
@@ -225,7 +232,7 @@ describe("the proxy sends the visitor's address, signed", () => {
     const res = await proxied(
       "POST",
       ["companies", "x", "abandon"],
-      { "x-vercel-forwarded-for": "203.0.113.9", "content-type": "application/json" },
+      { ...fromHost("203.0.113.9"), "content-type": "application/json" },
       "{}",
     );
     expect(res.status).toBe(200);
@@ -237,7 +244,7 @@ describe("the proxy sends the visitor's address, signed", () => {
       "POST",
       ["mcp"],
       {
-        "x-vercel-forwarded-for": "2001:db8::9",
+        ...fromHost("2001:db8::9"),
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
         "mcp-session-id": "session-1",
@@ -253,17 +260,20 @@ describe("the proxy sends the visitor's address, signed", () => {
     expect(req.headers.get("mcp-protocol-version")).toBe("2025-06-18");
   });
 
-  test("off the platform's own header, the last x-forwarded-for entry is the address", async () => {
-    await proxied("GET", VERIFY, { "x-forwarded-for": "1.1.1.1, 203.0.113.9" });
+  test("with each header a list, the last entries, when they agree, are the address", async () => {
+    await proxied("GET", VERIFY, {
+      "x-forwarded-for": "1.1.1.1, 203.0.113.9",
+      "x-vercel-forwarded-for": "198.51.100.7, 203.0.113.9",
+    });
     expect(sent().headers.get(CALLER_HEADER)).toBe(VECTOR_V4);
   });
 
   test("the secret and the time are read on every request, not once", async () => {
-    await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     vi.setSystemTime((NOW + 60) * 1000);
-    await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     vi.stubEnv("WEBSITE_CALLER_SECRET", "22".repeat(32));
-    await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     expect(upstream.map((r) => r.headers.get(CALLER_HEADER))).toEqual([
       VECTOR_V4,
       signCaller("203.0.113.9", SECRET, NOW + 60),
@@ -273,26 +283,38 @@ describe("the proxy sends the visitor's address, signed", () => {
 });
 
 describe("a browser can never choose the header", () => {
-  const FORGED = { "x-novi-caller": "forged", "x-forwarded-for": "9.9.9.9" };
-
-  test("a forged x-novi-caller and x-forwarded-for give way to the proxy's own signed header", async () => {
-    await proxied("GET", VERIFY, { ...FORGED, "x-vercel-forwarded-for": "203.0.113.9" });
+  test("a forged x-novi-caller gives way to the proxy's own signed header, and x-forwarded-for does not go upstream", async () => {
+    await proxied("GET", VERIFY, { "x-novi-caller": "forged", ...fromHost("203.0.113.9") });
     const req = sent();
     expect(req.headers.get(CALLER_HEADER)).toBe(VECTOR_V4);
     expect(req.headers.get("x-forwarded-for")).toBeNull();
   });
 
+  // On the host and with the secret (both set above): only the two headers disagree.
+  test.each([
+    ["x-forwarded-for", "x-vercel-forwarded-for"],
+    ["x-vercel-forwarded-for", "x-forwarded-for"],
+  ])(
+    "the platform's address in %s beside a different one in %s: no x-novi-caller and no x-forwarded-for go upstream",
+    async (platforms, other) => {
+      await proxied("GET", VERIFY, { [platforms]: "203.0.113.9", [other]: "9.9.9.9" });
+      const req = sent();
+      expect(req.headers.get(CALLER_HEADER)).toBeNull();
+      expect(req.headers.get("x-forwarded-for")).toBeNull();
+    },
+  );
+
   test("with no secret, neither the forged header nor x-forwarded-for goes upstream", async () => {
     vi.stubEnv("WEBSITE_CALLER_SECRET", undefined);
-    await proxied("GET", VERIFY, { ...FORGED, "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, { "x-novi-caller": "forged", ...fromHost("203.0.113.9") });
     const req = sent();
     expect(req.headers.get(CALLER_HEADER)).toBeNull();
     expect(req.headers.get("x-forwarded-for")).toBeNull();
   });
 
   test("with no platform address, neither the forged header nor x-forwarded-for goes upstream", async () => {
-    // The platform's header holds no address, so there is nothing to sign; the browser's own
-    // `x-forwarded-for` is not used in its place.
+    // One of the platform's two headers holds no address, so there is nothing to sign: the other
+    // is not used in its place.
     await proxied("GET", VERIFY, {
       "x-novi-caller": "forged",
       "x-vercel-forwarded-for": "not-an-address",
@@ -359,7 +381,7 @@ describe("off the host that is known to set the address, nothing is signed", () 
     await proxied(
       "POST",
       ["founding", "applications"],
-      { "x-vercel-forwarded-for": "203.0.113.9", "content-type": "application/json" },
+      { ...fromHost("203.0.113.9"), "content-type": "application/json" },
       "{}",
     );
     const req = sent();
@@ -368,18 +390,18 @@ describe("off the host that is known to set the address, nothing is signed", () 
   });
 
   test("the host's setting is read on every request, not once", async () => {
-    await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     vi.stubEnv("VERCEL", "1");
-    await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     vi.stubEnv("VERCEL", "0");
-    await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     expect(upstream.map((r) => r.headers.get(CALLER_HEADER))).toEqual([null, VECTOR_V4, null]);
   });
 
   test("in production, a missing secret still fails the request, on any host", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("WEBSITE_CALLER_SECRET", undefined);
-    const error = await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" }).then(
+    const error = await proxied("GET", VERIFY, fromHost("203.0.113.9")).then(
       () => new Error("the request was answered"),
       (e: unknown) => (e instanceof Error ? e : new Error("threw something that is not an Error")),
     );
@@ -391,7 +413,7 @@ describe("off the host that is known to set the address, nothing is signed", () 
     vi.stubEnv("NODE_ENV", "production");
     const res = await proxied("GET", VERIFY, {
       "x-novi-caller": "forged",
-      "x-vercel-forwarded-for": "203.0.113.9",
+      ...fromHost("203.0.113.9"),
     });
     expect(res.status).toBe(200);
     const req = sent();
@@ -440,7 +462,11 @@ describe("founding applications", () => {
     await proxied(
       "POST",
       ["founding", "applications"],
-      { "x-forwarded-for": "1.1.1.1, 203.0.113.9", "content-type": "application/json" },
+      {
+        "x-forwarded-for": "1.1.1.1, 203.0.113.9",
+        "x-vercel-forwarded-for": "203.0.113.9",
+        "content-type": "application/json",
+      },
       "{}",
     );
     const req = sent();
@@ -464,7 +490,7 @@ describe("in production", () => {
     vi.stubEnv("NODE_ENV", "production");
 
     vi.stubEnv("WEBSITE_CALLER_SECRET", undefined);
-    expect((await refused({ "x-vercel-forwarded-for": "203.0.113.9" })).message).toBe(
+    expect((await refused(fromHost("203.0.113.9"))).message).toBe(
       MISSING_IN_PRODUCTION,
     );
     // With no platform address too: the secret is read on every request, so it is never quiet.
@@ -473,7 +499,7 @@ describe("in production", () => {
     // The backend address, missing in the same place, fails the same way: the handler throws.
     vi.stubEnv("WEBSITE_CALLER_SECRET", SECRET);
     vi.stubEnv("API_PROXY_TARGET", undefined);
-    expect((await refused({ "x-vercel-forwarded-for": "203.0.113.9" })).message).toBe(
+    expect((await refused(fromHost("203.0.113.9"))).message).toBe(
       "API_PROXY_TARGET is required in production — set it to your backend HTTPS URL.",
     );
   });
@@ -481,7 +507,7 @@ describe("in production", () => {
   test("a secret that is not 64 hex characters fails the request, and never with its value", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("WEBSITE_CALLER_SECRET", "11".repeat(31));
-    const error = await refused({ "x-vercel-forwarded-for": "203.0.113.9" });
+    const error = await refused(fromHost("203.0.113.9"));
     expect(error.message).toBe(NOT_A_SECRET);
     expect(error.message).not.toContain("11".repeat(31));
     expect(error.message).not.toContain("203.0.113.9");
@@ -489,7 +515,7 @@ describe("in production", () => {
 
   test("with the secret, the request goes upstream signed", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    const res = await proxied("GET", VERIFY, { "x-vercel-forwarded-for": "203.0.113.9" });
+    const res = await proxied("GET", VERIFY, fromHost("203.0.113.9"));
     expect(res.status).toBe(200);
     expect(sent().headers.get(CALLER_HEADER)).toBe(VECTOR_V4);
   });

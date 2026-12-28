@@ -100,8 +100,9 @@ describe("what the website signs, the API accepts", () => {
   });
 
   test("an upper-case IPv6 address, as the website's proxy reads it from the platform, is accepted", () => {
+    // The platform's two address headers, naming the same address: the one case the proxy signs.
     const visitor = website.platformCallerAddress(
-      new Headers({ "x-vercel-forwarded-for": "2001:DB8::9" }),
+      new Headers({ "x-forwarded-for": "2001:DB8::9", "x-vercel-forwarded-for": "2001:DB8::9" }),
     );
     expect(visitor).toBe("2001:db8::9");
     const value = website.signCaller(visitor as string, SECRET_11, NOW);

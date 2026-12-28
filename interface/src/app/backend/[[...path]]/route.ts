@@ -62,12 +62,16 @@ async function proxy(
   //
   // The address is signed only on the host that is known to write it (`platformSetsTheAddress`:
   // Vercel, where `VERCEL` is `1`). Anywhere else nothing overwrites the headers it is read from,
-  // so a browser could choose the address that gets signed.
+  // so a browser could choose the address that gets signed. And it is signed only when the host's
+  // two address headers, `x-forwarded-for` and `x-vercel-forwarded-for`, name the same address
+  // (`platformCallerAddress`): the host documents that it overwrites the first, so a browser would
+  // have to choose both.
   //
   // The secret and the host's setting are read on every request, so in production a missing
   // secret fails the request as a missing backend address does (`apiTarget`), on any host. With no
-  // secret outside production, off that host (a local run), or with no address from the platform,
-  // no header is sent and the API takes the caller to be the address its own reverse proxy wrote.
+  // secret outside production, off that host (a local run), or with no address both headers agree
+  // on, no header is sent and the API takes the caller to be the address its own reverse proxy
+  // wrote.
   // The host's setting is handed over by itself: `process.env` declares no `VERCEL`.
   const secret = callerSecret(process.env);
   if (secret !== null && platformSetsTheAddress({ VERCEL: process.env.VERCEL })) {
