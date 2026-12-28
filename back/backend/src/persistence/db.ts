@@ -3850,17 +3850,17 @@ function migrationSpanHasWork(db: Database.Database): boolean {
  *
  * The rebuilds of tables of an earlier shape (`legal_bodies` through `grant_presence_checks`), the
  * accounts' tables, the accounts' backfill and, last, the seven older tables brought to their
- * definitions (`OLDER_TABLE_DDL`) run in ONE IMMEDIATE transaction, with every step between them:
- * a start that fails in any of them undoes that transaction. On a database of the shapes the tests
- * hold (`EARLIER_SHAPES`), that leaves the file as it was. An older database first gains, before
- * that transaction, what the builds in between added (tables, columns, indexes, table rules and
- * their one-time data moves), and keeps it after a failed start. The next start makes the whole
- * move. The transaction is opened only when a look that takes no write lock finds one of them with
- * something to do (`migrationSpanHasWork`), so a start that finds the database in its shape never
- * waits for another process's write; under the lock each step looks again, and a step another
- * process made in between writes nothing. The ops lines of those steps are written once the
- * transaction has committed, and after them, when the start rebuilt a table, one line,
- * `tables_rebuilt`, naming the tables in the order they were rebuilt.
+ * definitions (`OLDER_TABLE_DDL`) run in ONE IMMEDIATE transaction, with every step between them: a
+ * start that fails in any of them undoes that transaction. On a database of the shapes the tests
+ * hold (`EARLIER_SHAPES`), that leaves the file as it was. On an older database, every change the
+ * builds in between make before that transaction stays after a failed start: going back is then the
+ * copy taken before the deploy. The next start makes the whole move. The transaction is opened only
+ * when a look that takes no write lock finds one of them with something to do
+ * (`migrationSpanHasWork`), so a start that finds the database in its shape never waits for another
+ * process's write; under the lock each step looks again, and a step another process made in between
+ * writes nothing. The ops lines of those steps are written once the transaction has committed, and
+ * after them, when the start rebuilt a table, one line, `tables_rebuilt`, naming the tables in the
+ * order they were rebuilt.
  */
 export function migrate(db: Database.Database, options: MigrateOptions = {}): MigrationReport {
   db.exec(`
@@ -4780,9 +4780,8 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     // rebuilt to it, every row kept under its row number; one stored as defined is left alone. A
     // column, an index or a table rule its definition does not have stops the start
     // (`alignOlderTable`): the migration's transaction is undone. On a database of the shapes the
-    // tests hold (`EARLIER_SHAPES`) that leaves the file as it was; an older database keeps what
-    // the builds in between added before that transaction (tables, columns, indexes, table rules
-    // and their one-time data moves).
+    // tests hold (`EARLIER_SHAPES`) that leaves the file as it was; an older database keeps every
+    // change the builds in between make before that transaction.
     //
     // The rule for every later build. Any ALTER TABLE on one of these tables comes before these
     // steps, and its column is also written into the table's definition, last, on a line of its

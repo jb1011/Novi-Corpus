@@ -25,8 +25,8 @@ describe("jobs migration", () => {
  * the existing rows untouched and the status CHECK list exactly as it was. At the end of the
  * migration's transaction the table is then brought to its definition by the checked rebuild
  * (`rebuildTable`), with every row kept; or the start stops and the migration's transaction is
- * undone, and what the builds in between added before it (tables, columns, indexes, table rules
- * and their one-time data moves) stays, these two columns among them.
+ * undone, and every change the builds in between make before it stays, these two columns among
+ * them.
  *
  * `PRE_ESCROW_JOBS_DDL` is the shape as it stood before this change, frozen. It must never be
  * "kept in sync" with `db.ts`: if it drifts, the fixture stops proving anything.

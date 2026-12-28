@@ -490,6 +490,38 @@ describe("what the rehearsal looks at", () => {
     }
   });
 
+  test("a table under the backup service's names that a migration made is not set apart: it stays in schemaDiffers, and the run fails", () => {
+    const db = earlierShapeDb(BOX_SHAPE);
+    try {
+      seedEarlierShape(db);
+      let runs = 0;
+      // A faulty migration: on its first run only, it makes a table the copy did not hold.
+      const faulty = (d: Database.Database): MigrationReport => {
+        const done = migrate(d);
+        runs += 1;
+        if (runs === 1) d.exec("CREATE TABLE _litestream_made (id INTEGER)");
+        return done;
+      };
+
+      const report = rehearse(db, faulty);
+
+      expect(runs).toBe(2);
+      expect(report.schemaDiffers).toEqual([
+        { type: "table", name: "_litestream_made", in: "copy" },
+      ]);
+      expect(report.notOurs).toEqual(LITESTREAM);
+      expect(report.tables._litestream_made).toEqual({ after: 0 });
+      for (const [table, k] of Object.entries(report.contentKept))
+        expect(k.after, table).toBe(k.before);
+      expect(report.secondRunWrote).toBe(false);
+      expect(rehearsalFailed(report)).toBe(true);
+      // On its schema alone: the same report with no object of the schema named passes.
+      expect(rehearsalFailed({ ...report, schemaDiffers: [] })).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
   test("an object of the copy's own, and one of this build stored with another definition, are named and exit 1", async () => {
     const report = await rehearsedAfter((raw) => {
       raw.exec("CREATE INDEX idx_rehearsal_own ON api_keys(label)");
@@ -539,8 +571,12 @@ describe("what the rehearsal looks at", () => {
     try {
       migrate(fresh);
       migrate(copy);
-      copy.exec("CREATE TABLE _litestream_x (id INTEGER)");
-      copy.exec("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)");
+      // The copy's two tables, with the texts they had before the migration: it left both alone.
+      const before = new Map([
+        ["_litestream_x", "CREATE TABLE _litestream_x (id INTEGER)"],
+        ["_litestream_seq", "CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)"],
+      ]);
+      for (const sql of before.values()) copy.exec(sql);
       fresh.exec("CREATE TABLE _litestream_seq (id INTEGER, seq INTEGER)");
       fresh.exec("CREATE TABLE _litestream_lock (id INTEGER)");
       const all = [
@@ -549,7 +585,7 @@ describe("what the rehearsal looks at", () => {
         { type: "table", name: "_litestream_x", in: "copy" },
       ];
       expect(schemaDifferences(copy, fresh)).toEqual(all);
-      expect(schemaDiffersOf(copy, fresh)).toEqual(all.slice(0, 2));
+      expect(schemaDiffersOf(copy, fresh, before)).toEqual(all.slice(0, 2));
     } finally {
       fresh.close();
       copy.close();
@@ -885,14 +921,14 @@ describe("what the rehearsal looks at", () => {
   test("the command's description says how to go back", () => {
     const command = buildCli(noChain).commands.find((c) => c.name() === "db:rehearse");
     expect(command?.description()).toContain(
-      "Going back: a start that fails undoes the migration's one transaction; on a database of main at fd12acea (23 December 2026) that leaves the file as it was, and an older database keeps what the builds in between added before that transaction (tables, columns, indexes, table rules and their one-time data moves); once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+      "Going back: a start that fails undoes the migration's one transaction; on a database of main at fd12acea (23 December 2026) that leaves the file as it was; an older database keeps every change the builds in between make before that transaction, so there going back is the copy taken before the deploy; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
     );
   });
 
   test("the command's description says what notOurs is", () => {
     const command = buildCli(noChain).commands.find((c) => c.name() === "db:rehearse");
     expect(command?.description()).toContain(
-      "notOurs lists the tables of Litestream, the backup service, whose names start with _litestream_: they are not this build's, so they are not compared as schema.",
+      "notOurs lists the tables of Litestream, the backup service (their names start with _litestream_), that only the copy holds and whose definition the migration left as it was: they are not this build's, so they are not compared as schema.",
     );
     expect(command?.description()).toContain(
       "Their rows are still counted and their content still compared.",
