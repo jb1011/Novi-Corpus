@@ -47,6 +47,8 @@ import type {
   LinkTypedDataWire,
   OrderGrantView,
   OrderPotView,
+  PresenceCheckStatus,
+  PresenceRequestAnswer,
   PublicRefusal,
   RecordedGuardianEmail,
   StatementMessageAnswer,
@@ -399,6 +401,41 @@ export function getGuardianEmail(token: string, orderId: string): Promise<Guardi
 /** `PUT /guardian-email`: the address recorded. The door reads `email` and nothing else. */
 export function recordGuardianEmail(token: string, email: string): Promise<RecordedGuardianEmail> {
   return request("/guardian-email", { method: "PUT", token, body: { email } });
+}
+
+/* ── The presence check in World App, before the grant is served for signature ─────────────── */
+
+/**
+ * `POST /legal-body-orders/:id/presence`: a presence check of the draft's grant, opened with World,
+ * or the one whose request is still open, answered again. For an account Novi Corpus admits without
+ * World ID, the check passed at once: `admitted`, with no link. Where the deployment requires the
+ * notice by email, this request queues it. Where the agreement's answer carried the Guardian's
+ * notice, the version it carried is sent and nothing else; otherwise no body, as the door takes one
+ * without.
+ */
+export function requestPresenceCheck(
+  token: string,
+  id: string,
+  echo?: GuardianNoticeEcho,
+): Promise<PresenceRequestAnswer> {
+  const path = `${orderPath(id)}/presence`;
+  if (echo === undefined) return request(path, { method: "POST", token });
+  return request(path, {
+    method: "POST",
+    token,
+    body: { guardianNoticeVersion: echo.guardianNoticeVersion },
+  });
+}
+
+/** `GET /legal-body-orders/:id/presence/:checkId`: one check of the order, as it stands, settled
+ *  first where World App answered. The door counts nothing against the doors' budget: the screen
+ *  asks every few seconds while the request waits. */
+export function getPresenceCheck(
+  token: string,
+  id: string,
+  checkId: string,
+): Promise<PresenceCheckStatus> {
+  return request(`${orderPath(id)}/presence/${encodeURIComponent(checkId)}`, { token });
 }
 
 /** A public read: the answer as served, or why it could not be made. There is no third case, and

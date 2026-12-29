@@ -32,6 +32,7 @@ const ANSWERING_MODULES = [
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
   "legalBody/grantSafetyDoors.ts",
+  "legalBody/grantPresenceDoors.ts",
   "legalBody/grantChange.ts",
   "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
@@ -170,6 +171,12 @@ const NAMED_CODES = [
   "guardian_notice_required",
   "guardian_notice_outdated",
   "guardian_notice_not_shown",
+  "presence_not_needed",
+  "presence_not_enrolled",
+  "presence_unavailable",
+  "presence_request_lost",
+  "presence_required",
+  "presence_expired",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -275,9 +282,13 @@ describe("what the sentences say", () => {
     // the Guardian lives is answered by its gate, which writes nothing, before its door writes;
     // the residence door's day count is answered before its row. The residence door's own answer
     // for a held declaration it just wrote is not this sentence (`GUARDIAN_RESIDENCE_HELD_SENTENCE`).
+    // World not reachable at the presence check writes no check and moves none: the one write
+    // before it, where the notice is required, is the notice, queued once per version of the
+    // address, so a second try writes nothing at all.
     expect(sayNothingChanged).toEqual([
       "chain_unavailable",
       "order_closed",
+      "presence_unavailable",
       "request_check_pending",
       "request_too_many",
       "request_under_review",
@@ -485,6 +496,45 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.guardian_notice_not_shown).toBe(
       "This deployment does not show the Guardian's notice: the notice is for the production service.",
     );
+  });
+
+  test("the sentences of the presence check, character for character, ASCII only, under the rules of every sentence", () => {
+    expect(LEGAL_BODY_SENTENCES.presence_not_needed).toBe(
+      "This order sets out no grant to sign, or its agreement is already adopted: no presence check is made for it.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_not_enrolled).toBe(
+      "Your World ID check holds no session to check your presence against. Write to Novi Corpus.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_unavailable).toBe(
+      "World ID could not be reached just now, and nothing was changed: try again in a moment.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_request_lost).toBe(
+      "The request was lost when the service restarted. Start again.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_replayed).toBe(
+      "This proof was already used. Start again.",
+    );
+    // The adoption doors' two.
+    expect(LEGAL_BODY_SENTENCES.presence_required).toBe(
+      "Confirm in World App that you are present before the grant is served for your signature.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_expired).toBe(
+      "Your presence check is more than 15 minutes old: make it again.",
+    );
+    for (const code of [
+      "presence_not_needed",
+      "presence_not_enrolled",
+      "presence_unavailable",
+      "presence_request_lost",
+      "presence_replayed",
+      "presence_required",
+      "presence_expired",
+    ]) {
+      const sentence = LEGAL_BODY_SENTENCES[code] as string;
+      expect(sentence, code).toMatch(/^[\x20-\x7e]+$/);
+      expect(brokenRules(sentence), code).toEqual([]);
+      expect(sentence, code).not.toMatch(/manager|enforced|guarantee|\bLLC\b/i);
+    }
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

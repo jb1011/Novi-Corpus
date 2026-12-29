@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
@@ -9,6 +10,12 @@ import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
 import type { LinkChainPort } from "../../src/legalBody/checkLink";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
+import {
+  GrantPresenceRequests,
+  type GrantPresenceWorld,
+  grantPresenceSignal,
+  newGrantPresenceNonce,
+} from "../../src/legalBody/grantPresence";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import {
   type LegalBodyLink,
@@ -16,6 +23,7 @@ import {
   linkTypedDataWire,
   offChainLinkDigest,
 } from "../../src/legalBody/link";
+import { assertOpenDraft } from "../../src/legalBody/linkDoor";
 import {
   type LegalBodyOrderDeps,
   type LegalBodyOrderView,
@@ -46,14 +54,25 @@ import {
 } from "../../src/persistence/companyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
+import {
+  type GrantPresenceCheck,
+  SqliteGrantPresenceCheckRepository,
+} from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
+import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import {
   type LegalBodyRecord,
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
-import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import {
+  EXCEPTION_CREDENTIAL,
+  SqliteWorldStore,
+  newExceptionReference,
+} from "../../src/persistence/worldStore";
+import {
+  ACTION,
   ANVIL_ACCOUNT_4,
   CHAIN_ID,
   FACTORY,
@@ -207,16 +226,26 @@ export const NOTICE_POSTAL_ADDRESS = "1 Example Street, Suite 100, Dover, DE 199
 /** The steps' deps over the test database, as the composition root builds them: the Guardians'
  *  addresses, and the notice's queue over `outbox`, with the links and the transaction of the same
  *  database (no outbox: a deployment with no email system). `onSandbox` is the setting that
- *  requires the steps on a test deployment. */
+ *  requires the steps on a test deployment. The presence check's deps are over the same database,
+ *  with no request held yet and World behind `world`'s two seams (none: World cannot be reached).
+ *  Unlike the composition root (`startGrantPresence`), building them fails no pending check, so a
+ *  test may build several deps over one database; a test of the start calls it itself. */
 export function grantSafetyDepsOf(
   db: Database.Database,
   outbox: EmailOutbox | undefined,
   onSandbox = false,
+  world: GrantPresenceWorld | undefined = undefined,
 ): GrantSafetyDeps {
   const emails = new SqliteGuardianEmailRepository(db);
   return {
     onSandbox,
     emails,
+    presence: {
+      sessions: new SqliteGuardianWorldSessionRepository(db),
+      checks: new SqliteGrantPresenceCheckRepository(db),
+      requests: new GrantPresenceRequests(),
+      world,
+    },
     notice:
       outbox === undefined
         ? undefined
@@ -229,6 +258,146 @@ export function grantSafetyDepsOf(
             transaction: (fn) => db.transaction(fn).immediate(),
           },
   };
+}
+
+/** Session nullifiers of the checks `passPresenceCheck` passes: made up, in decimal, one per
+ *  check, so no two clash on the table's UNIQUE. */
+let presenceNullifiers = 0n;
+
+/**
+ * A presence check of the order's draft, opened as the request door opens one: through the checks'
+ * record of `deps` at `atSec` (unix seconds), pending, bound to the order's frozen manifest hash
+ * and its grant as the draft rule reads them back on `deps` (`assertOpenDraft`), with its signal
+ * and a nonce of its own. `over` binds it to another manifest hash or grant digest. No request is
+ * held for it. Answers the check as stored.
+ */
+export function openPresenceCheck(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  atSec: number,
+  over: { manifestHash?: Hex; grantDigest?: Hex } = {},
+): GrantPresenceCheck {
+  const checks = deps.grantSafety?.presence.checks;
+  if (checks === undefined) throw new Error("the deps wire no record of the presence checks");
+  const { hash, grant } = assertOpenDraft(deps, row, atSec * 1000);
+  if (grant === null) throw new Error(`order ${row.legalBodyId} sets out no grant`);
+  const nonce = newGrantPresenceNonce();
+  const manifestHash = over.manifestHash ?? hash;
+  const grantDigest = over.grantDigest ?? grant.digest;
+  return checks.open({
+    checkId: randomUUID(),
+    legalBodyId: row.legalBodyId,
+    tenantId: row.tenantId,
+    manifestHash,
+    grantNumber: grant.value.number,
+    grantVersion: grant.value.version,
+    grantDigest,
+    nonce,
+    signal: grantPresenceSignal({
+      chainId: row.chainId,
+      factory: row.factory,
+      publicId: row.publicId,
+      manifestHash,
+      grantNumber: grant.value.number,
+      grantVersion: grant.value.version,
+      grantDigest,
+      guardian: row.tenantId,
+      nonce,
+    }),
+    at: atSec,
+  });
+}
+
+/**
+ * A passed presence check of the order's draft, as the status door writes one once World answered
+ * and every check of the settler passed: opened at `atSec` (unix seconds) as `openPresenceCheck`
+ * opens one, then passed at the same second with a made-up session nullifier. Answers the check as
+ * stored. The one helper by which the adoption doors' tests, on deployments where the check is
+ * required, give the Guardian a check; nothing here talks to World.
+ */
+export function passPresenceCheck(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  atSec: number,
+  over: { manifestHash?: Hex; grantDigest?: Hex } = {},
+): GrantPresenceCheck {
+  const opened = openPresenceCheck(deps, row, atSec, over);
+  const checks = deps.grantSafety?.presence.checks as GrantSafetyDeps["presence"]["checks"];
+  presenceNullifiers += 1n;
+  const passed = checks.pass(opened.checkId, {
+    sessionNullifier: String(10n ** 40n + presenceNullifiers),
+    credential: "proof_of_human",
+    worldEnvironment: "staging",
+    at: atSec,
+  });
+  if (passed !== "passed") throw new Error(`the check was not passed: ${passed}`);
+  return checks.find(opened.checkId) as GrantPresenceCheck;
+}
+
+/**
+ * An account Novi Corpus admits without World ID, as the operator's add writes it
+ * (`addWorldException`), at `atMs` (unix milliseconds): its human record (credential
+ * `EXCEPTION_CREDENTIAL`, nullifier a new reference, recorded under production) and its active
+ * entry on the list, through the real store and the real list, so the store serves the record as
+ * the doors read it. Answers the reference. The label and the reason are an operator's own words,
+ * made up.
+ */
+export function admitWithoutWorldId(s: LegalBodyStores, address: Address, atMs: number): string {
+  const reference = newExceptionReference();
+  const recorded = s.store.recordVerification({
+    nullifier: reference,
+    action: ACTION,
+    tenantId: address,
+    issuerSchemaId: null,
+    credential: EXCEPTION_CREDENTIAL,
+    environment: "production",
+    verifiedAt: atMs,
+    expiresAtMin: null,
+  });
+  if (!recorded) throw new Error("the human record was not written");
+  const added = new SqliteWorldIdExceptionRepository(s.db).add({
+    address,
+    reference,
+    environment: "production",
+    label: "entry-a",
+    reason: "admitted by hand",
+    at: atMs,
+    operator: "op-a",
+    osUser: "ops",
+  });
+  if (!added.written || added.entry.reference !== reference)
+    throw new Error("the account is not on the exception list under its record's reference");
+  return reference;
+}
+
+/**
+ * The account's entry on the list moved to a new reference, with a human record of its own under
+ * it, at `atMs`: written straight to the tables, since the operator's commands never make it (the
+ * list keeps an account's reference through a removal and a new add). For the rule that a check
+ * passed by the exception counts only under the reference it was written for. Answers the new
+ * reference.
+ */
+export function exceptionUnderNewReference(
+  s: LegalBodyStores,
+  address: Address,
+  atMs: number,
+): string {
+  const reference = newExceptionReference();
+  s.store.recordVerification({
+    nullifier: reference,
+    action: ACTION,
+    tenantId: address,
+    issuerSchemaId: null,
+    credential: EXCEPTION_CREDENTIAL,
+    environment: "production",
+    verifiedAt: atMs,
+    expiresAtMin: null,
+  });
+  const moved = s.db
+    .prepare("UPDATE world_id_exceptions SET reference = ? WHERE address = ?")
+    .run(reference, address).changes;
+  if (moved !== 1) throw new Error("the account has no entry on the exception list");
+  return reference;
 }
 
 /** The order's view as a door answers it for the row as stored now, its facts read from the
