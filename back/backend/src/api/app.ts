@@ -91,11 +91,11 @@ import { callerAddressWithoutSecret } from "./websiteCaller";
 export interface ApiDeps extends EntityViewDeps {
   /**
    * WHO IS CALLING (`callerAddress.ts`): the one reader of a caller's address, for every limit and
-   * count kept per caller: the founding applications, the allowance the public lookups and the
-   * paid verification share, the notice doors' budget, and the statement read record. Built once
-   * where the server starts (`websiteCallerAddress`), over the secret the website signs with. An
-   * app a test builds without one reads every caller as a reader with no secret does
-   * (`buildApiApp`).
+   * count kept per caller: the new accounts a network may open, the founding applications, the
+   * allowance the public lookups and the paid verification share, the notice doors' budget, and
+   * the statement read record. Built once where the server starts (`websiteCallerAddress`), over
+   * the secret the website signs with. An app a test builds without one reads every caller as a
+   * reader with no secret does (`buildApiApp`).
    */
   callerAddress: (c: HeaderBearing) => string;
   /** The FULL document index: the view reads two methods off it, the download route also needs
@@ -193,7 +193,7 @@ export interface ApiDeps extends EntityViewDeps {
    * The new accounts a network may open (`newAccountLimiter`, `src/auth/accountLimiter.ts`): false
    * when the caller's key has no token left. Asked only for a wallet no account holds.
    */
-  newAccountLimiter: (callerKey: string) => boolean;
+  newAccountLimiter: (caller: string) => boolean;
   /**
    * The funnel's "signed in" stage: `POST /auth/verify` records an account's first sign-in here.
    * Wired on every box with a database; absent (a test app), a sign-in records nothing.

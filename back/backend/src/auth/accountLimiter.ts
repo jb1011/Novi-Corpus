@@ -10,14 +10,14 @@ export const NEW_ACCOUNT_MAX_KEYS = 10_000;
 /**
  * THE NEW ACCOUNTS A NETWORK MAY OPEN: one bucket per caller key, bounded and least recently used
  * (`boundedLimiter`). `POST /auth/verify` takes a token only for a wallet no account holds, before
- * it opens one; a wallet that has an account never takes one. The key is the last
- * `X-Forwarded-For` entry (`callerKey`), never stored.
+ * it opens one; a wallet that has an account never takes one. The key is the caller's address as
+ * `callerAddress` reads it (`deps.callerAddress`), never stored.
  */
-export function newAccountLimiter(): (callerKey: string) => boolean {
+export function newAccountLimiter(): (caller: string) => boolean {
   const bucketOf = boundedLimiter(
     NEW_ACCOUNT_BURST,
     NEW_ACCOUNT_REFILL_PER_SECOND,
     NEW_ACCOUNT_MAX_KEYS,
   );
-  return (callerKey) => bucketOf(callerKey).take();
+  return (caller) => bucketOf(caller).take();
 }

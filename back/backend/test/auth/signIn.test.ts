@@ -74,7 +74,7 @@ const RETIRED = "this wallet was retired from its account and no longer signs in
 const INVALID = "invalid or expired session";
 const TOO_MANY = "Too many new accounts from this network";
 
-type Limiter = (callerKey: string) => boolean;
+type Limiter = (caller: string) => boolean;
 
 let db: Database.Database;
 
@@ -258,8 +258,8 @@ describe("a sign-in opens the account", () => {
     const asked: string[] = [];
     const res = await signIn(
       appOf({
-        newAccountLimiter: (callerKey: string) => {
-          asked.push(callerKey);
+        newAccountLimiter: (caller: string) => {
+          asked.push(caller);
           return true;
         },
       }),
@@ -445,7 +445,7 @@ describe("new accounts are limited", () => {
     migrate(db);
   });
 
-  /** A limiter of burst 2 per caller key that never refills, counting what it is asked. */
+  /** A limiter of burst 2 per caller that never refills, counting what it is asked. */
   function burstOfTwo() {
     const buckets = new Map<string, TokenBucket>();
     const asked: string[] = [];
@@ -484,7 +484,7 @@ describe("new accounts are limited", () => {
     );
 
     expect((await signIn(app, newKey(), fromB)).status).toBe(200);
-    // The limiter's key is the last X-Forwarded-For entry.
+    // The limiter is asked for the caller's address: with no signed header, the proxy's own entry.
     expect(limiter.asked).toEqual(["192.0.2.10", "192.0.2.10", "192.0.2.10", "198.51.100.7"]);
 
     const again = await signIn(app, first, fromA);
@@ -514,7 +514,7 @@ describe("new accounts are limited", () => {
     expect(text).not.toContain("192.0.2.10");
   });
 
-  test("the limiter of the deployment: a burst of 10 per caller key, another key apart, at most 10,000 keys with the least recently used dropped first", () => {
+  test("the limiter of the deployment: a burst of 10 per caller, another caller apart, at most 10,000 keys with the least recently used dropped first", () => {
     expect(NEW_ACCOUNT_BURST).toBe(10);
     expect(NEW_ACCOUNT_MAX_KEYS).toBe(10_000);
     const take = newAccountLimiter();

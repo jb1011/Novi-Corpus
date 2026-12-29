@@ -8,9 +8,9 @@
  *    anywhere else in `src`, only in a comment. So are the other ways to read a caller (the other
  *    headers that say an address, the socket's own address, Hono's reader of it) and the header
  *    the website signs, `x-novi-caller`.
- *  - Founding applications, the public lookups' allowance, a notice door and the statement read
- *    record: two signed visitors behind one website server are two callers, and one signed visitor
- *    is one caller whichever website server its requests come through.
+ *  - New accounts, founding applications, the public lookups' allowance, a notice door and the
+ *    statement read record: two signed visitors behind one website server are two callers, and one
+ *    signed visitor is one caller whichever website server its requests come through.
  *  - The lines: `website_caller_configured` at start, `website_caller_seen` the first time a header
  *    is believed, `website_caller_refused` at most once a minute for each reason. No line holds an
  *    address or a header's value.
@@ -21,12 +21,16 @@
 import { createHmac } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildApiApp } from "../../src/api/app";
 import { callerAddressReader } from "../../src/api/callerAddress";
 import { TokenBucket } from "../../src/api/routes/agentBook";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { websiteCallerAddress } from "../../src/api/websiteCaller";
+import { NEW_ACCOUNT_BURST, newAccountLimiter } from "../../src/auth/accountLimiter";
+import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { loadConfig } from "../../src/config/env";
 import { toSecret } from "../../src/formation/pii";
 import { foundingLimiter } from "../../src/founding/config";
@@ -36,6 +40,7 @@ import {
   callerDayHash,
   utcDay,
 } from "../../src/persistence/statementReadRepository";
+import { sessionDepsOf } from "../helpers/accounts";
 import {
   CLOCK_MS,
   FakeStatementChain,
@@ -535,6 +540,72 @@ describe("founding applications", () => {
       expect(await apply(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
     expect(await apply(app, through(WEBSITE_1, VISITOR_B))).toBe(429);
     expect(await apply(app, through(WEBSITE_2, VISITOR_B))).toBe(200);
+  });
+});
+
+// ── new accounts ───────────────────────────────────────────────────────────────────────────
+
+/** The API with its sign-in, over an empty database, and the limiter of the deployment. */
+function signInApp(callerAddress?: ReturnType<typeof signedReader>) {
+  const db = openDatabase(":memory:");
+  migrate(db);
+  return buildApiApp({
+    webOrigin: "https://www.example.test",
+    nonceStore: new SqliteNonceStore(db),
+    siweDomain: "www.example.test",
+    chainId: 5042002,
+    jwtSecret: "s",
+    jwtTtlSec: 3600,
+    ...sessionDepsOf(db),
+    newAccountLimiter: newAccountLimiter(),
+    ...(callerAddress === undefined ? {} : { callerAddress }),
+  } as never);
+}
+
+/** The first sign-in of a fresh wallet: a new account, one of its caller's allowance. */
+async function openAccount(app: ReturnType<typeof signInApp>, headers: Record<string, string>) {
+  const key = privateKeyToAccount(generatePrivateKey());
+  const { nonce } = (await (await app.request("/auth/nonce")).json()) as { nonce: string };
+  const message = createSiweMessage({
+    address: key.address,
+    chainId: 5042002,
+    domain: "www.example.test",
+    nonce,
+    uri: "https://www.example.test",
+    version: "1",
+  });
+  const res = await app.request("/auth/verify", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ message, signature: await key.signMessage({ message }) }),
+  });
+  return res.status;
+}
+
+describe("new accounts", () => {
+  test("two signed visitors behind one website server draw from two allowances", async () => {
+    const app = signInApp(signedReader());
+    for (let i = 0; i < NEW_ACCOUNT_BURST; i += 1)
+      expect(await openAccount(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await openAccount(app, through(WEBSITE_1, VISITOR_A))).toBe(429);
+    expect(await openAccount(app, through(WEBSITE_1, VISITOR_B))).toBe(200);
+  });
+
+  test("one signed visitor through two website servers draws from one", async () => {
+    const app = signInApp(signedReader());
+    for (let i = 0; i < NEW_ACCOUNT_BURST; i += 1)
+      expect(await openAccount(app, through(i % 2 === 0 ? WEBSITE_1 : WEBSITE_2, VISITOR_A))).toBe(
+        200,
+      );
+    expect(await openAccount(app, through(WEBSITE_2, VISITOR_A))).toBe(429);
+  });
+
+  test("an app built without a reader believes no header: both visitors are the website server", async () => {
+    const app = signInApp();
+    for (let i = 0; i < NEW_ACCOUNT_BURST; i += 1)
+      expect(await openAccount(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await openAccount(app, through(WEBSITE_1, VISITOR_B))).toBe(429);
+    expect(await openAccount(app, through(WEBSITE_2, VISITOR_B))).toBe(200);
   });
 });
 

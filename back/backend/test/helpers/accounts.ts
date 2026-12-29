@@ -24,7 +24,7 @@ export const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
  * test of the limiter passes its own. The same object is the `SessionStores` of `signInAs`.
  */
 export function sessionDepsOf(db: Database.Database): SessionStores & {
-  newAccountLimiter: (callerKey: string) => boolean;
+  newAccountLimiter: (caller: string) => boolean;
 } {
   return {
     accounts: new SqliteAccountRepository(db),
