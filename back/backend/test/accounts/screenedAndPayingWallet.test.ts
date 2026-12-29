@@ -212,8 +212,8 @@ function accountRow(accountId: AccountId, wallet: Address): void {
 /** Another current wallet row of the account: plain SQL. */
 function walletRow(accountId: AccountId, wallet: Address): void {
   db.prepare(
-    `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-     VALUES (?, ?, 'key', 'sign_in', ?)`,
+    `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+     VALUES (?, ?, 'sign_in', ?)`,
   ).run(accountId, wallet, clock.now);
 }
 

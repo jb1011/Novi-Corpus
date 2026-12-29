@@ -3374,22 +3374,27 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  *    whatever the statement's conflict clause: the ending of that wallet would fail its own check,
  *    and an `OR IGNORE` or `OR FAIL` would then leave it current under a closed account.
  *    `created_at` and `closed_at` are unix MILLISECONDS.
- *  - `account_wallets`: one row per time a wallet was held by an account. `kind` says whether it
- *    signs as a key or as a contract, `proven_by` how it was shown to be the account's (a
- *    `contract_claim` proves only a contract wallet). A row is born current, and only ends, once:
- *    `ended_at` and `end_reason` are set together and nothing else ever moves. It ends as
- *    `account_closed` only when its account is closed, and no row starts under a closed account.
+ *  - `account_wallets`: one row per time a wallet was held by an account. The list holds single
+ *    keys only. A contract account is never a row of it: it cannot sign in, and it is read through
+ *    its owner. An address does not say which of the two it is, so this is a rule for whatever
+ *    writes a row, not a check of the table. `proven_by` says how the wallet was shown to be the
+ *    account's. A row is born current, and only ends, once: `ended_at` and `end_reason` are set
+ *    together and nothing else ever moves. It ends as `screening` when the wallet failed its
+ *    sanctions screening, and as `account_closed` only when its account is closed; no row starts
+ *    under a closed account.
  *    A wallet is current in at most one row (a unique index on its lower-case form), and belongs to
  *    one account: its latest row (the highest `wallet_row_id`) decides. No row of it starts under
- *    another account while that latest row is current there, or ended there as `retired` or
- *    `recovery`; a latest row that ended as `account_closed`, because its account was closed,
+ *    another account while that latest row is current there, or ended there as `retired`, `recovery`
+ *    or `screening`; a latest row that ended as `account_closed`, because its account was closed,
  *    frees the wallet. A wallet's rows are written in order: no row of it is put in below a row of
  *    it that exists (a row id written out by hand), so its latest row is always the last one
  *    written, and no row of it starts before the previous row of it ended, so its history never
  *    shows it in two accounts at once. The rule is read AFTER the insert, where the row's id is its
- *    real one. An account keeps a current wallet of kind `key`, one that can sign in, unless the
- *    account itself is closed: the rule is read when a row ends. A wallet is stored checksummed and
- *    compared in lower case; the zero address is never one. Times are unix MILLISECONDS.
+ *    real one. A wallet ends as `retired` or `recovery` only while its account holds another
+ *    current one, so neither ever takes an account's last wallet that can sign in; one that failed
+ *    its screening leaves even as the last, and closing the account ends them all. The rule is read
+ *    when a row ends. A wallet is stored checksummed and compared in lower case; the zero address
+ *    is never one. Times are unix MILLISECONDS.
  *  - `auth_sessions`: one row per session, naming its account and the wallet it was made with,
  *    its id 32 lower-case hex digits; a session only ends, once (signed out, or by an operator),
  *    never before it was issued. No session starts under a closed account; the sessions of an
@@ -3405,7 +3410,7 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  * SQLite fires the triggers of one event in the reverse order they were created: the guards of an
  * insert into `account_wallets` are created so that the born-current rule speaks first, then the
  * rule of one account, then the closed account, then the guard of REPLACE; and the guards of an
- * update so that the rule that a row only ends speaks before the rule of the last key wallet and
+ * update so that the rule that a row only ends speaks before the rule of the last wallet and
  * the rule of `account_closed`. On `accounts`, the born-open rule speaks before the guard of
  * REPLACE, and the rule of a close before a wallet's start before the rule that a row is written
  * once. Which one speaks changes the sentence only, never whether the write is refused.
@@ -3432,16 +3437,14 @@ const ACCOUNTS_DDL = `
     account_id    TEXT NOT NULL REFERENCES accounts(account_id),
     wallet        TEXT NOT NULL CHECK (${sqlIsAddress("wallet")}
       AND lower(wallet) <> '0x0000000000000000000000000000000000000000'),
-    kind          TEXT NOT NULL CHECK (kind IN ('key', 'contract')),
     proven_by     TEXT NOT NULL CHECK (proven_by IN ('backfill', 'sign_in', 'operator',
-                    'statement', 'chain_backed', 'recovery', 'contract_claim')),
+                    'statement', 'chain_backed', 'recovery')),
     started_at    INTEGER NOT NULL CHECK (${sqlIsMillis("started_at")}),
     ended_at      INTEGER CHECK (ended_at IS NULL
       OR (${sqlIsMillis("ended_at")} AND ended_at >= started_at)),
     end_reason    TEXT CHECK (end_reason IS NULL
-      OR end_reason IN ('retired', 'recovery', 'account_closed')),
-    CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
-    CHECK (proven_by <> 'contract_claim' OR kind = 'contract')
+      OR end_reason IN ('retired', 'recovery', 'screening', 'account_closed')),
+    CHECK ((ended_at IS NULL) = (end_reason IS NULL))
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_account_wallets_current
     ON account_wallets(lower(wallet)) WHERE ended_at IS NULL;
@@ -3558,18 +3561,18 @@ const ACCOUNTS_DDL = `
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_keeps_one
   BEFORE UPDATE ON account_wallets FOR EACH ROW
   WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
-    AND NEW.end_reason IS NOT 'account_closed'
+    AND NEW.end_reason IS NOT 'account_closed' AND NEW.end_reason IS NOT 'screening'
     AND NOT EXISTS (SELECT 1 FROM account_wallets
                      WHERE account_id = OLD.account_id AND wallet_row_id <> OLD.wallet_row_id
-                       AND kind = 'key' AND ended_at IS NULL)
+                       AND ended_at IS NULL)
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: an account keeps one wallet that can sign in');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_only_ends
   BEFORE UPDATE ON account_wallets FOR EACH ROW
   WHEN NOT (NEW.wallet_row_id IS OLD.wallet_row_id AND NEW.account_id IS OLD.account_id
-        AND NEW.wallet IS OLD.wallet AND NEW.kind IS OLD.kind
-        AND NEW.proven_by IS OLD.proven_by AND NEW.started_at IS OLD.started_at
+        AND NEW.wallet IS OLD.wallet AND NEW.proven_by IS OLD.proven_by
+        AND NEW.started_at IS OLD.started_at
         AND OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL)
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a row only ends, once');
@@ -5043,8 +5046,8 @@ export interface AccountsBackfill {
  *     has one), compared in lower case, that is an address in any spelling gets one `accounts`
  *     row (its id the address in EIP-55, the id the session gives it; origin `backfill`; created
  *     at its first sign-in's time where `tenant_first_seen` has one, else the time of this run)
- *     and one `account_wallets` row (the same address, a `key` proven by `backfill`, started at
- *     the same time);
+ *     and one `account_wallets` row (the same address, proven by `backfill`, started at the same
+ *     time);
  *  2. each API key, passkey and link code with no wallet is given its owner's address,
  *     checksummed, where the owner is an address;
  *  3. each formation quote with no payer is given its company's account, checksummed, where that
@@ -5113,8 +5116,8 @@ export function backfillAccounts(
         "INSERT INTO accounts (account_id, origin, created_at) VALUES (?, 'backfill', ?)",
       );
       const insertWallet = db.prepare(
-        `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-         VALUES (?, ?, 'key', 'backfill', ?)`,
+        `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+         VALUES (?, ?, 'backfill', ?)`,
       );
       let accounts = 0;
       for (const address of known) {

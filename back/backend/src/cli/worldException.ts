@@ -182,10 +182,10 @@ function removalNote(
 
 /**
  * The account `openForOperator` finds for the wallet, without opening one: the account of the
- * wallet's latest row while it is current, or ended as `retired` or `recovery`; none when that row
- * ended as `account_closed` (its account was closed, and the opener opens a new one), as for a
- * wallet never held. The rules and the dry run of an add read this, so they look at the account
- * the write uses.
+ * wallet's latest row while it is current, or ended as `retired`, `recovery` or `screening`; none
+ * when that row ended as `account_closed` (its account was closed, and the opener opens a new one),
+ * as for a wallet never held. The rules and the dry run of an add read this, so they look at the
+ * account the write uses.
  */
 function accountTheOpenerFinds(
   accounts: SqliteAccountRepository,

@@ -58,28 +58,27 @@ function account(id: string, createdAt = T): void {
   );
 }
 
-/** A current row of `wallet` under `accountId`, a key unless told; its row id. */
+/** A current row of `wallet` under `accountId`; its row id. */
 function hold(
   accountId: string,
   wallet: string,
-  over: { kind?: string; startedAt?: number; provenBy?: string } = {},
+  over: { startedAt?: number; provenBy?: string } = {},
 ): number {
   return Number(
     db
       .prepare(
-        `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+         VALUES (?, ?, ?, ?)`,
       )
-      .run(accountId, wallet, over.kind ?? "key", over.provenBy ?? "sign_in", over.startedAt ?? T)
-      .lastInsertRowid,
+      .run(accountId, wallet, over.provenBy ?? "sign_in", over.startedAt ?? T).lastInsertRowid,
   );
 }
 
 /** A row of `wallet` under `accountId` born already ended. */
 function bornEnded(accountId: string, wallet: string, reason: string, at = T): void {
   db.prepare(
-    `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at, ended_at, end_reason)
-     VALUES (?, ?, 'key', 'statement', ?, ?, ?)`,
+    `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at, ended_at, end_reason)
+     VALUES (?, ?, 'statement', ?, ?, ?)`,
   ).run(accountId, wallet, at, at, reason);
 }
 
@@ -118,8 +117,8 @@ describe("a wallet row is born current", () => {
     expect(() =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-           VALUES (?, ?, 'key', 'sign_in', ?)`,
+          `INSERT OR REPLACE INTO account_wallets (account_id, wallet, proven_by, started_at)
+           VALUES (?, ?, 'sign_in', ?)`,
         )
         .run(Z, W.toLowerCase(), T),
     ).toThrow(ONE_ACCOUNT);
@@ -201,7 +200,7 @@ describe("closing an account", () => {
     account(X);
     hold(X, W);
     hold(X, W2, { provenBy: "statement" });
-    hold(X, W3, { kind: "contract", provenBy: "chain_backed" });
+    hold(X, W3, { provenBy: "chain_backed" });
     end("wallet = ?", "retired", T + 1, W2);
 
     close(X, T + 2);

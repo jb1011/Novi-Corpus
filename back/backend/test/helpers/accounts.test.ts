@@ -35,14 +35,13 @@ describe("seedLegacyAccount", () => {
     expect(
       db
         .prepare(
-          "SELECT account_id, wallet, kind, proven_by, started_at, ended_at, end_reason FROM account_wallets",
+          "SELECT account_id, wallet, proven_by, started_at, ended_at, end_reason FROM account_wallets",
         )
         .all(),
     ).toEqual([
       {
         account_id: CHECKSUMMED,
         wallet: CHECKSUMMED,
-        kind: "key",
         proven_by: "backfill",
         started_at: AT_MS,
         ended_at: null,
@@ -62,7 +61,6 @@ describe("seedLegacyAccount", () => {
       {
         accountId: id,
         wallet: CHECKSUMMED,
-        kind: "key",
         provenBy: "backfill",
         startedAt: AT_MS,
         endedAt: null,

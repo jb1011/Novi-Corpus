@@ -166,8 +166,8 @@ function accountBySql(first: Address): AccountId {
 }
 function addWalletBySql(id: AccountId, w: Address, provenBy = "statement"): void {
   db.prepare(
-    `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-     VALUES (?, ?, 'key', ?, ?)`,
+    `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+     VALUES (?, ?, ?, ?)`,
   ).run(id, getAddress(w), provenBy, Date.now());
 }
 function endWalletBySql(id: AccountId, w: Address, reason: string): void {
@@ -197,12 +197,11 @@ describe("a sign-in opens the account", () => {
       { account_id: body.accountId, origin: "sign_in" },
     ]);
     expect(
-      db.prepare("SELECT account_id, wallet, kind, proven_by, ended_at FROM account_wallets").all(),
+      db.prepare("SELECT account_id, wallet, proven_by, ended_at FROM account_wallets").all(),
     ).toEqual([
       {
         account_id: body.accountId,
         wallet: key.address,
-        kind: "key",
         proven_by: "sign_in",
         ended_at: null,
       },

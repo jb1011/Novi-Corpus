@@ -1953,16 +1953,14 @@ CREATE TABLE account_wallets (
     wallet        TEXT NOT NULL CHECK (typeof(wallet) = 'text' AND length(CAST(wallet AS BLOB)) = 42 AND length(wallet) = 42
       AND substr(wallet, 1, 2) = '0x' AND substr(wallet, 3) NOT GLOB '*[^0-9a-fA-F]*'
       AND lower(wallet) <> '0x0000000000000000000000000000000000000000'),
-    kind          TEXT NOT NULL CHECK (kind IN ('key', 'contract')),
     proven_by     TEXT NOT NULL CHECK (proven_by IN ('backfill', 'sign_in', 'operator',
-                    'statement', 'chain_backed', 'recovery', 'contract_claim')),
+                    'statement', 'chain_backed', 'recovery')),
     started_at    INTEGER NOT NULL CHECK (typeof(started_at) = 'integer' AND started_at BETWEEN 100000000000 AND 9007199254740991),
     ended_at      INTEGER CHECK (ended_at IS NULL
       OR (typeof(ended_at) = 'integer' AND ended_at BETWEEN 100000000000 AND 9007199254740991 AND ended_at >= started_at)),
     end_reason    TEXT CHECK (end_reason IS NULL
-      OR end_reason IN ('retired', 'recovery', 'account_closed')),
-    CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
-    CHECK (proven_by <> 'contract_claim' OR kind = 'contract')
+      OR end_reason IN ('retired', 'recovery', 'screening', 'account_closed')),
+    CHECK ((ended_at IS NULL) = (end_reason IS NULL))
   );
 CREATE UNIQUE INDEX idx_account_wallets_current
     ON account_wallets(lower(wallet)) WHERE ended_at IS NULL;
@@ -2077,18 +2075,18 @@ CREATE TRIGGER trg_account_wallets_closed_by_account
 CREATE TRIGGER trg_account_wallets_keeps_one
   BEFORE UPDATE ON account_wallets FOR EACH ROW
   WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
-    AND NEW.end_reason IS NOT 'account_closed'
+    AND NEW.end_reason IS NOT 'account_closed' AND NEW.end_reason IS NOT 'screening'
     AND NOT EXISTS (SELECT 1 FROM account_wallets
                      WHERE account_id = OLD.account_id AND wallet_row_id <> OLD.wallet_row_id
-                       AND kind = 'key' AND ended_at IS NULL)
+                       AND ended_at IS NULL)
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: an account keeps one wallet that can sign in');
   END;
 CREATE TRIGGER trg_account_wallets_only_ends
   BEFORE UPDATE ON account_wallets FOR EACH ROW
   WHEN NOT (NEW.wallet_row_id IS OLD.wallet_row_id AND NEW.account_id IS OLD.account_id
-        AND NEW.wallet IS OLD.wallet AND NEW.kind IS OLD.kind
-        AND NEW.proven_by IS OLD.proven_by AND NEW.started_at IS OLD.started_at
+        AND NEW.wallet IS OLD.wallet AND NEW.proven_by IS OLD.proven_by
+        AND NEW.started_at IS OLD.started_at
         AND OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL)
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a row only ends, once');
@@ -2141,6 +2139,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798457517366');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798457517366');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798457517377');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798542806825');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798542806825');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798542806839');

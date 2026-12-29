@@ -126,8 +126,8 @@ describe("openSession and verifySession", () => {
         const { accountId, token } = await sessionOf(W);
         // A second wallet first: an account keeps one that can sign in.
         db.prepare(
-          `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-           VALUES (?, ?, 'key', 'statement', ?)`,
+          `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+           VALUES (?, ?, 'statement', ?)`,
         ).run(accountId, OTHER, Date.now());
         expect(stores.accounts.endWallet(accountId, W, "retired", Date.now())).toBe(true);
         return token;
@@ -161,8 +161,8 @@ describe("each check of a token pinned on its own", () => {
   test("a wal that is another CURRENT wallet of the same account is refused by the row's wallet alone", async () => {
     const { accountId, sessionId, expiresAt } = await sessionOf(W);
     db.prepare(
-      `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-       VALUES (?, ?, 'key', 'statement', ?)`,
+      `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+       VALUES (?, ?, 'statement', ?)`,
     ).run(accountId, OTHER, Date.now());
     // The account holds both wallets now: only the row says the session was made with W.
     expect(stores.accounts.holdsCurrent(accountId, OTHER)).toBe(true);

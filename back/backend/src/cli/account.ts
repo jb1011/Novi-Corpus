@@ -109,7 +109,6 @@ export function showAccount(
       closedAt: account.closedAt,
       wallets: accounts.wallets(accountId).map((w) => ({
         wallet: w.wallet,
-        kind: w.kind,
         provenBy: w.provenBy,
         startedAt: w.startedAt,
         endedAt: w.endedAt,

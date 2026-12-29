@@ -68,8 +68,8 @@ afterEach(() => {
 function retireInFavourOf(accountId: AccountId, ended: Address, second: Address): void {
   const now = Date.now();
   db.prepare(
-    `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-     VALUES (?, ?, 'key', 'statement', ?)`,
+    `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+     VALUES (?, ?, 'statement', ?)`,
   ).run(accountId, second, now);
   const changes = db
     .prepare(

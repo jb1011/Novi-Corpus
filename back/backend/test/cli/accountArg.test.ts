@@ -96,8 +96,8 @@ describe("resolveAccountArg", () => {
     const id = signedIn(W1);
     // A second key of the account, so the first can be retired.
     db.prepare(
-      `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-       VALUES (?, ?, 'key', 'operator', ?)`,
+      `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+       VALUES (?, ?, 'operator', ?)`,
     ).run(id, W2, T + 1);
     expect(accounts.endWallet(id, W1, "retired", T + 2)).toBe(true);
     expect(accounts.findByCurrentWallet(W1)).toBeUndefined();

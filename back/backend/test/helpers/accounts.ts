@@ -95,7 +95,7 @@ export function callerOfTenant(tenantId: string): Caller {
 
 /**
  * The rows the backfill writes for one address that a table knows: its account, of origin
- * `backfill`, and its one wallet, of kind `key`, proven by `backfill`, current. Returns the id.
+ * `backfill`, and its one wallet, proven by `backfill`, current. Returns the id.
  */
 export function seedLegacyAccount(
   db: Database.Database,
@@ -108,8 +108,8 @@ export function seedLegacyAccount(
     atMs,
   );
   db.prepare(
-    `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-     VALUES (?, ?, 'key', 'backfill', ?)`,
+    `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+     VALUES (?, ?, 'backfill', ?)`,
   ).run(accountId, accountId, atMs);
   return accountId;
 }

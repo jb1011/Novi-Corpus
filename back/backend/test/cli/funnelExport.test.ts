@@ -778,8 +778,8 @@ describe("the accounts of the excluded wallets", () => {
     const account = signedIn(Z);
     // X was the account's too, stored in lower case, and was retired.
     db.prepare(
-      `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-       VALUES (?, ?, 'key', 'operator', ?)`,
+      `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+       VALUES (?, ?, 'operator', ?)`,
     ).run(account, X.toLowerCase(), at("2026-10-02"));
     expect(new SqliteAccountRepository(db).endWallet(account, X, "retired", at("2026-10-03"))).toBe(
       true,

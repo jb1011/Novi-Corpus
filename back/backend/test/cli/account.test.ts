@@ -124,8 +124,8 @@ async function refusal(args: string[]): Promise<string> {
 /** A second key of the account, written as an operator would add it. */
 function addKey(accountId: AccountId, wallet: Address, atMs: number): void {
   db.prepare(
-    `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-     VALUES (?, ?, 'key', 'operator', ?)`,
+    `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+     VALUES (?, ?, 'operator', ?)`,
   ).run(accountId, wallet, atMs);
 }
 
@@ -182,7 +182,6 @@ describe("account:show on the seeded shape of an earlier build, migrated", () =>
       wallets: [
         {
           wallet: seedA.session,
-          kind: "key",
           provenBy: "backfill",
           startedAt: SEED_MS,
           endedAt: null,
@@ -286,7 +285,6 @@ describe("account:show on a new-style account", () => {
       wallets: [
         {
           wallet: A,
-          kind: "key",
           provenBy: "sign_in",
           startedAt: expect.any(Number),
           endedAt: now + 1,
@@ -295,7 +293,6 @@ describe("account:show on a new-style account", () => {
         },
         {
           wallet: W2,
-          kind: "key",
           provenBy: "operator",
           startedAt: now,
           endedAt: null,

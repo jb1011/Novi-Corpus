@@ -18,8 +18,8 @@ import {
  * account id is read in any spelling a table keeps (`accountIdFromStored`).
  *
  * A wallet's standing is read from its LATEST row (the highest `wallet_row_id`): current, it is
- * that account's; ended as `retired` or `recovery`, it stays tied to that account for good; ended
- * as `account_closed`, or never held, it is free.
+ * that account's; ended as `retired`, `recovery` or `screening`, it stays tied to that account for
+ * good; ended as `account_closed`, or never held, it is free.
  *
  * An account is closed when its `closed_at` is set, once (the table refuses any other change of
  * the row): the table then ends every current wallet of it as `account_closed`. This repository
@@ -39,13 +39,11 @@ export type WalletProof =
   | "operator"
   | "statement"
   | "chain_backed"
-  | "recovery"
-  | "contract_claim";
-export type WalletEndReason = "retired" | "recovery" | "account_closed";
+  | "recovery";
+export type WalletEndReason = "retired" | "recovery" | "screening" | "account_closed";
 export interface AccountWallet {
   accountId: AccountId;
   wallet: Address;
-  kind: "key" | "contract";
   provenBy: WalletProof;
   startedAt: number;
   endedAt: number | null;
@@ -63,12 +61,17 @@ export interface AccountRepository {
   currentWallets(accountId: string): AccountWallet[];
   holdsCurrent(accountId: string, wallet: string): boolean;
   /**
-   * True when the wallet's latest row ended as `retired` or `recovery`: tied to that account for
-   * good, it no longer signs in. A current wallet, one whose account was closed, one never held,
-   * or a value that is not an address: false.
+   * True when the wallet's latest row ended as `retired`, `recovery` or `screening`: tied to that
+   * account for good, it no longer signs in. `screening` counts as `retired` does, and the answer
+   * does not say which it was. A current wallet, one whose account was closed, one never held, or
+   * a value that is not an address: false.
    */
   isRetired(wallet: string): boolean;
-  /** The account of a wallet that signs in: found, or opened with this wallet as its first. */
+  /**
+   * The account of a wallet that signs in: found, or opened with this wallet as its first. A wallet
+   * `isRetired` answers true for is refused as `wallet_retired`, one that ended as `screening`
+   * included: the refusal does not say why.
+   */
   openForSignIn(
     wallet: Address,
     atMs: number,
@@ -76,15 +79,15 @@ export interface AccountRepository {
   /** The account of a wallet an operator names: found (ever), or opened. */
   openForOperator(wallet: Address, atMs: number): { account: Account; opened: boolean };
   /**
-   * Ends a current wallet of the account, as `retired` or `recovery`: true once, false for a
-   * wallet the account does not hold now. For the last wallet of the account that can sign in (a
-   * current `key`) it throws the table's own error, `account_wallets: an account keeps one wallet
-   * that can sign in`, and ends nothing.
+   * Ends a current wallet of the account, as `retired`, `recovery` or `screening`: true once, false
+   * for a wallet the account does not hold now. The account's last current wallet can end as
+   * `screening`, and the account then holds none; as `retired` or `recovery` it throws the table's
+   * own error, `account_wallets: an account keeps one wallet that can sign in`, and ends nothing.
    */
   endWallet(
     accountId: AccountId,
     wallet: Address,
-    reason: "retired" | "recovery",
+    reason: "retired" | "recovery" | "screening",
     atMs: number,
   ): boolean;
 }
@@ -100,7 +103,6 @@ interface WalletRow {
   wallet_row_id: number;
   account_id: string;
   wallet: string;
-  kind: AccountWallet["kind"];
   proven_by: WalletProof;
   started_at: number;
   ended_at: number | null;
@@ -117,7 +119,6 @@ const toAccount = (r: AccountRow): Account => ({
 const toWallet = (r: WalletRow): AccountWallet => ({
   accountId: r.account_id as AccountId,
   wallet: r.wallet as Address,
-  kind: r.kind,
   provenBy: r.proven_by,
   startedAt: r.started_at,
   endedAt: r.ended_at,
@@ -166,8 +167,8 @@ export class SqliteAccountRepository implements AccountRepository {
         "INSERT INTO accounts (account_id, origin, created_at) VALUES (?, ?, ?)",
       ),
       insertWallet: db.prepare(
-        `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
-         VALUES (?, ?, 'key', ?, ?)`,
+        `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+         VALUES (?, ?, ?, ?)`,
       ),
       end: db.prepare(
         `UPDATE account_wallets SET ended_at = ?, end_reason = ?
@@ -257,7 +258,7 @@ export class SqliteAccountRepository implements AccountRepository {
   endWallet(
     accountId: AccountId,
     wallet: Address,
-    reason: "retired" | "recovery",
+    reason: "retired" | "recovery" | "screening",
     atMs: number,
   ): boolean {
     const id = accountIdFromStored(accountId);
@@ -278,7 +279,7 @@ export class SqliteAccountRepository implements AccountRepository {
     return toAccount(row);
   }
 
-  /** A new account with `address` as its first wallet, a key, both written by `by`. */
+  /** A new account with `address` as its first wallet, both written by `by`. */
   private open(address: Address, by: Opener, atMs: number): Account {
     const accountId = newAccountId();
     this.stmts.insertAccount.run(accountId, by, atMs);

@@ -111,7 +111,7 @@ const accountsOf = (db: Database.Database, lower: string): AccountRow[] =>
 const walletRowsOf = (db: Database.Database, lower: string) =>
   db
     .prepare(
-      `SELECT account_id, wallet, kind, proven_by, started_at, ended_at, end_reason
+      `SELECT account_id, wallet, proven_by, started_at, ended_at, end_reason
          FROM account_wallets WHERE lower(wallet) = ? ORDER BY wallet_row_id`,
     )
     .all(lower);
@@ -150,7 +150,6 @@ describe.each(EARLIER_SHAPES)("on the shape at %s, seeded, after migrate", (shap
       {
         account_id: A.session,
         wallet: A.session,
-        kind: "key",
         proven_by: "backfill",
         started_at: SEED_MS,
         ended_at: null,
@@ -214,7 +213,7 @@ describe.each(EARLIER_SHAPES)("on the shape at %s, seeded, after migrate", (shap
     }
     const [row] = accountsOf(db, E.lower);
     expect(row).toMatchObject({ account_id: E.session, origin: "backfill" });
-    expect(walletRowsOf(db, E.lower)).toMatchObject([{ wallet: E.session, kind: "key" }]);
+    expect(walletRowsOf(db, E.lower)).toMatchObject([{ wallet: E.session }]);
   });
 
   test("F, only invited, is not an account", () => {

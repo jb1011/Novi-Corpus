@@ -11,8 +11,9 @@ import { errorNameOf } from "./legalBodies";
 
 const NONCE_TTL_MS = 600_000; // 10 min
 
-/** The answer to a wallet whose account retired it (its latest row ended as `retired` or
- *  `recovery`): it no longer signs in, and no account is opened for it. */
+/** The answer to a wallet that left its account (its latest row ended as `retired`, `recovery` or
+ *  `screening`): it no longer signs in, and no account is opened for it. One sentence for the
+ *  three: the refusal does not say why. */
 const RETIRED = "this wallet was retired from its account and no longer signs in";
 
 export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
