@@ -190,7 +190,7 @@ export function unreadable(what: string, err: unknown): Error {
  * wrong way. Returns which address refused and how, or undefined for anything else (a transport
  * failure, a timeout), which stays a verification outage.
  */
-function contractRefusal(err: unknown): { address?: Address; reason: string } | undefined {
+export function contractRefusal(err: unknown): { address?: Address; reason: string } | undefined {
   if (!(err instanceof BaseError)) return undefined;
   const refused = err.walk(
     (e) => e instanceof ContractFunctionZeroDataError || e instanceof ContractFunctionRevertedError,

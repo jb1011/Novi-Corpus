@@ -9,7 +9,7 @@ import {
   zeroAddress,
 } from "viem";
 import { agentReceiverFactoryAbi, companyRecordAbi, treasuryRecordAbi } from "../abis/generated";
-import { unreadable } from "../adapters/arc/bootVerify";
+import { contractRefusal, unreadable } from "../adapters/arc/bootVerify";
 import { withoutMetadataTrailer } from "../adapters/arc/legalBodyProxyCode";
 import { type CodePin, type CodePlace, RECORD_CODE_PINS } from "./codePins";
 import type { GatewayPins, RecordContracts } from "./contracts";
@@ -33,6 +33,10 @@ export function matchesPin(code: Hex | undefined, pin: CodePin): boolean {
   return keccak256(`0x${hex}`) === pin.hash;
 }
 
+/** The typed-data domain of the Treasury Record, with its chain and its address: what a Guardian
+ *  Wallet signs for it is made under this one. */
+const TREASURY_RECORD_DOMAIN = { name: "Novi Corpus Treasury Record", version: "1" } as const;
+
 /** What `treasuryNamingDigest` is asked about, to compare the domain it signs under. Any values
  *  would do. */
 const NAMING = {
@@ -51,12 +55,18 @@ const NAMING = {
  *    ownership of the Company Record cannot be given up, and each limit of time and size is the
  *    frozen one.
  * 2. What the constructors wrote is read and compared. The Treasury Record is on this deployment's
- *    legal body factory, and what a Guardian Wallet signs for it is bound to this chain and this
- *    address. The Company Record is on that factory and that Treasury Record, and has an owner.
- *    The creator of receiving addresses is on both, and on this chain's USDC and Gateway.
+ *    legal body factory; it gives its typed-data domain as {TREASURY_RECORD_DOMAIN} on this chain
+ *    and at this address, and makes its digests under that domain. The Company Record is on that
+ *    factory and that Treasury Record, and has an owner. The creator of receiving addresses is on
+ *    both, and on this chain's USDC and Gateway.
+ *
+ * Two values of the Treasury Record are neither in the pin nor read: the hashes it keeps of its
+ * domain's name and version. It uses them only if the chain's id changes after the deployment, so
+ * its digest today does not show them.
  *
  * A refusal names the setting, the address and the fact. A read that fails is `unreadable`, an
- * outage and not a refusal, in step 2 too: the code proved in step 1 answers each of its reads.
+ * outage and not a refusal, in step 2 too: the code proved in step 1 answers its reads. One can
+ * still revert there, `eip712Domain()` when the name or the version is malformed: a refusal.
  */
 export async function assertRecordContracts(
   client: PublicClient,
@@ -174,13 +184,34 @@ export async function assertRecordContracts(
       `boot: ${CREATOR} answers ${domain} to gatewayDomain(), not the Gateway domain of ${chain}, ${p.gateway.domain}`,
     );
 
+  const readDomain = () => client.readContract({ ...record, functionName: "eip712Domain" });
+  let given: Awaited<ReturnType<typeof readDomain>>;
+  try {
+    given = await readDomain();
+  } catch (err) {
+    if (!contractRefusal(err)) throw unreadable(what, err);
+    throw new Error(
+      `boot: ${RECORD} does not give its typed-data domain: a malformed name or version makes its eip712Domain() revert`,
+      { cause: err },
+    );
+  }
+  const [, name, version, chainId, verifyingContract] = given;
+  const notItsDomain = (field: string, seen: unknown, expected: unknown) =>
+    new Error(`boot: ${RECORD} has typed-data domain ${field} ${seen}, not ${expected}`);
+  const words = { name, version };
+  for (const field of ["name", "version"] as const)
+    if (words[field] !== TREASURY_RECORD_DOMAIN[field])
+      throw notItsDomain(
+        field,
+        JSON.stringify(words[field]),
+        JSON.stringify(TREASURY_RECORD_DOMAIN[field]),
+      );
+  if (chainId !== BigInt(p.chainId)) throw notItsDomain("chain id", chainId, chain);
+  if (!isAddressEqual(verifyingContract, treasuryRecord))
+    throw notItsDomain("verifying contract", verifyingContract, "its own address");
+
   const expectedDigest = hashTypedData({
-    domain: {
-      name: "Novi Corpus Treasury Record",
-      version: "1",
-      chainId: p.chainId,
-      verifyingContract: treasuryRecord,
-    },
+    domain: { ...TREASURY_RECORD_DOMAIN, chainId: p.chainId, verifyingContract: treasuryRecord },
     types: {
       TreasuryNaming: [
         { name: "legalBody", type: "address" },
@@ -194,7 +225,7 @@ export async function assertRecordContracts(
   });
   if (namingDigest !== expectedDigest)
     throw new Error(
-      `boot: ${RECORD} does not sign under the typed-data domain "Novi Corpus Treasury Record", version "1", on ${chain}: a signature built for this deployment would be refused`,
+      `boot: ${RECORD} does not make its digests under its own typed-data domain: a signature built for this deployment would be refused`,
     );
   if (isAddressEqual(companyOwner, zeroAddress))
     throw new Error(`boot: ${COMPANY} has no owner: nobody could name or void its confirmer`);
