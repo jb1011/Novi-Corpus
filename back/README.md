@@ -204,6 +204,6 @@ The integration tests need `anvil` (Foundry) on your PATH. CLI and live-run runb
 ## Documentation
 
 Start with **[docs/README.md](./docs/README.md)**, an index of the specs, designs, plans and
-research with the status of each. Security reviewers: **[docs/AUDIT_CONTEXT.md](./docs/AUDIT_CONTEXT.md)**
+research with the status of each. Security reviewers: **[docs/SCAN_CONTEXT.md](./docs/SCAN_CONTEXT.md)**
 (scope, privileged roles, intended behaviours, dependencies, prior reviews). New engineers: read this README, then the docs index, then
 [backend/README.md](./backend/README.md).
