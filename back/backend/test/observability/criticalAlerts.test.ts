@@ -526,6 +526,27 @@ describe("the audit's round", () => {
     }
   });
 
+  test("a founder's sign-in we could not stand behind: each account is its own alert inside the hour, so one never hides another, and its id stays in the journal", async () => {
+    const rule = "founder_sign_in_provider_changed";
+    const line = (subOrganizationId: string, reason: string) => ({
+      level: "error",
+      severity: "CRITICAL",
+      reasons: [reason],
+      subOrganizationId,
+    });
+    const alerts = build();
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000a", "not_ours"));
+    clock.now += 5 * MINUTE;
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000b", "login_feature_on"));
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000b", "login_feature_on"));
+    await alerts.idle();
+    expect(posts).toHaveLength(2);
+    for (const p of posts) {
+      expect(p.body.detail).toEqual({});
+      expect(JSON.stringify(p.body)).not.toMatch(/subOrganizationId|0b5e7c1a/);
+    }
+  });
+
   test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {
     const line = (publicId: string) => ({
       level: "error",

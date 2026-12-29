@@ -68,6 +68,9 @@ export const ACCOUNT_TABLES: readonly AccountColumn[] = Object.freeze([
   session("webauthn_challenges", "owner_tenant"),
   session("link_codes", "owner_tenant"),
   session("tenant_first_seen", "account_id"),
+  session("access_invites", "account_id"),
+  session("founder_sign_ins", "account_id"),
+  session("reserved_owner_wallets", "account_id"),
   // The guardian an identity link was sent to; the other kinds hold our own ids and hashes there.
   session("email_outbox", "subject_ref", "kind = 'identity_link'"),
   lower("guardian_emails", "tenant_id"),
@@ -102,4 +105,6 @@ export const WALLET_COLUMNS: readonly WalletColumn[] = Object.freeze([
   wallet("api_keys", "wallet"),
   wallet("passkeys", "wallet"),
   wallet("link_codes", "wallet"),
+  wallet("founder_sign_ins", "sign_in_wallet"),
+  wallet("reserved_owner_wallets", "wallet"),
 ]);

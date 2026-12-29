@@ -4,6 +4,12 @@ import type { Address } from "viem";
 import { ACCEPTED_CREDENTIALS } from "../adapters/worldid/guardianGate";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import { truncateTenant } from "../formation";
+import {
+  type AddressRole,
+  type PlatformConfig,
+  addressRolesOf,
+  platformAddresses,
+} from "../founder/addressRoles";
 import { opsLog } from "../observability/opsLog";
 import { SqliteAccessListRepository } from "../persistence/accessListRepository";
 import type { Account, SqliteAccountRepository } from "../persistence/accountRepository";
@@ -57,6 +63,8 @@ import {
  *   reads as having passed World ID exactly as long as it is on the list. No output prints the
  *   reference. A removal and the dry runs read the account that holds or held the wallet, and open
  *   none: a wallet with no account has no record to remove.
+ * - An address that already is something else to us (an owner wallet, an agent's wallet, one of the
+ *   platform's) is refused, and no account is opened for it.
  * - On a production deployment an account is on the access list before it is added here.
  * - A removal stops the account at the legal body doors from its next request, its own ways out
  *   (narrow or revoke a grant) among them: it prints the account's legal bodies, for the operator
@@ -96,7 +104,7 @@ const SERVED_AFTER_REMOVAL_SQL = `SELECT credential, environment FROM guardian_v
  WHERE tenant_id = ? AND action = ? AND credential IS NOT '${EXCEPTION_CREDENTIAL}'
  ORDER BY verified_at DESC LIMIT 1`;
 
-type Cfg = Pick<Config, "world" | "accessList" | "arcNetwork">;
+type Cfg = Pick<Config, "world" | "accessList" | "arcNetwork"> & PlatformConfig;
 
 const isoOf = (at: number): string => new Date(at).toISOString();
 
@@ -105,6 +113,27 @@ function assertTables(db: Database.Database): void {
     refuse(
       "the World ID exception table is not here yet: start the API of this build once, then run this again",
     );
+}
+
+/** What an address that is no sign-in wallet is to us, for the refusal. */
+const WHAT_IT_IS: Readonly<Record<Exclude<AddressRole, "account_wallet">, string>> = {
+  owner_wallet: "an owner wallet kept for a company",
+  kit_address: "an address of a recovery kit",
+  guardian_account: "a guardian account",
+  agent_wallet: "an agent's wallet",
+  platform: "an address of the platform",
+};
+
+/** Refuses an address that already is something else than an account's wallet: an account opened
+ *  for it could never sign in, or would give one address two roles. */
+function assertSignInWallet(db: Database.Database, cfg: Cfg, address: Address): void {
+  if (!hasTables(db, ["reserved_owner_wallets"]))
+    refuse(
+      "the reserved owner wallets table is not here yet: start the API of this build once, then run this again",
+    );
+  const role = addressRolesOf(db, platformAddresses(cfg)).roleOf(address);
+  if (role !== null && role !== "account_wallet")
+    refuse(`${address} is not a sign-in wallet: it is ${WHAT_IT_IS[role]}`);
 }
 
 function requireWorld(cfg: Cfg): NonNullable<Config["world"]> {
@@ -225,6 +254,7 @@ export function addWorldException(
    *  account the write below opens or finds (`accountTheOpenerFinds`); a wallet it would open an
    *  account for has none. */
   const addable = (): WorldIdException | undefined => {
+    assertSignInWallet(db, cfg, account);
     const current = repo.find(account);
     if (current !== undefined && current.removed === null) alreadyListed(current);
     const known = accountTheOpenerFinds(accounts, account);

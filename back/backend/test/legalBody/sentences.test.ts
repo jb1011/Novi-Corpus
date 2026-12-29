@@ -58,6 +58,10 @@ const ANSWERING_MODULES = [
   "identity/residenceDoors.ts",
   "api/routes/guardianResidence.ts",
   "access/access.ts",
+  "founder/faceIdDoors.ts",
+  "founder/signInCheck.ts",
+  "founder/finishSignIn.ts",
+  "founder/turnkeyLimits.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not
@@ -187,6 +191,15 @@ const NAMED_CODES = [
   "presence_request_lost",
   "presence_required",
   "presence_expired",
+  "face_id_not_offered",
+  "invite_required",
+  "invite_used",
+  "sign_in_exists",
+  "passkey_not_accepted",
+  "sign_in_not_finished",
+  "sign_in_provider_changed",
+  "sign_in_check_unavailable",
+  "owner_wallet_does_not_sign_in",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -297,6 +310,27 @@ describe("what the sentences say", () => {
       expect(LEGAL_BODY_SENTENCES[code], code).toBe(sentence);
       expect(sentence.length, code).toBeLessThan(200);
     }
+  });
+
+  test("the nine sentences a founder reads when a Face ID sign-in is refused, word for word", () => {
+    const nine = {
+      face_id_not_offered: "Face ID sign-in is not offered here.",
+      invite_required: "This beta is by invitation. Enter the invitation code you received.",
+      invite_used:
+        "This invitation code was already used. Sign in with the Face ID you made with it, or write to support@novicorpus.com.",
+      sign_in_exists:
+        "This Face ID sign-in already exists. Sign in with it. If you no longer have it, write to support@novicorpus.com.",
+      passkey_not_accepted: "Your Face ID could not be registered. Start again and make a new one.",
+      sign_in_not_finished:
+        "A Face ID sign-in was started with this invitation and not finished. Wait ten minutes, then open the invitation again.",
+      sign_in_provider_changed:
+        "We could not confirm that only your Face ID opens your account, so we did not sign you in. Write to support@novicorpus.com.",
+      sign_in_check_unavailable: "We could not check your sign-in just now. Try again in a minute.",
+      owner_wallet_does_not_sign_in:
+        "This wallet is kept for one of your companies and does not sign in. Sign in with Face ID.",
+    };
+    for (const [code, sentence] of Object.entries(nine))
+      expect(LEGAL_BODY_SENTENCES[code], code).toBe(sentence);
   });
 
   test("chain_unavailable: one sentence, true of every cause it answers (a node that could not be read, a head outside the times the door takes, a head still before the order's second), under 200 characters", () => {

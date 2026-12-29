@@ -24,6 +24,7 @@ import {
   sendClientFor,
   walletClientForKey,
 } from "../adapters/arc/clients";
+import { assertAccountContracts } from "../adapters/arc/guardianAccountChain";
 import { LegalBodyChain } from "../adapters/arc/legalBodyChain";
 import { SafePotChain, assertPotContracts } from "../adapters/arc/safePotChain";
 import { readUsdcDomain } from "../adapters/arc/usdcToken";
@@ -66,7 +67,11 @@ import { resolveFormationDeployment } from "../formation";
 import { createCompany } from "../formation/company";
 import { newChainHeadCache } from "../formation/payment";
 import { formationSummary } from "../formation/status";
+import { platformAddresses } from "../founder/addressRoles";
+import { founderDepsOf, founderFaceIdOf, reportParentOrigins } from "../founder/wiring";
 import { foundingFromEnv, foundingLimiter } from "../founding/config";
+import { startAccountGate } from "../guardianAccount/accountGate";
+import { accountAddresses } from "../guardianAccount/safeAccount";
 import { HederaMirror } from "../hedera/mirror";
 import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import type { IdentityGuardianScopeDeps } from "../identity/sessions";
@@ -630,11 +635,8 @@ async function main() {
   // The accounts and their wallets, one repository for every reader: the sign-in, the sessions,
   // the access list's gate and the re-check.
   const accounts = new SqliteAccountRepository(db);
-  const access = accessDepsOf(
-    cfg.accessList.required,
-    new SqliteAccessListRepository(db),
-    accounts,
-  );
+  const accessList = new SqliteAccessListRepository(db);
+  const access = accessDepsOf(cfg.accessList.required, accessList, accounts);
   opsLog("access_list_configured", { required: access.required });
   const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
   if (accessWarning) console.warn(accessWarning);
@@ -1077,6 +1079,37 @@ async function main() {
           offered: potGate.offered,
         }
       : undefined;
+
+  /**
+   * WHETHER THIS PROCESS OFFERS GUARDIAN ACCOUNTS: the same check of pinned contracts, for the seven
+   * an account is built from, started only where the setting is on. The configuration refuses the
+   * setting on a chain with no table.
+   */
+  const accountTable = cfg.guardianAccounts?.on ? accountAddresses(cfg.chainId) : null;
+  const accountGate = accountTable
+    ? startAccountGate({
+        check: () => assertAccountContracts(publicClient, accountTable),
+        chainId: cfg.chainId,
+      })
+    : undefined;
+
+  /**
+   * THE FOUNDERS' FACE ID SIGN-IN: read by every sign-in, and by the doors of the sign-up where
+   * guardian accounts are on. One limiter of new accounts for both ways to open one. The look at the
+   * parent organization's origins is started here and never awaited: it writes lines and closes
+   * nothing.
+   */
+  const limitNewAccounts = newAccountLimiter();
+  const founderFaceId = founderFaceIdOf(cfg);
+  if (founderFaceId) void reportParentOrigins(founderFaceId);
+  const founder = founderDepsOf(db, {
+    accounts,
+    accessList,
+    invitationRequired: access.required,
+    newAccountLimiter: limitNewAccounts,
+    platform: platformAddresses(cfg),
+    faceId: founderFaceId,
+  });
 
   /**
    * THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are: the record the adoption
@@ -1687,7 +1720,9 @@ async function main() {
     // and each session is a row of its own.
     accounts,
     sessions: new SqliteSessionStore(db),
-    newAccountLimiter: newAccountLimiter(),
+    newAccountLimiter: limitNewAccounts,
+    founder,
+    founderDoors: accountGate ? { guardianAccountsOffered: accountGate.offered } : undefined,
     // The funnel's first stage: every box records an account's first sign-in.
     tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     // The funnel's last stage, only where FUNNEL_SALT is set: without the salt no statement read
@@ -1967,8 +2002,10 @@ async function main() {
       sweepers: [
         ...(legalBodySweeper ? [legalBodySweeper] : []),
         ...(scheduler ? [scheduler] : []),
-        // The pot check's retry, which never holds the process open, stops with them.
+        // The retries of the pot's check and the guardian accounts', which never hold the process
+        // open, stop with them.
         ...(potGate ? [potGate] : []),
+        ...(accountGate ? [accountGate] : []),
       ],
       // Both receivers' acked work: doola's and the identity check's, under one bound.
       tasks: settledAll([doolaTasks, identityTasks]),

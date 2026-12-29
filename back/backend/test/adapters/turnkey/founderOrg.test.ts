@@ -8,6 +8,7 @@
  */
 import { createECDH } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { inspect } from "node:util";
 import { Turnkey, TurnkeyRequestError } from "@turnkey/sdk-server";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -61,7 +62,7 @@ const FEATURES: Record<NonNullable<Feature["name"]>, "login" | "other"> = {
 const featuresThat = (kind: "login" | "other") =>
   Object.entries(FEATURES).flatMap(([name, does]) => (does === kind ? [name] : []));
 
-const PARENT = "parent-org";
+const PARENT = "0f0f0f0f-0000-4000-8000-00000000000a";
 const PASSKEY = {
   authenticatorName: "Marie Dupont's phone",
   challenge: "challenge-1",
@@ -1123,6 +1124,60 @@ describe("the client", () => {
     expect(JSON.parse(Buffer.from(sent[0]!.stamp, "base64url").toString()).publicKey).toBe(
       publicKey,
     );
+  });
+
+  test("is an object of the seven calls and nothing else: no printed form of it holds the key", async () => {
+    const privateKey = ecdh.getPrivateKey("hex").padStart(64, "0");
+    const client = buildFounderClient(
+      loadConfig({
+        ...BASE,
+        TURNKEY_FOUNDER_ORGANIZATION_ID: PARENT,
+        TURNKEY_FOUNDER_API_PUBLIC_KEY: publicKey,
+        TURNKEY_FOUNDER_API_PRIVATE_KEY: privateKey,
+        FOUNDER_PASSKEY_RP_ID: "app.example.com",
+        FOUNDER_PASSKEY_ORIGINS: "https://app.example.com",
+      }),
+    )!;
+    expect(Reflect.ownKeys(client).sort()).toEqual([
+      "createSubOrganization",
+      "getOrganizationConfigs",
+      "getPolicies",
+      "getSubOrgIds",
+      "getUsers",
+      "getWalletAccounts",
+      "getWallets",
+    ]);
+    expect(Object.getPrototypeOf(client)).toBe(Object.prototype);
+    for (const call of Object.values(client)) expect(Reflect.ownKeys(call)).not.toContain("config");
+    const deps = { faceId: { client } };
+    for (const printed of [
+      inspect(deps, { depth: null, showHidden: true }),
+      JSON.stringify(deps),
+      String(client),
+    ])
+      expect(printed.includes(privateKey)).toBe(false);
+
+    // Each call is the SDK's own of that name.
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      paths.push(new URL(url).pathname.split("/").at(-1) as string);
+      return new Response(JSON.stringify({}));
+    });
+    const at = { organizationId: PARENT };
+    await client.getOrganizationConfigs(at);
+    await client.getUsers(at);
+    await client.getPolicies(at);
+    await client.getSubOrgIds(at);
+    await client.getWallets(at);
+    await client.getWalletAccounts({ ...at, walletId: "wallet" });
+    expect(paths).toEqual([
+      "get_organization_configs",
+      "list_users",
+      "list_policies",
+      "list_suborgs",
+      "list_wallets",
+      "list_wallet_accounts",
+    ]);
   });
 
   test("an error of the SDK is never taken for one of ours, whose text may be shown", async () => {

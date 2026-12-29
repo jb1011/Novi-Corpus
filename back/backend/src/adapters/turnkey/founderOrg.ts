@@ -41,16 +41,27 @@ type Attestation = Parameters<
 >[0]["rootUsers"][number]["authenticators"][number]["attestation"];
 
 /** The client of the founders' parent organization, or undefined where Face ID is not configured.
- *  It never falls back to the older product's organization. */
+ *  It never falls back to the older product's organization. An object of the seven calls and
+ *  nothing else: the SDK's own holds the private key in plain text, where a printed object would
+ *  show it. */
 export function buildFounderClient(cfg: Config): FounderClient | undefined {
   const founder = cfg.founderSignIn;
   if (!founder) return undefined;
-  return new Turnkey({
+  const sdk = new Turnkey({
     apiBaseUrl: founder.baseUrl,
     apiPublicKey: founder.apiPublicKey,
     apiPrivateKey: founder.apiPrivateKey.reveal(),
     defaultOrganizationId: founder.organizationId,
   }).apiClient();
+  return {
+    createSubOrganization: (input) => sdk.createSubOrganization(input),
+    getOrganizationConfigs: (input) => sdk.getOrganizationConfigs(input),
+    getUsers: (input) => sdk.getUsers(input),
+    getPolicies: (input) => sdk.getPolicies(input),
+    getSubOrgIds: (input) => sdk.getSubOrgIds(input),
+    getWallets: (input) => sdk.getWallets(input),
+    getWalletAccounts: (input) => sdk.getWalletAccounts(input),
+  };
 }
 
 export interface FounderOrg {

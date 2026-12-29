@@ -1963,6 +1963,11 @@ function buildFounderSignIn(e: Env): Config["founderSignIn"] {
       `Invalid config: the founders' Turnkey organization is set in part: missing ${missing.join(" and ")} (set all three TURNKEY_FOUNDER_* or none)`,
     );
   }
+  // Answered on an open door (`GET /founder/config`): a key pasted in its place must not start.
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(organizationId))
+    throw new Error(
+      "Invalid config: TURNKEY_FOUNDER_ORGANIZATION_ID must be a UUID, as Turnkey writes an organization's id",
+    );
   if (!/^[0-9a-f]{64}$/i.test(apiPrivateKey))
     throw new Error(
       "Invalid config: TURNKEY_FOUNDER_API_PRIVATE_KEY must be exactly 64 hex characters, with no 0x in front",

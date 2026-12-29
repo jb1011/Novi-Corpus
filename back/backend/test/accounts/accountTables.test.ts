@@ -16,12 +16,17 @@ import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { JobRecord } from "../../src/jobs/types";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
+import {
+  SqliteAccessInviteRepository,
+  inviteCodeHash,
+} from "../../src/persistence/accessInviteRepository";
 import { SqliteAgentBookRepository } from "../../src/persistence/agentBookRepository";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteChallengeStore } from "../../src/persistence/challengeStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteFounderSignInRepository } from "../../src/persistence/founderSignInRepository";
 import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
@@ -30,12 +35,13 @@ import { SqliteIdentitySessionRepository } from "../../src/persistence/identityS
 import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../../src/persistence/paymentIdempotencyStore";
+import { SqliteReservedOwnerWalletRepository } from "../../src/persistence/reservedOwnerWalletRepository";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
-import { acct, legacyCaller } from "../helpers/accounts";
+import { acct, legacyCaller, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   CHAIN_ID,
@@ -115,8 +121,8 @@ describe("the lists against the schema", () => {
     expect(new Set(wallets).size).toBe(wallets.length);
     for (const name of accounts) expect(wallets.includes(name), name).toBe(false);
     for (const e of ACCOUNT_TABLES) expect(["session", "lower"], nameOf(e)).toContain(e.spelling);
-    expect(accounts).toHaveLength(27);
-    expect(wallets).toHaveLength(17);
+    expect(accounts).toHaveLength(30);
+    expect(wallets).toHaveLength(19);
   });
 });
 
@@ -187,6 +193,28 @@ function legalBody(tenantId: Address) {
     chainId: CHAIN_ID,
     factory: FACTORY,
     amendmentDelay: 172_800,
+  });
+}
+
+/** A Face ID sign-in of the account `id`, whose sign-in wallet is that address. */
+function founderSignIn(id: Address): void {
+  seedLegacyAccount(db, id, MS);
+  const repo = new SqliteFounderSignInRepository(db);
+  repo.note({
+    credentialId: "credential-example",
+    challenge: "challenge-example",
+    inviteHash: null,
+    rpId: "app.example.com",
+    keptOn: "this_device",
+    at: MS,
+  });
+  repo.markReady("credential-example", {
+    accountId: acct(id),
+    subOrganizationId: "org-example",
+    userId: "user-example",
+    walletId: "wallet-example",
+    signInWallet: id,
+    at: MS,
   });
 }
 
@@ -422,6 +450,29 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
       at: MS,
     });
     return stored("screenings", "tenant_id");
+  },
+  "access_invites.account_id": (id) => {
+    seedLegacyAccount(db, id, MS);
+    const repo = new SqliteAccessInviteRepository(db);
+    const codeHash = inviteCodeHash("code-example");
+    repo.create({ codeHash, label: "pilot-a", operator: "op-a", osUser: "os-a", at: MS });
+    repo.use(codeHash, acct(id), MS);
+    return stored("access_invites", "account_id");
+  },
+  "founder_sign_ins.account_id": (id) => {
+    founderSignIn(id);
+    return stored("founder_sign_ins", "account_id");
+  },
+  "reserved_owner_wallets.account_id": (id) => {
+    founderSignIn(id);
+    new SqliteReservedOwnerWalletRepository(db).reserve({
+      subOrganizationId: "org-example",
+      keyIndex: 1,
+      accountId: acct(id),
+      wallet: getAddress(`0x${"9b".repeat(20)}`),
+      at: MS,
+    });
+    return stored("reserved_owner_wallets", "account_id");
   },
 };
 

@@ -55,7 +55,7 @@ export function mountPasskeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
 }
 
 /** Defense-in-depth clientDataJSON check: type, bound challenge, and rpId-matching origin host. */
-function verifyClientData(
+export function verifyClientData(
   clientDataJsonB64: string,
   expectedChallenge: string,
   rpId: string,

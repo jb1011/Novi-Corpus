@@ -405,6 +405,30 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // and a cancel once the request is no longer a draft, or from a change notice's link (sent with
   // the state).
   notice_cannot_cancel: "This request can no longer be cancelled from this link.",
+  // A founder's Face ID sign-up (`founder/faceIdDoors.ts`): a deployment without it…
+  face_id_not_offered: "Face ID sign-in is not offered here.",
+  // …where the access list is required, no invitation, or a code of none…
+  invite_required: "This beta is by invitation. Enter the invitation code you received.",
+  // …one that was used, or that a sign-in left waiting cannot have back…
+  invite_used:
+    "This invitation code was already used. Sign in with the Face ID you made with it, or write to support@novicorpus.com.",
+  // …a passkey that has its account already, at Turnkey or with us…
+  sign_in_exists:
+    "This Face ID sign-in already exists. Sign in with it. If you no longer have it, write to support@novicorpus.com.",
+  // …a passkey made for another challenge or site, or refused by Turnkey…
+  passkey_not_accepted: "Your Face ID could not be registered. Start again and make a new one.",
+  // …and an invitation another passkey was started with less than ten minutes ago.
+  sign_in_not_finished:
+    "A Face ID sign-in was started with this invitation and not finished. Wait ten minutes, then open the invitation again.",
+  // Every sign-in of a founder (`founder/signInCheck.ts`): an account at Turnkey that does not match
+  // this sign-in, or that something else than its passkey opens…
+  sign_in_provider_changed:
+    "We could not confirm that only your Face ID opens your account, so we did not sign you in. Write to support@novicorpus.com.",
+  // …Turnkey that could not be asked, there or at the sign-up, or a write of ours that failed…
+  sign_in_check_unavailable: "We could not check your sign-in just now. Try again in a minute.",
+  // …and a wallet kept to own what one of their companies is given.
+  owner_wallet_does_not_sign_in:
+    "This wallet is kept for one of your companies and does not sign in. Sign in with Face ID.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

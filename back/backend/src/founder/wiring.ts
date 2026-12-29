@@ -1,0 +1,75 @@
+import type Database from "better-sqlite3";
+import type { Address } from "viem";
+import { buildFounderClient, parentOriginsState } from "../adapters/turnkey/founderOrg";
+import { bucketsByKey } from "../api/routes/legalBodyOrders";
+import type { Config } from "../config/env";
+import { opsLog } from "../observability/opsLog";
+import { SqliteAccessInviteRepository } from "../persistence/accessInviteRepository";
+import { SqliteFounderSignInRepository } from "../persistence/founderSignInRepository";
+import { SqliteReservedOwnerWalletRepository } from "../persistence/reservedOwnerWalletRepository";
+import { addressRolesOf } from "./addressRoles";
+import type { FounderDeps, FounderFaceId } from "./finishSignIn";
+import { READ_LIMIT_MS, toldOf, withinLimit } from "./turnkeyLimits";
+
+/**
+ * What the composition root builds and starts for the founders' sign-in. The deps are built on
+ * every deployment: where Face ID is not configured, a wallet kept for a company still does not
+ * sign in, and a founder who signed up with Face ID before is not let in unchecked.
+ */
+
+/** Challenges one client address may ask for: ten at once, ten a minute. */
+const CHALLENGE_BURST = 10;
+
+export function founderDepsOf(
+  db: Database.Database,
+  p: Pick<
+    FounderDeps,
+    "accounts" | "accessList" | "invitationRequired" | "newAccountLimiter" | "faceId"
+  > & {
+    /** Our own addresses (`platformAddresses`). */
+    platform: readonly Address[];
+    now?: () => number;
+  },
+): FounderDeps {
+  const { platform, now = Date.now, ...given } = p;
+  return {
+    ...given,
+    db,
+    signIns: new SqliteFounderSignInRepository(db),
+    invites: new SqliteAccessInviteRepository(db),
+    reserved: new SqliteReservedOwnerWalletRepository(db),
+    roles: addressRolesOf(db, platform),
+    challengeBucket: bucketsByKey(CHALLENGE_BURST, CHALLENGE_BURST / 60),
+    now,
+  };
+}
+
+/** Face ID as the founders' block configures it; undefined without the block. */
+export function founderFaceIdOf(cfg: Config): FounderFaceId | undefined {
+  const client = buildFounderClient(cfg);
+  if (client === undefined || cfg.founderSignIn === undefined) return undefined;
+  const { organizationId, rpId, origins, keySlots } = cfg.founderSignIn;
+  return { client, organizationId, rpId, origins, keySlots };
+}
+
+/**
+ * One look, at the start, at the origins the parent organization lists for its passkeys. Anything
+ * but ours is one boot line and one critical line, for an operator to mend at Turnkey; nothing is
+ * closed for it. Turnkey not readable is one warning line. It never throws, and the start does not
+ * wait for it.
+ */
+export async function reportParentOrigins(faceId: FounderFaceId): Promise<void> {
+  try {
+    const state = await withinLimit(
+      parentOriginsState(faceId.client, faceId.organizationId, faceId.origins),
+      READ_LIMIT_MS,
+    );
+    if (state === "ours") return;
+    console.error(
+      `[boot] the founders' Turnkey organization does not list exactly our origins for its passkeys (${state}): set them to FOUNDER_PASSKEY_ORIGINS`,
+    );
+    opsLog("founder_origins_not_ours", { level: "error", severity: "CRITICAL", state });
+  } catch (err) {
+    opsLog("founder_origins_unread", { level: "warn", ...toldOf(err) });
+  }
+}

@@ -3637,6 +3637,241 @@ const ACCOUNTS_OBJECTS: readonly string[] = [
 ].map((m) => `${String(m[1]).toLowerCase()} ${String(m[2])}`);
 
 /**
+ * A FOUNDER'S FACE ID SIGN-IN, in four tables (`src/founder/`):
+ *
+ *  - `access_invites`: one row per invitation an operator made (`access:invite`). `code_hash` is
+ *    the SHA-256 of its code, in hex: the code itself is stored nowhere. `label`, `created_by` and
+ *    `created_os_user` become the access list's entry when the invitation is used, so the label
+ *    keeps that list's rule. It is used once, by one account; a used one is never deleted.
+ *  - `founder_challenges`: one row per challenge a page was given and has not brought back, bound to
+ *    the invitation it was asked with (`invite:<code_hash>`) or, where none is asked for, `open`. It
+ *    is deleted when it is taken. Never `webauthn_challenges`, whose column holds account ids.
+ *  - `founder_sign_ins`: one row per passkey, by its credential id in one form (base64url without
+ *    padding). `noted`: its account at Turnkey may exist or not, and the row holds the invitation
+ *    until `released_at`; one row at most holds an invitation. `ready`: `account_id` signs in with
+ *    `sign_in_wallet`, the first key of that Turnkey account. It moves from `noted` to `ready` once.
+ *    A `noted` row may be deleted, a `ready` one never. An account may hold several, made one after
+ *    another. `kept_on` is what the browser said. `login_checked_at` and `login_clean` are the last
+ *    look at whether that passkey is the only way in.
+ *  - `reserved_owner_wallets`: the other keys of a `ready` sign-in's wallet, each kept to own what
+ *    one company is given. A wallet any account ever held is never reserved; a reserved one may join
+ *    its account's list later. A row never leaves.
+ *
+ * In the last two `account_id` changes only from an account that is closed to one that is open, and
+ * nothing else of a `ready` row or a reservation changes, the last look at the login aside.
+ *
+ * No insert or update lands on a stored row, a REPLACE included: REPLACE would delete the row it
+ * collides with without firing the delete guard. The tables have no rowid, so a row's own columns
+ * are all it can collide on. Times are unix MILLISECONDS.
+ */
+const FOUNDER_SIGN_INS_DDL = `
+  CREATE TABLE IF NOT EXISTS access_invites (
+    code_hash       TEXT PRIMARY KEY NOT NULL CHECK (typeof(code_hash) = 'text'
+      AND length(CAST(code_hash AS BLOB)) = 64 AND length(code_hash) = 64
+      AND code_hash NOT GLOB '*[^0-9a-f]*'),
+    label           TEXT NOT NULL CHECK (length(CAST(label AS BLOB)) = length(label)
+      AND length(label) BETWEEN 2 AND 40 AND label NOT GLOB '*[^a-z0-9._-]*'),
+    created_by      TEXT NOT NULL,
+    created_os_user TEXT NOT NULL,
+    created_at      INTEGER NOT NULL CHECK (${sqlIsMillis("created_at")}),
+    used_at         INTEGER CHECK (used_at IS NULL OR (${sqlIsMillis("used_at")})),
+    account_id      TEXT REFERENCES accounts(account_id)
+      CHECK (account_id IS NULL OR (${sqlIsAccountId("account_id")})),
+    CHECK ((used_at IS NULL) = (account_id IS NULL))
+  ) WITHOUT ROWID;
+
+  CREATE TABLE IF NOT EXISTS founder_challenges (
+    challenge  TEXT PRIMARY KEY NOT NULL,
+    bound_to   TEXT NOT NULL CHECK (bound_to = 'open' OR bound_to GLOB 'invite:?*'),
+    issued_at  INTEGER NOT NULL CHECK (${sqlIsMillis("issued_at")}),
+    expires_at INTEGER NOT NULL CHECK (${sqlIsMillis("expires_at")} AND expires_at > issued_at)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE IF NOT EXISTS founder_sign_ins (
+    credential_id       TEXT PRIMARY KEY NOT NULL CHECK (typeof(credential_id) = 'text'
+      AND length(CAST(credential_id AS BLOB)) = length(credential_id)
+      AND length(credential_id) > 0 AND credential_id NOT GLOB '*[^A-Za-z0-9_-]*'),
+    state               TEXT NOT NULL CHECK (state IN ('noted', 'ready')),
+    challenge           TEXT NOT NULL,
+    invite_hash         TEXT REFERENCES access_invites(code_hash),
+    rp_id               TEXT NOT NULL,
+    kept_on             TEXT NOT NULL CHECK (kept_on IN ('password_manager', 'this_device')),
+    noted_at            INTEGER NOT NULL CHECK (${sqlIsMillis("noted_at")}),
+    released_at         INTEGER CHECK (released_at IS NULL OR (${sqlIsMillis("released_at")})),
+    account_id          TEXT REFERENCES accounts(account_id)
+      CHECK (account_id IS NULL OR (${sqlIsAccountId("account_id")})),
+    sub_organization_id TEXT,
+    user_id             TEXT,
+    wallet_id           TEXT,
+    sign_in_wallet      TEXT CHECK (sign_in_wallet IS NULL OR (${sqlIsAddress("sign_in_wallet")}
+      AND lower(sign_in_wallet) <> '0x0000000000000000000000000000000000000000')),
+    ready_at            INTEGER CHECK (ready_at IS NULL OR (${sqlIsMillis("ready_at")})),
+    login_checked_at    INTEGER CHECK (login_checked_at IS NULL OR (${sqlIsMillis("login_checked_at")})),
+    login_clean         INTEGER CHECK (login_clean IS NULL OR login_clean IN (0, 1)),
+    CHECK (state = 'noted' OR released_at IS NULL),
+    CHECK ((login_checked_at IS NULL) = (login_clean IS NULL)),
+    CHECK ((state = 'noted' AND account_id IS NULL AND sub_organization_id IS NULL
+            AND user_id IS NULL AND wallet_id IS NULL AND sign_in_wallet IS NULL
+            AND ready_at IS NULL AND login_checked_at IS NULL)
+        OR (state = 'ready' AND account_id IS NOT NULL AND sub_organization_id IS NOT NULL
+            AND user_id IS NOT NULL AND wallet_id IS NOT NULL AND sign_in_wallet IS NOT NULL
+            AND ready_at IS NOT NULL))
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_founder_sign_ins_account ON founder_sign_ins(account_id);
+  -- One row holds an invitation.
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_founder_sign_ins_invite
+    ON founder_sign_ins(invite_hash) WHERE invite_hash IS NOT NULL AND released_at IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_founder_sign_ins_sub_org
+    ON founder_sign_ins(sub_organization_id) WHERE sub_organization_id IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_founder_sign_ins_wallet
+    ON founder_sign_ins(lower(sign_in_wallet)) WHERE sign_in_wallet IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS reserved_owner_wallets (
+    sub_organization_id TEXT NOT NULL,
+    key_index           INTEGER NOT NULL CHECK (typeof(key_index) = 'integer' AND key_index >= 1),
+    account_id          TEXT NOT NULL REFERENCES accounts(account_id)
+      CHECK (${sqlIsAccountId("account_id")}),
+    wallet              TEXT NOT NULL CHECK (${sqlIsAddress("wallet")}
+      AND lower(wallet) <> '0x0000000000000000000000000000000000000000'),
+    reserved_at         INTEGER NOT NULL CHECK (${sqlIsMillis("reserved_at")}),
+    PRIMARY KEY (sub_organization_id, key_index)
+  ) WITHOUT ROWID;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_reserved_owner_wallets_wallet
+    ON reserved_owner_wallets(lower(wallet));
+
+  CREATE TRIGGER IF NOT EXISTS trg_access_invites_used_once
+  BEFORE UPDATE ON access_invites FOR EACH ROW
+  WHEN NOT (OLD.used_at IS NULL AND NEW.used_at IS NOT NULL
+        AND NEW.code_hash IS OLD.code_hash AND NEW.label IS OLD.label
+        AND NEW.created_by IS OLD.created_by AND NEW.created_os_user IS OLD.created_os_user
+        AND NEW.created_at IS OLD.created_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'access_invites: an invitation is used once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_access_invites_no_delete
+  BEFORE DELETE ON access_invites FOR EACH ROW WHEN OLD.used_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'access_invites: an invitation is used once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_access_invites_no_replace
+  BEFORE INSERT ON access_invites FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM access_invites WHERE code_hash = NEW.code_hash)
+  BEGIN
+    SELECT RAISE(ABORT, 'access_invites: an invitation is used once');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_founder_challenges_no_replace
+  BEFORE INSERT ON founder_challenges FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM founder_challenges WHERE challenge = NEW.challenge)
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_challenges: a challenge is written once');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_no_replace
+  BEFORE INSERT ON founder_sign_ins FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM founder_sign_ins
+                WHERE credential_id = NEW.credential_id
+                   OR (invite_hash = NEW.invite_hash AND released_at IS NULL
+                       AND NEW.released_at IS NULL)
+                   OR sub_organization_id = NEW.sub_organization_id
+                   OR lower(sign_in_wallet) = lower(NEW.sign_in_wallet))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_no_replace_by_update
+  BEFORE UPDATE ON founder_sign_ins FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM founder_sign_ins
+                WHERE credential_id <> OLD.credential_id
+                  AND ((invite_hash = NEW.invite_hash AND released_at IS NULL
+                        AND NEW.released_at IS NULL)
+                    OR sub_organization_id = NEW.sub_organization_id
+                    OR lower(sign_in_wallet) = lower(NEW.sign_in_wallet)))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_born_noted
+  BEFORE INSERT ON founder_sign_ins FOR EACH ROW
+  WHEN NEW.state IS NOT 'noted' OR NEW.released_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row is born noted');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_account_moves
+  BEFORE UPDATE ON founder_sign_ins FOR EACH ROW
+  WHEN NEW.account_id IS NOT OLD.account_id
+    AND (EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = NEW.account_id AND closed_at IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = OLD.account_id AND closed_at IS NULL))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: an account changes only from a closed one to an open one');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_moves_once
+  BEFORE UPDATE ON founder_sign_ins FOR EACH ROW
+  WHEN NOT (NEW.credential_id IS OLD.credential_id AND NEW.challenge IS OLD.challenge
+        AND NEW.invite_hash IS OLD.invite_hash AND NEW.rp_id IS OLD.rp_id
+        AND NEW.kept_on IS OLD.kept_on AND NEW.noted_at IS OLD.noted_at
+        AND (OLD.state = 'noted'
+          OR (NEW.state = 'ready' AND NEW.sub_organization_id IS OLD.sub_organization_id
+            AND NEW.user_id IS OLD.user_id AND NEW.wallet_id IS OLD.wallet_id
+            AND NEW.sign_in_wallet IS OLD.sign_in_wallet AND NEW.ready_at IS OLD.ready_at)))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row moves once, from noted to ready');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_no_delete
+  BEFORE DELETE ON founder_sign_ins FOR EACH ROW WHEN OLD.state IS NOT 'noted'
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a ready row is never deleted');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_reserved_owner_wallets_no_replace
+  BEFORE INSERT ON reserved_owner_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM reserved_owner_wallets
+                WHERE (sub_organization_id = NEW.sub_organization_id
+                       AND key_index = NEW.key_index)
+                   OR lower(wallet) = lower(NEW.wallet))
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a row is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_reserved_owner_wallets_no_account_wallet
+  BEFORE INSERT ON reserved_owner_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets WHERE lower(wallet) = lower(NEW.wallet))
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: an account''s wallet is never reserved');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_reserved_owner_wallets_of_a_sign_in
+  BEFORE INSERT ON reserved_owner_wallets FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM founder_sign_ins
+                    WHERE sub_organization_id = NEW.sub_organization_id AND state = 'ready'
+                      AND account_id = NEW.account_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a wallet is reserved with a ready sign-in of its account');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_reserved_owner_wallets_account_moves
+  BEFORE UPDATE ON reserved_owner_wallets FOR EACH ROW
+  WHEN NEW.account_id IS NOT OLD.account_id
+    AND (EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = NEW.account_id AND closed_at IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = OLD.account_id AND closed_at IS NULL))
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: an account changes only from a closed one to an open one');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_reserved_owner_wallets_written_once
+  BEFORE UPDATE ON reserved_owner_wallets FOR EACH ROW
+  WHEN NOT (NEW.sub_organization_id IS OLD.sub_organization_id
+        AND NEW.key_index IS OLD.key_index AND NEW.wallet IS OLD.wallet
+        AND NEW.reserved_at IS OLD.reserved_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a row changes in only its account');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_reserved_owner_wallets_no_delete
+  BEFORE DELETE ON reserved_owner_wallets
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a row is never deleted');
+  END;
+`;
+
+/**
  * ONE TABLE OF AN EARLIER SHAPE, REBUILT TO ITS DEFINITION (`rebuildTable`), in the house form: a
  * look first, `needed`, which takes no write lock, so a start that finds the table in its shape
  * never waits for another process's write; then one IMMEDIATE transaction that looks again under
@@ -4799,6 +5034,8 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     // each, as every other column is added; and the accounts the database already knows, once
     // (`backfillAccounts`), which fills those columns too.
     db.exec(ACCOUNTS_DDL);
+    // A founder's Face ID sign-in, whose rows name accounts and read their wallets.
+    db.exec(FOUNDER_SIGN_INS_DDL);
     for (const [table, column] of ACCOUNT_WALLET_COLUMNS) {
       const names = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
         (c) => c.name,

@@ -8,6 +8,7 @@ import { DEFAULT_FORMATION_FILING_WORKING_DAYS } from "../config/env";
 import type { EmailDeps } from "../email/outbox";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../formation";
 import { formedCapReached, formedDoorEnvironment } from "../formation/formedDoor";
+import type { FounderDeps } from "../founder/finishSignIn";
 import type { FoundingDeps } from "../founding/config";
 import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import type { IdentitySessionDeps } from "../identity/sessions";
@@ -40,6 +41,7 @@ import { mountEmailWebhookRoutes } from "./routes/emailWebhook";
 import { mountEnsGatewayRoutes } from "./routes/ensGateway";
 import { type ExternalRecordDeps, mountExternalRecordRoutes } from "./routes/externalRecord";
 import { mountFormationRulesRoutes } from "./routes/formationRules";
+import { type FounderDoorDeps, mountFounderRoutes } from "./routes/founder";
 import { mountFoundingRoutes } from "./routes/founding";
 import { mountGuardianEmailRoutes } from "./routes/guardianEmail";
 import {
@@ -183,6 +185,15 @@ export interface ApiDeps extends EntityViewDeps {
    * when the caller's key has no token left. Asked only for a wallet no account holds.
    */
   newAccountLimiter: (callerKey: string) => boolean;
+  /**
+   * The founders' Face ID sign-in: its rows, and Turnkey where it is configured. Wired on every box,
+   * because `POST /auth/verify` asks it about every wallet (`founderSignInCheck`); absent (a test
+   * app), a wallet signs in by its account alone.
+   */
+  founder?: FounderDeps;
+  /** The doors of the sign-up, `/founder/*`, beside `founder`. Present only where guardian accounts
+   *  are on; absent, every one of them is a 404. */
+  founderDoors?: FounderDoorDeps;
   /**
    * The funnel's "signed in" stage: `POST /auth/verify` records an account's first sign-in here.
    * Wired on every box with a database; absent (a test app), a sign-in records nothing.
@@ -858,6 +869,10 @@ export function buildApiApp(deps: ApiDeps) {
   }
   mountAuthRoutes(app, deps);
   mountPasskeyRoutes(app, deps);
+  // A founder's sign-up with Face ID, open as the sign-in is, and only where guardian accounts are
+  // on.
+  if (deps.founder && deps.founderDoors)
+    mountFounderRoutes(app, deps, deps.founder, deps.founderDoors);
   /**
    * REQUIRE AUTH ON A PREFIX — the bare path AND everything under it, always both.
    *

@@ -63,7 +63,9 @@ const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped
  * its own alert the same way: a second Guardian's held answer or home in a blocked country inside
  * the hour is posted, not counted under the first's. A party a filing is written for (`partyId`,
  * the party doors' line of an address not served) is its own alert too: a second Guardian's
- * address in a place not served inside the hour is posted, not counted under the first's.
+ * address in a place not served inside the hour is posted, not counted under the first's. So is a
+ * founder's account at the Face ID provider (`subOrganizationId`, the line of a sign-in refused
+ * because it changed): a stranger who names an account of their own never hides a founder's.
  */
 const KEY_ONLY_FIELDS = [
   "companyId",
@@ -72,6 +74,7 @@ const KEY_ONLY_FIELDS = [
   "publicId",
   "declarationId",
   "partyId",
+  "subOrganizationId",
 ] as const;
 /**
  * The forwarded ids that shape the key although they are numbers: each hit of the door checks is

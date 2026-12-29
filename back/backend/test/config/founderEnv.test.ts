@@ -53,9 +53,12 @@ const MAINNET = {
 const PRIVATE_KEY = "5e".repeat(32);
 const PUBLIC_KEY = `02${"ab".repeat(32)}`;
 
+/** An organization's id is a UUID. */
+const ORGANIZATION = "f0f0f0f0-1111-4222-8333-abcdefabcdef";
+
 /** The founders' organization and its key. */
 const TURNKEY_FOUNDER = {
-  TURNKEY_FOUNDER_ORGANIZATION_ID: "founders-org",
+  TURNKEY_FOUNDER_ORGANIZATION_ID: ORGANIZATION,
   TURNKEY_FOUNDER_API_PUBLIC_KEY: PUBLIC_KEY,
   TURNKEY_FOUNDER_API_PRIVATE_KEY: PRIVATE_KEY,
 };
@@ -101,7 +104,7 @@ describe("the founders' Turnkey organization", () => {
       FOUNDER_PASSKEY_ORIGINS: "https://app.example.com, https://app.example.com:8443",
     });
     expect(cfg.founderSignIn).toMatchObject({
-      organizationId: "founders-org",
+      organizationId: ORGANIZATION,
       apiPublicKey: PUBLIC_KEY,
       baseUrl: "https://turnkey.example",
       keySlots: 5,
@@ -166,6 +169,21 @@ describe("the founders' Turnkey organization", () => {
       loadConfig({ ...BASE, ...FOUNDER, TURNKEY_FOUNDER_API_PUBLIC_KEY: odd }).founderSignIn
         ?.apiPublicKey,
     ).toBe(odd);
+  });
+
+  test("the organization is a UUID: anything else is refused by the setting's name, never repeated", () => {
+    // It is answered on an open door, so a key pasted in its place must not start the server.
+    for (const wrong of [
+      "founders-org",
+      PRIVATE_KEY,
+      PUBLIC_KEY,
+      `${ORGANIZATION}0`,
+      `x${ORGANIZATION}`,
+    ]) {
+      const message = refusalOf({ ...BASE, ...FOUNDER, TURNKEY_FOUNDER_ORGANIZATION_ID: wrong });
+      expect(message).toMatch(/^Invalid config: TURNKEY_FOUNDER_ORGANIZATION_ID must be a UUID/);
+      expect(message).not.toContain(wrong);
+    }
   });
 
   test("the older product's organization and keys are refused, in any letter case", () => {
@@ -254,7 +272,7 @@ describe("the founders' Turnkey organization", () => {
   test("the private key is in no printed form of the config", () => {
     const cfg = loadConfig({ ...BASE, ...FOUNDER });
     expect(redact(cfg).founderSignIn).toMatchObject({
-      organizationId: "founders-org",
+      organizationId: ORGANIZATION,
       apiPublicKey: "REDACTED",
       apiPrivateKey: "REDACTED",
       rpId: "app.example.com",

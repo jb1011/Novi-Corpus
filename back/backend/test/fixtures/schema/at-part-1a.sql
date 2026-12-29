@@ -2129,6 +2129,216 @@ CREATE TRIGGER trg_auth_sessions_only_ends
   BEGIN
     SELECT RAISE(ABORT, 'auth_sessions: a session only ends, once');
   END;
+CREATE TABLE access_invites (
+    code_hash       TEXT PRIMARY KEY NOT NULL CHECK (typeof(code_hash) = 'text'
+      AND length(CAST(code_hash AS BLOB)) = 64 AND length(code_hash) = 64
+      AND code_hash NOT GLOB '*[^0-9a-f]*'),
+    label           TEXT NOT NULL CHECK (length(CAST(label AS BLOB)) = length(label)
+      AND length(label) BETWEEN 2 AND 40 AND label NOT GLOB '*[^a-z0-9._-]*'),
+    created_by      TEXT NOT NULL,
+    created_os_user TEXT NOT NULL,
+    created_at      INTEGER NOT NULL CHECK (typeof(created_at) = 'integer' AND created_at BETWEEN 100000000000 AND 9007199254740991),
+    used_at         INTEGER CHECK (used_at IS NULL OR (typeof(used_at) = 'integer' AND used_at BETWEEN 100000000000 AND 9007199254740991)),
+    account_id      TEXT REFERENCES accounts(account_id)
+      CHECK (account_id IS NULL OR (typeof(account_id) = 'text' AND length(CAST(account_id AS BLOB)) = length(account_id)
+      AND ((length(account_id) = 42 AND substr(account_id, 1, 2) = '0x'
+            AND substr(account_id, 3) NOT GLOB '*[^0-9a-fA-F]*')
+        OR (length(account_id) = 37 AND substr(account_id, 1, 5) = 'acct_'
+            AND substr(account_id, 6) NOT GLOB '*[^0-9a-f]*')))),
+    CHECK ((used_at IS NULL) = (account_id IS NULL))
+  ) WITHOUT ROWID;
+CREATE TABLE founder_challenges (
+    challenge  TEXT PRIMARY KEY NOT NULL,
+    bound_to   TEXT NOT NULL CHECK (bound_to = 'open' OR bound_to GLOB 'invite:?*'),
+    issued_at  INTEGER NOT NULL CHECK (typeof(issued_at) = 'integer' AND issued_at BETWEEN 100000000000 AND 9007199254740991),
+    expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at BETWEEN 100000000000 AND 9007199254740991 AND expires_at > issued_at)
+  ) WITHOUT ROWID;
+CREATE TABLE founder_sign_ins (
+    credential_id       TEXT PRIMARY KEY NOT NULL CHECK (typeof(credential_id) = 'text'
+      AND length(CAST(credential_id AS BLOB)) = length(credential_id)
+      AND length(credential_id) > 0 AND credential_id NOT GLOB '*[^A-Za-z0-9_-]*'),
+    state               TEXT NOT NULL CHECK (state IN ('noted', 'ready')),
+    challenge           TEXT NOT NULL,
+    invite_hash         TEXT REFERENCES access_invites(code_hash),
+    rp_id               TEXT NOT NULL,
+    kept_on             TEXT NOT NULL CHECK (kept_on IN ('password_manager', 'this_device')),
+    noted_at            INTEGER NOT NULL CHECK (typeof(noted_at) = 'integer' AND noted_at BETWEEN 100000000000 AND 9007199254740991),
+    released_at         INTEGER CHECK (released_at IS NULL OR (typeof(released_at) = 'integer' AND released_at BETWEEN 100000000000 AND 9007199254740991)),
+    account_id          TEXT REFERENCES accounts(account_id)
+      CHECK (account_id IS NULL OR (typeof(account_id) = 'text' AND length(CAST(account_id AS BLOB)) = length(account_id)
+      AND ((length(account_id) = 42 AND substr(account_id, 1, 2) = '0x'
+            AND substr(account_id, 3) NOT GLOB '*[^0-9a-fA-F]*')
+        OR (length(account_id) = 37 AND substr(account_id, 1, 5) = 'acct_'
+            AND substr(account_id, 6) NOT GLOB '*[^0-9a-f]*')))),
+    sub_organization_id TEXT,
+    user_id             TEXT,
+    wallet_id           TEXT,
+    sign_in_wallet      TEXT CHECK (sign_in_wallet IS NULL OR (typeof(sign_in_wallet) = 'text' AND length(CAST(sign_in_wallet AS BLOB)) = 42 AND length(sign_in_wallet) = 42
+      AND substr(sign_in_wallet, 1, 2) = '0x' AND substr(sign_in_wallet, 3) NOT GLOB '*[^0-9a-fA-F]*'
+      AND lower(sign_in_wallet) <> '0x0000000000000000000000000000000000000000')),
+    ready_at            INTEGER CHECK (ready_at IS NULL OR (typeof(ready_at) = 'integer' AND ready_at BETWEEN 100000000000 AND 9007199254740991)),
+    login_checked_at    INTEGER CHECK (login_checked_at IS NULL OR (typeof(login_checked_at) = 'integer' AND login_checked_at BETWEEN 100000000000 AND 9007199254740991)),
+    login_clean         INTEGER CHECK (login_clean IS NULL OR login_clean IN (0, 1)),
+    CHECK (state = 'noted' OR released_at IS NULL),
+    CHECK ((login_checked_at IS NULL) = (login_clean IS NULL)),
+    CHECK ((state = 'noted' AND account_id IS NULL AND sub_organization_id IS NULL
+            AND user_id IS NULL AND wallet_id IS NULL AND sign_in_wallet IS NULL
+            AND ready_at IS NULL AND login_checked_at IS NULL)
+        OR (state = 'ready' AND account_id IS NOT NULL AND sub_organization_id IS NOT NULL
+            AND user_id IS NOT NULL AND wallet_id IS NOT NULL AND sign_in_wallet IS NOT NULL
+            AND ready_at IS NOT NULL))
+  ) WITHOUT ROWID;
+CREATE INDEX idx_founder_sign_ins_account ON founder_sign_ins(account_id);
+CREATE UNIQUE INDEX idx_founder_sign_ins_invite
+    ON founder_sign_ins(invite_hash) WHERE invite_hash IS NOT NULL AND released_at IS NULL;
+CREATE UNIQUE INDEX idx_founder_sign_ins_sub_org
+    ON founder_sign_ins(sub_organization_id) WHERE sub_organization_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_founder_sign_ins_wallet
+    ON founder_sign_ins(lower(sign_in_wallet)) WHERE sign_in_wallet IS NOT NULL;
+CREATE TABLE reserved_owner_wallets (
+    sub_organization_id TEXT NOT NULL,
+    key_index           INTEGER NOT NULL CHECK (typeof(key_index) = 'integer' AND key_index >= 1),
+    account_id          TEXT NOT NULL REFERENCES accounts(account_id)
+      CHECK (typeof(account_id) = 'text' AND length(CAST(account_id AS BLOB)) = length(account_id)
+      AND ((length(account_id) = 42 AND substr(account_id, 1, 2) = '0x'
+            AND substr(account_id, 3) NOT GLOB '*[^0-9a-fA-F]*')
+        OR (length(account_id) = 37 AND substr(account_id, 1, 5) = 'acct_'
+            AND substr(account_id, 6) NOT GLOB '*[^0-9a-f]*'))),
+    wallet              TEXT NOT NULL CHECK (typeof(wallet) = 'text' AND length(CAST(wallet AS BLOB)) = 42 AND length(wallet) = 42
+      AND substr(wallet, 1, 2) = '0x' AND substr(wallet, 3) NOT GLOB '*[^0-9a-fA-F]*'
+      AND lower(wallet) <> '0x0000000000000000000000000000000000000000'),
+    reserved_at         INTEGER NOT NULL CHECK (typeof(reserved_at) = 'integer' AND reserved_at BETWEEN 100000000000 AND 9007199254740991),
+    PRIMARY KEY (sub_organization_id, key_index)
+  ) WITHOUT ROWID;
+CREATE UNIQUE INDEX idx_reserved_owner_wallets_wallet
+    ON reserved_owner_wallets(lower(wallet));
+CREATE TRIGGER trg_access_invites_used_once
+  BEFORE UPDATE ON access_invites FOR EACH ROW
+  WHEN NOT (OLD.used_at IS NULL AND NEW.used_at IS NOT NULL
+        AND NEW.code_hash IS OLD.code_hash AND NEW.label IS OLD.label
+        AND NEW.created_by IS OLD.created_by AND NEW.created_os_user IS OLD.created_os_user
+        AND NEW.created_at IS OLD.created_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'access_invites: an invitation is used once');
+  END;
+CREATE TRIGGER trg_access_invites_no_delete
+  BEFORE DELETE ON access_invites FOR EACH ROW WHEN OLD.used_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'access_invites: an invitation is used once');
+  END;
+CREATE TRIGGER trg_access_invites_no_replace
+  BEFORE INSERT ON access_invites FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM access_invites WHERE code_hash = NEW.code_hash)
+  BEGIN
+    SELECT RAISE(ABORT, 'access_invites: an invitation is used once');
+  END;
+CREATE TRIGGER trg_founder_challenges_no_replace
+  BEFORE INSERT ON founder_challenges FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM founder_challenges WHERE challenge = NEW.challenge)
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_challenges: a challenge is written once');
+  END;
+CREATE TRIGGER trg_founder_sign_ins_no_replace
+  BEFORE INSERT ON founder_sign_ins FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM founder_sign_ins
+                WHERE credential_id = NEW.credential_id
+                   OR (invite_hash = NEW.invite_hash AND released_at IS NULL
+                       AND NEW.released_at IS NULL)
+                   OR sub_organization_id = NEW.sub_organization_id
+                   OR lower(sign_in_wallet) = lower(NEW.sign_in_wallet))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row is never written over');
+  END;
+CREATE TRIGGER trg_founder_sign_ins_no_replace_by_update
+  BEFORE UPDATE ON founder_sign_ins FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM founder_sign_ins
+                WHERE credential_id <> OLD.credential_id
+                  AND ((invite_hash = NEW.invite_hash AND released_at IS NULL
+                        AND NEW.released_at IS NULL)
+                    OR sub_organization_id = NEW.sub_organization_id
+                    OR lower(sign_in_wallet) = lower(NEW.sign_in_wallet)))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row is never written over');
+  END;
+CREATE TRIGGER trg_founder_sign_ins_born_noted
+  BEFORE INSERT ON founder_sign_ins FOR EACH ROW
+  WHEN NEW.state IS NOT 'noted' OR NEW.released_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row is born noted');
+  END;
+CREATE TRIGGER trg_founder_sign_ins_account_moves
+  BEFORE UPDATE ON founder_sign_ins FOR EACH ROW
+  WHEN NEW.account_id IS NOT OLD.account_id
+    AND (EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = NEW.account_id AND closed_at IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = OLD.account_id AND closed_at IS NULL))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: an account changes only from a closed one to an open one');
+  END;
+CREATE TRIGGER trg_founder_sign_ins_moves_once
+  BEFORE UPDATE ON founder_sign_ins FOR EACH ROW
+  WHEN NOT (NEW.credential_id IS OLD.credential_id AND NEW.challenge IS OLD.challenge
+        AND NEW.invite_hash IS OLD.invite_hash AND NEW.rp_id IS OLD.rp_id
+        AND NEW.kept_on IS OLD.kept_on AND NEW.noted_at IS OLD.noted_at
+        AND (OLD.state = 'noted'
+          OR (NEW.state = 'ready' AND NEW.sub_organization_id IS OLD.sub_organization_id
+            AND NEW.user_id IS OLD.user_id AND NEW.wallet_id IS OLD.wallet_id
+            AND NEW.sign_in_wallet IS OLD.sign_in_wallet AND NEW.ready_at IS OLD.ready_at)))
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a row moves once, from noted to ready');
+  END;
+CREATE TRIGGER trg_founder_sign_ins_no_delete
+  BEFORE DELETE ON founder_sign_ins FOR EACH ROW WHEN OLD.state IS NOT 'noted'
+  BEGIN
+    SELECT RAISE(ABORT, 'founder_sign_ins: a ready row is never deleted');
+  END;
+CREATE TRIGGER trg_reserved_owner_wallets_no_replace
+  BEFORE INSERT ON reserved_owner_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM reserved_owner_wallets
+                WHERE (sub_organization_id = NEW.sub_organization_id
+                       AND key_index = NEW.key_index)
+                   OR lower(wallet) = lower(NEW.wallet))
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a row is never written over');
+  END;
+CREATE TRIGGER trg_reserved_owner_wallets_no_account_wallet
+  BEFORE INSERT ON reserved_owner_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets WHERE lower(wallet) = lower(NEW.wallet))
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: an account''s wallet is never reserved');
+  END;
+CREATE TRIGGER trg_reserved_owner_wallets_of_a_sign_in
+  BEFORE INSERT ON reserved_owner_wallets FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM founder_sign_ins
+                    WHERE sub_organization_id = NEW.sub_organization_id AND state = 'ready'
+                      AND account_id = NEW.account_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a wallet is reserved with a ready sign-in of its account');
+  END;
+CREATE TRIGGER trg_reserved_owner_wallets_account_moves
+  BEFORE UPDATE ON reserved_owner_wallets FOR EACH ROW
+  WHEN NEW.account_id IS NOT OLD.account_id
+    AND (EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = NEW.account_id AND closed_at IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM accounts
+                  WHERE account_id = OLD.account_id AND closed_at IS NULL))
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: an account changes only from a closed one to an open one');
+  END;
+CREATE TRIGGER trg_reserved_owner_wallets_written_once
+  BEFORE UPDATE ON reserved_owner_wallets FOR EACH ROW
+  WHEN NOT (NEW.sub_organization_id IS OLD.sub_organization_id
+        AND NEW.key_index IS OLD.key_index AND NEW.wallet IS OLD.wallet
+        AND NEW.reserved_at IS OLD.reserved_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a row changes in only its account');
+  END;
+CREATE TRIGGER trg_reserved_owner_wallets_no_delete
+  BEFORE DELETE ON reserved_owner_wallets
+  BEGIN
+    SELECT RAISE(ABORT, 'reserved_owner_wallets: a row is never deleted');
+  END;
 CREATE TABLE founding_applications (
       id TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
@@ -2150,6 +2360,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798544170039');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798544170039');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798544170060');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798552092397');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798552092397');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798552092410');
