@@ -1,4 +1,4 @@
-import { type Hex, keccak256 } from "viem";
+import { type Hex, keccak256, toHex } from "viem";
 import { describe, expect, test } from "vitest";
 import { type CodePin, RECORD_CODE_PINS } from "../../src/record/codePins";
 import { matchesPin } from "../../src/record/startChecks";
@@ -21,14 +21,14 @@ describe("the pins of the frozen contracts", () => {
     {
       name: "AgentReceiverFactory",
       bytes: 8_858,
-      hash: "0x9dc92139b8e89c41ffebd8b324356abbeb454d356e4b97ac50dc1ae5fc792022",
+      hash: "0x5dfa74822407c9eeea4ab94a4cee37196260202c098fecef659db3cc7bc78c0a",
     },
   ] as const)("$name", ({ name, bytes, hash }) => {
     const pin = RECORD_CODE_PINS[name];
     expect(pin.bytes).toBe(bytes);
     expect(pin.hash).toBe(hash);
     expect(pin.immutables.length).toBeGreaterThan(0);
-    for (const { start, length } of pin.immutables) {
+    for (const { start, length } of [...pin.immutables.flat(), ...pin.embeddedMetadata]) {
       expect(length).toBe(32);
       expect(start + length).toBeLessThanOrEqual(bytes);
     }
@@ -41,23 +41,37 @@ describe("the pins of the frozen contracts", () => {
       "AgentReceiverFactory",
     ]);
   });
+
+  test("only the creator holds the source hash of another contract, in one place", () => {
+    expect(RECORD_CODE_PINS.TreasuryRecord.embeddedMetadata).toEqual([]);
+    expect(RECORD_CODE_PINS.CompanyRecord.embeddedMetadata).toEqual([]);
+    expect(RECORD_CODE_PINS.AgentReceiverFactory.embeddedMetadata).toEqual([
+      { start: 8_815, length: 32 },
+    ]);
+  });
 });
 
-/** A short runtime with two immutable places and a metadata trailer of solc's form. */
+/**
+ * A short runtime with two immutables, each in one place. It ends with the metadata of a contract
+ * it creates, as the creation code it holds does, and then its own. Both are of solc's form.
+ */
 const HEAD = "6080604052";
 const MIDDLE = "50565b";
 const TAIL = "5b5ffdfe";
 const EMPTY = "00".repeat(32);
-const trailerOf = (digest: string) => `a2646970667358221220${digest}64736f6c63430008260033`;
-const codeOf = (p: { first?: string; second?: string; digest?: string } = {}): Hex =>
-  `0x${HEAD}${p.first ?? EMPTY}${MIDDLE}${p.second ?? EMPTY}${TAIL}${trailerOf(p.digest ?? "11".repeat(32))}`;
+const metadataOf = (sourceHash: string) =>
+  `a2646970667358221220${sourceHash}64736f6c63430008260033`;
+const INNER = metadataOf("33".repeat(32));
+const OWN = metadataOf("11".repeat(32));
+const codeOf = (
+  p: { first?: string; second?: string; tail?: string; inner?: string; own?: string } = {},
+): Hex =>
+  `0x${HEAD}${p.first ?? EMPTY}${MIDDLE}${p.second ?? EMPTY}${p.tail ?? TAIL}${p.inner ?? INNER}${p.own ?? OWN}`;
 const PIN: CodePin = {
-  bytes: 76,
-  hash: keccak256(`0x${HEAD}${EMPTY}${MIDDLE}${EMPTY}${TAIL}`),
-  immutables: [
-    { start: 5, length: 32 },
-    { start: 40, length: 32 },
-  ],
+  bytes: 129,
+  hash: keccak256(`0x${HEAD}${EMPTY}${MIDDLE}${EMPTY}${TAIL}${metadataOf(EMPTY)}`),
+  immutables: [[{ start: 5, length: 32 }], [{ start: 40, length: 32 }]],
+  embeddedMetadata: [{ start: 86, length: 32 }],
 };
 /** `code` with the byte at `at` changed. */
 const changedAt = (code: Hex, at: number): Hex => {
@@ -77,34 +91,68 @@ describe("a code against its pin", () => {
   });
 
   test("another build of the same source: only the final metadata differs", () => {
-    expect(matchesPin(codeOf({ digest: "22".repeat(32) }), PIN)).toBe(true);
+    expect(matchesPin(codeOf({ own: metadataOf("22".repeat(32)) }), PIN)).toBe(true);
+  });
+
+  test("another build of the contract it creates: only the 32 bytes of its source hash differ", () => {
+    expect(matchesPin(codeOf({ inner: metadataOf("44".repeat(32)) }), PIN)).toBe(true);
+    expect(matchesPin(changedAt(codeOf(), 86), PIN)).toBe(true);
+    expect(matchesPin(changedAt(codeOf(), 117), PIN)).toBe(true);
+    // One byte on either side of them.
+    expect(matchesPin(changedAt(codeOf(), 85), PIN)).toBe(false);
+    expect(matchesPin(changedAt(codeOf(), 118), PIN)).toBe(false);
   });
 
   test("the case of the hex does not count", () => {
     expect(matchesPin(codeOf().toUpperCase().replace("0X", "0x") as Hex, PIN)).toBe(true);
   });
 
-  test("any other byte changed fails, the ones next to an immutable place included", () => {
-    const inPlace = (at: number) =>
-      PIN.immutables.some(({ start, length }) => at >= start && at < start + length);
-    const others = Array.from({ length: PIN.bytes }, (_, at) => at).filter((at) => !inPlace(at));
-    expect(others).toHaveLength(12);
+  test("any other byte changed fails, the ones next to a blanked place included", () => {
+    const blanked = [...PIN.immutables.flat(), ...PIN.embeddedMetadata];
+    const others = Array.from({ length: PIN.bytes }, (_, at) => at).filter(
+      (at) => !blanked.some(({ start, length }) => at >= start && at < start + length),
+    );
+    expect(others).toHaveLength(33);
     for (const at of others) expect(matchesPin(changedAt(codeOf(), at), PIN)).toBe(false);
   });
 
   test("a code one byte longer or shorter fails, and so does one that ends in a place", () => {
-    const trailer = trailerOf("11".repeat(32));
-    expect(matchesPin(`0x${HEAD}${EMPTY}${MIDDLE}${EMPTY}${TAIL}00${trailer}` as Hex, PIN)).toBe(
-      false,
-    );
-    expect(
-      matchesPin(`0x${HEAD}${EMPTY}${MIDDLE}${EMPTY}${TAIL.slice(2)}${trailer}` as Hex, PIN),
-    ).toBe(false);
-    expect(matchesPin(`0x${HEAD}${EMPTY.slice(20)}${trailer}` as Hex, PIN)).toBe(false);
+    expect(matchesPin(codeOf({ tail: `${TAIL}00` }), PIN)).toBe(false);
+    expect(matchesPin(codeOf({ tail: TAIL.slice(2) }), PIN)).toBe(false);
+    expect(matchesPin(`0x${HEAD}${EMPTY.slice(20)}${OWN}`, PIN)).toBe(false);
   });
 
   test("no code at all fails", () => {
     expect(matchesPin(undefined, PIN)).toBe(false);
     expect(matchesPin("0x", PIN)).toBe(false);
+  });
+});
+
+describe("one immutable in several places", () => {
+  /** Where the Treasury Record keeps its legal body factory. */
+  const FACTORY_PLACES = [1_558, 3_826, 9_262, 10_231];
+  const real = RECORD_CODE_PINS.TreasuryRecord;
+  /** A code of the Treasury Record's length and places, every other byte an `fe`. */
+  const filler = Buffer.alloc(real.bytes, 0xfe);
+  for (const { start, length } of real.immutables.flat()) filler.fill(0, start, start + length);
+  const pin: CodePin = { ...real, hash: keccak256(toHex(filler)) };
+  /** That code with the word of `bytes[i]` repeated in the factory's place `i`. */
+  const withFactories = (bytes: number[]): Hex => {
+    const code = Buffer.from(filler);
+    FACTORY_PLACES.forEach((start, i) => code.fill(bytes[i]!, start, start + 32));
+    return `${toHex(code)}${OWN}`;
+  };
+
+  test("the Treasury Record keeps its factory in four places, listed together", () => {
+    expect(real.immutables).toContainEqual(FACTORY_PLACES.map((start) => ({ start, length: 32 })));
+  });
+
+  test("the same value in the four passes; another in any one of them fails", () => {
+    expect(matchesPin(withFactories([0xaa, 0xaa, 0xaa, 0xaa]), pin)).toBe(true);
+    for (const i of [0, 1, 2, 3]) {
+      const bytes = [0xaa, 0xaa, 0xaa, 0xaa];
+      bytes[i] = 0xbb;
+      expect(matchesPin(withFactories(bytes), pin)).toBe(false);
+    }
   });
 });

@@ -18,12 +18,14 @@ import {
   createTestClient,
   createWalletClient,
   custom,
+  pad,
   zeroAddress,
   zeroHash,
 } from "viem";
 import { type PrivateKeyAccount, privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { anvilChain } from "../../src/chains";
+import { RECORD_CODE_PINS } from "../../src/record/codePins";
 import { type RecordContracts, gatewayOf } from "../../src/record/contracts";
 import { assertRecordContracts } from "../../src/record/startChecks";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
@@ -161,6 +163,35 @@ describe("a wrong address", () => {
     expect(await refusal({ contracts: { ...records, [contract]: NOWHERE } })).toBe(
       `boot: ${setting} ${NOWHERE} has no code on this chain`,
     );
+  });
+});
+
+describe("a deployed code with 32 bytes changed", () => {
+  /** The code at `from` with `word` at byte `start`, put at the address `to`. */
+  async function copyWith(from: Address, start: number, word: Hex, to: Address) {
+    const code = (await pub.getCode({ address: from })) as Hex;
+    const i = 2 + start * 2;
+    const bytecode = `${code.slice(0, i)}${word.slice(2)}${code.slice(i + 64)}` as Hex;
+    expect(bytecode).not.toBe(code);
+    await node.setCode({ address: to, bytecode });
+  }
+
+  test("the Treasury Record's factory, in any one of its four places: refused", async () => {
+    const places = RECORD_CODE_PINS.TreasuryRecord.immutables.find((list) => list.length === 4)!;
+    const treasuryRecord = "0x00000000000000000000000000000000000000F3" as Address;
+    for (const { start } of places) {
+      await copyWith(records.treasuryRecord, start, pad(otherFactory), treasuryRecord);
+      expect(await refusal({ contracts: { ...records, treasuryRecord } })).toMatch(
+        `boot: TREASURY_RECORD_ADDRESS ${treasuryRecord} does not run the code of `,
+      );
+    }
+  });
+
+  test("the source hash inside the creator, as another machine builds it: passes", async () => {
+    const [place] = RECORD_CODE_PINS.AgentReceiverFactory.embeddedMetadata;
+    const receiverFactory = "0x00000000000000000000000000000000000000F4" as Address;
+    await copyWith(records.receiverFactory, place!.start, `0x${"44".repeat(32)}`, receiverFactory);
+    await expect(check({ contracts: { ...records, receiverFactory } })).resolves.toBeUndefined();
   });
 });
 

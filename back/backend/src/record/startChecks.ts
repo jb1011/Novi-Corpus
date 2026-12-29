@@ -11,20 +11,24 @@ import {
 import { agentReceiverFactoryAbi, companyRecordAbi, treasuryRecordAbi } from "../abis/generated";
 import { unreadable } from "../adapters/arc/bootVerify";
 import { withoutMetadataTrailer } from "../adapters/arc/legalBodyProxyCode";
-import { type CodePin, RECORD_CODE_PINS } from "./codePins";
+import { type CodePin, type CodePlace, RECORD_CODE_PINS } from "./codePins";
 import type { GatewayPins, RecordContracts } from "./contracts";
 
 /**
- * Whether `code` is the pinned build's. Two things are left out of the comparison, because two
+ * Whether `code` is the pinned build's. Three things are left out of the comparison, because two
  * deployments of one source can differ in them: the immutable places, which the constructor fills,
- * and the final metadata, a hash of the build's settings. Every other byte counts.
+ * the source hash of a contract this one creates, and the final metadata, which holds its own.
+ * Every other byte counts. An immutable used in several places has one value, so a code where two
+ * of its places differ was not made by the constructor, and fails.
  */
 export function matchesPin(code: Hex | undefined, pin: CodePin): boolean {
   if (code === undefined) return false;
   const cut = withoutMetadataTrailer(code);
   if (cut === undefined || size(cut) !== pin.bytes) return false;
   let hex = cut.slice(2);
-  for (const { start, length } of pin.immutables)
+  const at = ({ start, length }: CodePlace) => hex.slice(start * 2, (start + length) * 2);
+  if (pin.immutables.some((places) => new Set(places.map(at)).size > 1)) return false;
+  for (const { start, length } of [...pin.immutables.flat(), ...pin.embeddedMetadata])
     hex = hex.slice(0, start * 2) + "00".repeat(length) + hex.slice((start + length) * 2);
   return keccak256(`0x${hex}`) === pin.hash;
 }
