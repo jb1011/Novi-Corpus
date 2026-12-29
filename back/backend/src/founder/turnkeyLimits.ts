@@ -12,7 +12,8 @@ import { withKeyedLock } from "../payments/keyedMutex";
  *
  * One passkey is worked on by one request at a time (`withCredentialLock`): a second creation
  * while the first is on its way would put one passkey in two accounts, and Turnkey then refuses
- * its login for good.
+ * its login for good. That is within one server; between two, the row of the passkey decides
+ * (`creation_sent_at`).
  */
 
 /** For all the reads of one step. */

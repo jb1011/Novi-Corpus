@@ -77,10 +77,12 @@ export interface FounderSignInRepository {
   release(credentialId: string, at: number): boolean;
   /** A released row holds its invitation again. Throws when another row holds it. */
   takeBack(credentialId: string): boolean;
-  /** Keeps when a request to make the account leaves. False for a row that is not noted. */
-  creationSent(credentialId: string, at: number): boolean;
-  /** Deletes a noted row. False for any other. */
-  forget(credentialId: string): boolean;
+  /** Keeps when a request to make the account leaves. `before` is the last one as the caller read
+   *  it, null for none. False when another left since, and for a row that is not noted. */
+  creationSent(credentialId: string, at: number, before: number | null): boolean;
+  /** Deletes a noted row whose last creation left at `sentAt`, null for none. False when another
+   *  left since, and for any other row. */
+  forget(credentialId: string, sentAt: number | null): boolean;
   /** Noted to ready, once: false for a row that is not noted. The account was just found clean, so
    *  the login's check is kept with it. */
   markReady(credentialId: string, facts: ReadyFacts): boolean;
@@ -162,10 +164,11 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
       ),
       creationSent: db.prepare(
         `UPDATE founder_sign_ins SET creation_sent_at = ?
-          WHERE credential_id = ? AND state = 'noted'`,
+          WHERE credential_id = ? AND state = 'noted' AND creation_sent_at IS ?`,
       ),
       forget: db.prepare(
-        "DELETE FROM founder_sign_ins WHERE credential_id = ? AND state = 'noted'",
+        `DELETE FROM founder_sign_ins
+          WHERE credential_id = ? AND state = 'noted' AND creation_sent_at IS ?`,
       ),
       ready: db.prepare(
         `UPDATE founder_sign_ins
@@ -225,12 +228,12 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
     return this.stmts.takeBack.run(credentialId).changes === 1;
   }
 
-  creationSent(credentialId: string, at: number): boolean {
-    return this.stmts.creationSent.run(at, credentialId).changes === 1;
+  creationSent(credentialId: string, at: number, before: number | null): boolean {
+    return this.stmts.creationSent.run(at, credentialId, before).changes === 1;
   }
 
-  forget(credentialId: string): boolean {
-    return this.stmts.forget.run(credentialId).changes === 1;
+  forget(credentialId: string, sentAt: number | null): boolean {
+    return this.stmts.forget.run(credentialId, sentAt).changes === 1;
   }
 
   markReady(credentialId: string, facts: ReadyFacts): boolean {

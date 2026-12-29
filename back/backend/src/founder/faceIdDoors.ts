@@ -38,10 +38,11 @@ import {
  *
  * Every step may be the last one that is reached, and none is a dead end. The row of the passkey is
  * written before Turnkey is asked for anything, and it holds the invitation. Turnkey refuses the
- * passkey: the row goes, and the invitation is free at once. Nothing was made: the same post tries
- * again, two minutes after the last creation left, or after ten the invitation is given to another
- * passkey. The account was made and our rows were not: the founder's next sign-in finishes it
- * (`signInCheck.ts`).
+ * first creation: the row goes, and the invitation is free at once. It refuses a later one: the row
+ * stays, since the one before was not answered and may have made the account. Nothing was made: the
+ * same post tries again, two minutes after the last creation left, or after ten the invitation is
+ * given to another passkey. The account was made and our rows were not: the founder's next sign-in
+ * finishes it (`signInCheck.ts`).
  *
  * An account found at Turnkey is never handed out here. Whoever posts has not shown that they hold
  * its passkey; only an account made in this very request from their attestation shows it.
@@ -192,15 +193,16 @@ export async function registerPasskey<T>(
     if (row === undefined) noteNew(deps, faceId, credentialId, p);
     else notedBefore(deps, faceId, row, p);
 
+    const sentBefore = row?.creationSentAt ?? null;
     // Before Turnkey is asked: only an answer it began to give after the wait counts.
-    const settled = deps.now() - (row?.creationSentAt ?? 0) >= CREATION_SETTLE_MS;
+    const settled = deps.now() - (sentBefore ?? 0) >= CREATION_SETTLE_MS;
     const found = await readTurnkey(() =>
       findFounderOrganizations(faceId.client, faceId.organizationId, { credentialId }),
     );
     if (found.length > 0) throw refusal("sign_in_exists", 409);
     if (!settled) throw unavailable(new NoAnswerError("a creation for this passkey just left"));
 
-    const org = await makeAccount(deps, faceId, credentialId, p.passkey, keep);
+    const org = await makeAccount(deps, faceId, { credentialId, sentBefore }, p.passkey, keep);
     const accountId = finishSignIn(deps, { credentialId }, org);
     return open({
       accountId,
@@ -285,17 +287,22 @@ function assertMadeFor(faceId: FounderFaceId, passkey: GuardianPasskey, challeng
 /**
  * The account at Turnkey, made once. A creation that passed its limit keeps the passkey's turn
  * until it ends, so that no other is started beside it; what it made then is left for the founder's
- * next sign-in. When it leaves is written first, for a process that comes after this one.
+ * next sign-in. When it leaves is written first, over the last one we read (`sentBefore`): of two
+ * servers that both heard "none" from Turnkey, one writes it, and the other sends nothing.
  */
 async function makeAccount(
   deps: FounderDeps,
   faceId: FounderFaceId,
-  credentialId: string,
+  { credentialId, sentBefore }: { credentialId: string; sentBefore: number | null },
   passkey: GuardianPasskey,
   keep: (unfinished: Promise<unknown>) => void,
 ): Promise<FounderOrg> {
-  if (!deps.signIns.creationSent(credentialId, deps.now()))
-    throw unavailable(new NoAnswerError("the passkey has no sign-up under way"));
+  const sentAt = deps.now();
+  if (!deps.signIns.creationSent(credentialId, sentAt, sentBefore))
+    throw unavailable(new NoAnswerError("this passkey's sign-up changed since it was read"));
+  /** After a refusal. The row stays when another creation may have made the account: one that left
+   *  before this one, or since, from another server. */
+  const forget = () => sentBefore === null && deps.signIns.forget(credentialId, sentAt);
   let late = false;
   const unfinished = (subOrganizationId: string) =>
     opsLog("founder_sign_in_unfinished", { level: "warn", subOrganizationId });
@@ -313,7 +320,7 @@ async function makeAccount(
       (err) => {
         if (err instanceof FounderOrgError && err.reasons !== undefined) tellNotClean(err);
         if (!late) return;
-        if (err instanceof FounderOrgRefusedError) deps.signIns.forget(credentialId);
+        if (err instanceof FounderOrgRefusedError) forget();
         else if (err instanceof FounderOrgError && err.subOrganizationId !== undefined)
           unfinished(err.subOrganizationId);
       },
@@ -324,8 +331,7 @@ async function makeAccount(
       late = true;
     });
   } catch (err) {
-    if (!(err instanceof FounderOrgRefusedError)) throw unavailable(err);
-    deps.signIns.forget(credentialId);
+    if (!(err instanceof FounderOrgRefusedError) || !forget()) throw unavailable(err);
     opsLog("founder_passkey_refused", { level: "warn", ...toldOf(err) });
     throw refusal("passkey_not_accepted", 400);
   }

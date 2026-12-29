@@ -294,13 +294,22 @@ describe("founder_sign_ins", () => {
 
   test("when its creations left is kept, the last one, in unix milliseconds and on a noted row only", () => {
     note("cred-1");
-    expect(signIns.creationSent("cred-1", T0 + 5)).toBe(true);
-    expect(signIns.creationSent("cred-1", T0 + 6)).toBe(true);
+    expect(signIns.creationSent("cred-1", T0 + 5, null)).toBe(true);
+    expect(signIns.creationSent("cred-1", T0 + 6, T0 + 5)).toBe(true);
     expect(signIns.find("cred-1")?.creationSentAt).toBe(T0 + 6);
-    expect(() => signIns.creationSent("cred-1", 1_800_000_000)).toThrow(/CHECK/);
-    expect(signIns.creationSent("cred-9", T0)).toBe(false);
+    expect(() => signIns.creationSent("cred-1", 1_800_000_000, T0 + 6)).toThrow(/CHECK/);
+    expect(signIns.creationSent("cred-9", T0, null)).toBe(false);
     ready(0);
-    expect(signIns.creationSent("cred-0", T0 + 5)).toBe(false);
+    expect(signIns.creationSent("cred-0", T0 + 5, null)).toBe(false);
+  });
+
+  test("a creation is kept only over the last one that was read: whoever read before another left keeps nothing", () => {
+    note("cred-1");
+    expect(signIns.creationSent("cred-1", T0 + 5, T0)).toBe(false);
+    expect(signIns.creationSent("cred-1", T0 + 5, null)).toBe(true);
+    expect(signIns.creationSent("cred-1", T0 + 6, null)).toBe(false);
+    expect(signIns.creationSent("cred-1", T0 + 6, T0 + 4)).toBe(false);
+    expect(signIns.find("cred-1")?.creationSentAt).toBe(T0 + 5);
   });
 
   test("a noted row changes in nothing but its release and its last creation", () => {
@@ -326,10 +335,16 @@ describe("founder_sign_ins", () => {
 
   test("a noted row can be deleted, a ready one never", () => {
     note("cred-1");
-    expect(signIns.forget("cred-1")).toBe(true);
+    expect(signIns.forget("cred-1", null)).toBe(true);
     expect(signIns.find("cred-1")).toBeUndefined();
+    // Not when another creation left since the one that is given.
+    note("cred-1");
+    signIns.creationSent("cred-1", T0 + 5, null);
+    expect(signIns.forget("cred-1", null)).toBe(false);
+    expect(signIns.forget("cred-1", T0 + 4)).toBe(false);
+    expect(signIns.forget("cred-1", T0 + 5)).toBe(true);
     ready(0);
-    expect(signIns.forget("cred-0")).toBe(false);
+    expect(signIns.forget("cred-0", null)).toBe(false);
     expect(() => db.prepare("DELETE FROM founder_sign_ins").run()).toThrow(/never deleted/);
   });
 

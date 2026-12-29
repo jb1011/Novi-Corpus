@@ -617,6 +617,90 @@ describe("a founder whose first wallet already has a plain account", () => {
     expect([door.status, (await door.json()).error.code]).toEqual([403, "access_by_invitation"]);
   });
 
+  describe("an operator took a wallet of that account off the list", () => {
+    /** The account of a sign-up that broke off, with a second wallet of its own. */
+    async function withAnotherWallet() {
+      const { org, accountId } = await takenForAPlainWallet();
+      return { org, accountId, wallet: joined(accountId), signInWallet: org.keys[0]!.address };
+    }
+    /** A wallet that joined the account's list. */
+    function joined(accountId: string) {
+      const { address } = newKey();
+      h.db
+        .prepare(
+          `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+           VALUES (?, ?, 'statement', ?)`,
+        )
+        .run(accountId, address, h.clock.ms);
+      return address;
+    }
+    const by = () => ({ operator: "op-b", osUser: "os-b", at: h.clock.ms });
+    const add = (address: string) => h.accessList.add({ address, label: "pilot-z", ...by() });
+    function takeOff(address: string) {
+      add(address);
+      h.accessList.remove({ address, reason: "left the pilot", ...by() });
+    }
+    const wholeList = () => h.accessList.list({ includeRemoved: true });
+    /** Finishes the sign-up: the session, and whether the account is on the list. */
+    async function finished(org: Awaited<ReturnType<typeof withAnotherWallet>>["org"]) {
+      h.lines.length = 0;
+      const signedIn = await h.signIn(org.keys[0]!, { subOrganizationId: org.id });
+      expect(signedIn.status).toBe(200);
+      expect(h.sign_ins()[0]?.state).toBe("ready");
+      const listed = h.linesOf("sign_in_not_listed").length === 0;
+      return { token: signedIn.body.token as string, listed };
+    }
+
+    test.each(["held now", "ended"])(
+      "another wallet of it, %s: the sign-up is finished, and nothing is listed",
+      async (state) => {
+        const { org, accountId, wallet } = await withAnotherWallet();
+        takeOff(wallet);
+        if (state === "ended") {
+          const account = h.stores.accounts.find(accountId)!;
+          h.stores.accounts.endWallet(account.accountId, wallet, "retired", h.clock.ms);
+          expect(h.stores.accounts.holdsCurrent(accountId, wallet)).toBe(false);
+        }
+        const before = wholeList();
+        const { token, listed } = await finished(org);
+        expect(listed).toBe(false);
+        expect(wholeList()).toEqual(before);
+        expect(h.db.prepare("SELECT account_id FROM access_invites").pluck().get()).toBe(accountId);
+        const headers = { authorization: `Bearer ${token}` };
+        const door = await h.app.request("/api-keys", { method: "POST", headers });
+        expect([door.status, (await door.json()).error.code]).toEqual([
+          403,
+          "access_by_invitation",
+        ]);
+      },
+    );
+
+    test("and another one is on it: the first wallet is listed", async () => {
+      const { org, accountId, wallet, signInWallet } = await withAnotherWallet();
+      takeOff(wallet);
+      add(joined(accountId));
+      expect((await finished(org)).listed).toBe(true);
+      expect(h.accessList.isListed(signInWallet)).toBe(true);
+      expect(h.accessList.isListed(wallet)).toBe(false);
+    });
+
+    test("the first one, while another is on it: it stays off", async () => {
+      const { org, wallet, signInWallet } = await withAnotherWallet();
+      add(wallet);
+      takeOff(signInWallet);
+      const before = wholeList();
+      expect((await finished(org)).listed).toBe(true);
+      expect(wholeList()).toEqual(before);
+    });
+
+    test("not one of its own: the first wallet is listed", async () => {
+      const { org, signInWallet } = await withAnotherWallet();
+      takeOff(newKey().address);
+      expect((await finished(org)).listed).toBe(true);
+      expect(h.accessList.isListed(signInWallet)).toBe(true);
+    });
+  });
+
   test("an account's wallet and an id that is not ours: refused, no session, and nothing of the account changes", async () => {
     const key = newKey();
     expect((await h.signIn(key)).status).toBe(200);

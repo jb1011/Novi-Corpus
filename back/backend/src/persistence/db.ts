@@ -3649,12 +3649,12 @@ const ACCOUNTS_OBJECTS: readonly string[] = [
  *  - `founder_sign_ins`: one row per passkey, by its credential id in one form (base64url without
  *    padding). `noted`: its account at Turnkey may exist or not, and the row holds the invitation
  *    until `released_at`; one row at most holds an invitation. `creation_sent_at` is when a request
- *    to make that account last left us, so that no other follows before it can be seen, by this
- *    process or the next. `ready`: `account_id` signs in with `sign_in_wallet`, the first key of
- *    that Turnkey account. It moves from `noted` to `ready` once.
- *    A `noted` row may be deleted, a `ready` one never. An account may hold several, made one after
- *    another. `kept_on` is what the browser said. `login_checked_at` and `login_clean` are the last
- *    look at whether that passkey is the only way in.
+ *    to make that account last left us: no other follows before it can be seen, and of two servers
+ *    only the one that writes it over the value it read sends one. `ready`: `account_id` signs in
+ *    with `sign_in_wallet`, the first key of that Turnkey account. It moves from `noted` to `ready`
+ *    once. A `noted` row may be deleted, a `ready` one never. An account may hold several, made one
+ *    after another. `kept_on` is what the browser said. `login_checked_at` and `login_clean` are the
+ *    last look at whether that passkey is the only way in.
  *  - `reserved_owner_wallets`: the other keys of a `ready` sign-in's wallet, each kept to own what
  *    one company is given. A wallet any account ever held is never reserved; a reserved one may join
  *    its account's list later. A row never leaves.

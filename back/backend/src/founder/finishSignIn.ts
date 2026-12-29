@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import type { Address } from "viem";
 import type { AccountId } from "../accounts/accountId";
 import type { FounderClient, FounderOrg } from "../adapters/turnkey/founderOrg";
 import type { TokenBucket } from "../api/routes/agentBook";
@@ -72,9 +73,9 @@ export function takeInvitationBack(deps: FounderDeps, row: FounderSignIn): void 
  * Makes `row` ready with the account `org`, which its caller has just read from Turnkey, found
  * clean, not known outside, and proven to be this passkey's: made by this very request, or signed
  * for by its first key. In one transaction: the account of `keys[0]`, the row, the other keys kept
- * as owner wallets, the invitation used, and `keys[0]` on the access list as the invitation says.
- * A row that is ready for that wallet is a success, and nothing changes. A wallet an operator took
- * off the list stays off it: only an operator puts it back.
+ * as owner wallets, the invitation used, and `keys[0]` on the access list as the invitation says,
+ * unless an operator took the account off it (`takenOffTheList`). A row that is ready for that
+ * wallet is a success, and nothing changes.
  *
  * `invite_used` when a released row cannot have its invitation back. Any other failure leaves the
  * row as it was, for the founder's next sign-in: one warning line, and `sign_in_check_unavailable`.
@@ -109,6 +110,16 @@ export function finishSignIn(
 const isRuleOfTables = (err: unknown): boolean =>
   String((err as { code?: unknown } | null)?.code).startsWith("SQLITE_CONSTRAINT");
 
+/** Whether an operator took `wallet` off the access list, or its account: a wallet the account holds
+ *  or held was taken off, and none is on it. Only an operator puts either back. */
+function takenOffTheList(deps: FounderDeps, accountId: AccountId, wallet: Address): boolean {
+  if (deps.accessList.find(wallet)?.removed) return true;
+  const entries = deps.accounts
+    .wallets(accountId)
+    .flatMap((held) => deps.accessList.find(held.wallet) ?? []);
+  return entries.length > 0 && entries.every((entry) => entry.removed !== null);
+}
+
 function finish(deps: FounderDeps, credentialId: string, org: FounderOrg): AccountId {
   const [signInWallet, ...ownerWallets] = org.keys;
   const row = deps.signIns.find(credentialId);
@@ -136,7 +147,7 @@ function finish(deps: FounderDeps, credentialId: string, org: FounderOrg): Accou
     const invite = deps.invites.find(row.inviteHash);
     if (invite === undefined || !deps.invites.use(row.inviteHash, accountId, at))
       throw new Error("access_invites: the invitation was not free");
-    if (!deps.accessList.find(signInWallet)?.removed)
+    if (!takenOffTheList(deps, accountId, signInWallet))
       deps.accessList.add({
         address: signInWallet,
         label: invite.label,
