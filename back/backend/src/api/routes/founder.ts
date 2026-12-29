@@ -8,6 +8,7 @@ import type { FounderDeps } from "../../founder/finishSignIn";
 import { KEPT_ON } from "../../persistence/founderSignInRepository";
 import type { ApiDeps } from "../app";
 import { ApiError, readJson, readOptionalJson } from "../errors";
+import { noteFirstSignIn } from "../firstSignIn";
 import { callerKey } from "./founding";
 import { GuardianPasskeySchema } from "./passkey";
 
@@ -66,12 +67,14 @@ export function mountFounderRoutes(
       founder,
       { ...body, callerKey: callerKey(c.req.header("x-forwarded-for")) },
       async ({ accountId, wallet, subOrganizationId }) => {
+        const at = founder.now();
+        noteFirstSignIn(deps, accountId, at);
         const { token, expiresAt } = await openSession(
           deps,
           { accountId, wallet },
           deps.jwtSecret,
           deps.jwtTtlSec,
-          Math.floor(founder.now() / 1000),
+          Math.floor(at / 1000),
         );
         return { token, address: wallet, expiresAt, accountId, subOrganizationId };
       },

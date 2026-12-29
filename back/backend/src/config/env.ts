@@ -15,6 +15,7 @@ import {
 import { accountAddresses } from "../guardianAccount/safeAccount";
 import { usdToUnits } from "../policy/units";
 import type { Address, Hex } from "../types";
+import { UUID } from "../util/uuid";
 
 const addressSchema = z
   .string()
@@ -1964,7 +1965,7 @@ function buildFounderSignIn(e: Env): Config["founderSignIn"] {
     );
   }
   // Answered on an open door (`GET /founder/config`): a key pasted in its place must not start.
-  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(organizationId))
+  if (!UUID.test(organizationId))
     throw new Error(
       "Invalid config: TURNKEY_FOUNDER_ORGANIZATION_ID must be a UUID, as Turnkey writes an organization's id",
     );

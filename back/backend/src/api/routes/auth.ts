@@ -1,18 +1,16 @@
 import type { Hono } from "hono";
-import { accessView } from "../../access/access";
 import { type AuthVars, requireAuth, sessionAuthOf } from "../../auth/middleware";
 import { openSession } from "../../auth/session";
 import { AuthError, verifySiwe } from "../../auth/siwe";
 import { founderSignInCheck } from "../../founder/signInCheck";
 import { opsLog } from "../../observability/opsLog";
+import { UUID } from "../../util/uuid";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { noteFirstSignIn } from "../firstSignIn";
 import { callerKey } from "./founding";
-import { errorNameOf } from "./legalBodies";
 
 const NONCE_TTL_MS = 600_000; // 10 min
-
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** The answer to a wallet that left its account (its latest row ended as `retired`, `recovery` or
  *  `screening`): it no longer signs in, and no account is opened for it. One sentence for the
@@ -53,10 +51,11 @@ export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDep
     // the new accounts' limiter; one retired from its account is refused before any token is
     // taken and before anything is written; any other is a new account, one token of its
     // network's bucket (`newAccountLimiter`), and with none left nothing is written.
+    const caller = callerKey(c.req.header("x-forwarded-for"));
     const admit = () => {
       if (deps.accounts.findByCurrentWallet(address) !== undefined) return;
       if (deps.accounts.isRetired(address)) throw new AuthError(RETIRED);
-      if (!deps.newAccountLimiter(callerKey(c.req.header("x-forwarded-for")))) {
+      if (!deps.newAccountLimiter(caller)) {
         // Counted, never named: no address, wallet or network in the line.
         opsLog("new_account_limited", {});
         throw new ApiError("rate_limited", 429, "Too many new accounts from this network");
@@ -72,33 +71,14 @@ export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDep
       signedIn = await founderSignInCheck(deps.founder, {
         address,
         subOrganizationId,
+        callerKey: caller,
         admit,
         open,
       });
     const at = now();
     if ("refused" in signedIn) throw new AuthError(RETIRED);
     const { accountId } = signedIn.account;
-    // The funnel's first stage, once the account is known: its first sign-in, kept for good (a
-    // later one writes nothing). A record that fails never fails the sign-in, and its ops line
-    // names the error only, never the account.
-    //
-    // Where the access list is required, an account none of whose wallets is on it signs in all
-    // the same but is not noted: one ops line, with no address, counts it instead; once listed,
-    // its next sign-in notes it. A list that cannot be read notes nothing, and never fails the
-    // sign-in either: its own line, `access_list_unreadable`, names the error only, so the
-    // operator looks at the list.
-    let listed: boolean | undefined;
-    try {
-      listed = accessView(deps.access, accountId).listed;
-    } catch (e) {
-      opsLog("access_list_unreadable", { errorName: errorNameOf(e) });
-    }
-    try {
-      if (listed === false) opsLog("sign_in_not_listed", {});
-      else if (listed === true) deps.tenantFirstSeen?.recordFirstSeen(accountId, at);
-    } catch (e) {
-      opsLog("tenant_first_seen_failed", { errorName: errorNameOf(e) });
-    }
+    noteFirstSignIn(deps, accountId, at);
     const { token, expiresAt } = await openSession(
       deps,
       { accountId, wallet: address },

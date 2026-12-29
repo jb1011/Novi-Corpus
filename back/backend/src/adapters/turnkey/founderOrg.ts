@@ -80,11 +80,21 @@ export interface FounderOrg {
 }
 
 /** An answer this module does not accept, in its own words: they name our ids and counts only. Any
- *  other error comes from the SDK or the network, and its text is not to be shown or logged. */
+ *  other error comes from the SDK or the network, and its text is not to be shown or logged; the
+ *  same holds for the `cause` this one may keep. */
 export class FounderOrgError extends Error {
-  constructor(message: string) {
-    super(message);
+  /** The account Turnkey had just made when a creation failed: it exists, and is handed to nobody. */
+  readonly subOrganizationId: string | undefined;
+  /** Why that account is not clean, when that is what failed. */
+  readonly reasons: readonly LoginReason[] | undefined;
+  constructor(
+    message: string,
+    about: ErrorOptions & { subOrganizationId?: string; reasons?: readonly LoginReason[] } = {},
+  ) {
+    super(message, "cause" in about ? { cause: about.cause } : undefined);
     this.name = "FounderOrgError";
+    this.subOrganizationId = about.subOrganizationId;
+    this.reasons = about.reasons;
   }
 }
 
@@ -139,7 +149,8 @@ function pageOf<T>(list: readonly T[] | undefined, what: string, org: string): r
  *
  * The account is answered as Turnkey holds it, read back, and only when it is clean. Throws
  * `FounderOrgRefusedError` only when Turnkey refused the passkey. After any other error the account
- * may exist, and `findFounderOrganizations` tells.
+ * may exist, and `findFounderOrganizations` tells; one that names a `subOrganizationId` says it
+ * does.
  */
 export async function createFounderOrganization(
   c: FounderClient,
@@ -197,6 +208,35 @@ export async function createFounderOrganization(
   if (status !== "ACTIVITY_STATUS_COMPLETED")
     throw new FounderOrgError(`Turnkey has not finished making the account: ${status}`);
 
+  const subOrganizationId = made.subOrganizationId;
+  try {
+    return await readMade(c, made, p);
+  } catch (err) {
+    if (err instanceof FounderOrgError)
+      throw new FounderOrgError(err.message, {
+        subOrganizationId,
+        reasons: err.reasons,
+        cause: err,
+      });
+    const why =
+      err instanceof TurnkeyRequestError
+        ? `Turnkey's error code ${err.code}`
+        : err instanceof Error
+          ? err.name
+          : "unknown";
+    throw new FounderOrgError(`The new account could not be read back: ${why}`, {
+      subOrganizationId,
+      cause: err,
+    });
+  }
+}
+
+/** The account a creation just made, read back and compared with what was asked for. */
+async function readMade(
+  c: FounderClient,
+  made: Answer<"createSubOrganization">,
+  p: { passkey: GuardianPasskey; keySlots: number },
+): Promise<FounderOrg> {
   const id = made.subOrganizationId;
   const addresses = new Set(made.wallet?.addresses.map((address) => address.toLowerCase()));
   if (made.wallet?.addresses.length !== p.keySlots || addresses.size !== p.keySlots)
@@ -214,13 +254,15 @@ export async function createFounderOrganization(
     throw new FounderOrgError(
       `The new account ${id} does not read back with the addresses it was made with`,
     );
-  if (org.credentialIds.length !== 1 || org.credentialIds[0] !== attestation.credentialId)
+  if (org.credentialIds.length !== 1 || org.credentialIds[0] !== p.passkey.attestation.credentialId)
     throw new FounderOrgError(`The new account ${id} does not read back with its one passkey`);
   if (org.keysKnownOutside)
     throw new FounderOrgError(`The new account ${id} has a wallet marked as known outside Turnkey`);
   const state = await founderLoginState(c, org);
   if (!state.clean)
-    throw new FounderOrgError(`The new account ${id} is not clean: ${state.reasons.join(", ")}`);
+    throw new FounderOrgError(`The new account ${id} is not clean: ${state.reasons.join(", ")}`, {
+      reasons: state.reasons,
+    });
   return org;
 }
 

@@ -10,6 +10,8 @@ import { newAccountLimiter } from "../../src/auth/accountLimiter";
 import { verifySession } from "../../src/auth/session";
 import { READ_LIMIT_MS } from "../../src/founder/turnkeyLimits";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { type CriticalAlerts, buildCriticalAlerts } from "../../src/observability/criticalAlerts";
+import { opsLog, setOpsLineTap } from "../../src/observability/opsLog";
 import { withKeyedLock } from "../../src/payments/keyedMutex";
 import { JWT_SECRET } from "../helpers/accounts";
 import {
@@ -29,6 +31,7 @@ beforeEach(() => {
   h = founderHarness();
 });
 afterEach(() => {
+  setOpsLineTap(undefined);
   vi.useRealTimers();
   h.close();
 });
@@ -42,8 +45,9 @@ const PROVIDER_CHANGED = [403, "sign_in_provider_changed"];
 const UNAVAILABLE = [503, "sign_in_check_unavailable"];
 
 /** The critical lines of a refused sign-in: one, with these reasons and this organization, and no
- *  address anywhere in the lines. */
-function expectCritical(reasons: string[], subOrganizationId: string, ...addresses: string[]) {
+ *  address anywhere in the lines. An organization that only the caller names is said to be so. */
+function expectCritical(reasons: string[], id: string, ...addresses: string[]) {
+  const claimed = reasons.includes("not_ours");
   expect(h.linesOf("founder_sign_in_provider_changed")).toEqual([
     {
       opslog: "founder_sign_in_provider_changed",
@@ -51,7 +55,7 @@ function expectCritical(reasons: string[], subOrganizationId: string, ...address
       level: "error",
       severity: "CRITICAL",
       reasons,
-      subOrganizationId,
+      ...(claimed ? { claimedOrganizationId: id } : { subOrganizationId: id }),
     },
   ]);
   const text = JSON.stringify(h.lines).toLowerCase();
@@ -64,6 +68,7 @@ async function unfinished() {
   const passkey = passkeyFor(await h.challenge(code));
   const { accessList } = h.founder;
   h.founder.accessList = {
+    find: () => undefined,
     add: () => {
       throw new Error("disk full");
     },
@@ -189,6 +194,97 @@ describe("a founder whose sign-in is ready", () => {
     const { org } = await h.signUp();
     org.exported = true;
     expect((await h.signIn(org.keys[0]!)).status).toBe(200);
+  });
+});
+
+describe("a founder whose account was closed", () => {
+  const close = (accountId: string) => {
+    h.clock.ms += 1;
+    h.db
+      .prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?")
+      .run(h.clock.ms, accountId);
+  };
+  const join = (accountId: string, wallet: string) =>
+    h.db
+      .prepare(
+        `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+         VALUES (?, ?, 'statement', ?)`,
+      )
+      .run(accountId, wallet, h.clock.ms);
+
+  test("their first wallet is refused, with or without the id, before a token or Turnkey, and opens no second account", async () => {
+    const { org, reply } = await h.signUp();
+    close(reply.body.accountId);
+    const sessions = h.count("auth_sessions");
+    h.turnkey.asked.length = 0;
+    const taken = vi.fn(() => true);
+    h.limiter.take = taken;
+    for (const more of [{}, { subOrganizationId: org.id }]) {
+      h.lines.length = 0;
+      expect(refusedAs(await h.signIn(org.keys[0]!, more))).toEqual(PROVIDER_CHANGED);
+      expectCritical(["account_closed"], org.id, org.keys[0]!.address);
+    }
+    expect([h.count("accounts"), h.count("auth_sessions")]).toEqual([1, sessions]);
+    expect(h.turnkey.asked).toEqual([]);
+    expect(taken).not.toHaveBeenCalled();
+  });
+
+  test("closed while Turnkey was asked: no account is opened either", async () => {
+    const { org, reply } = await h.signUp();
+    h.turnkey.over.getPolicies = async () => {
+      close(reply.body.accountId);
+      return { policies: [] };
+    };
+    expect(refusedAs(await h.signIn(org.keys[0]!))).toEqual(PROVIDER_CHANGED);
+    expect(h.count("accounts")).toBe(1);
+  });
+
+  test("an open account that holds the wallet now lets it in, and the login is still checked", async () => {
+    const { org, reply } = await h.signUp();
+    const other = await h.signIn(newKey());
+    close(reply.body.accountId);
+    join(other.body.accountId, org.keys[0]!.address);
+    const signedIn = await h.signIn(org.keys[0]!);
+    expect([signedIn.status, signedIn.body.accountId]).toEqual([200, other.body.accountId]);
+    org.features = ["FEATURE_NAME_SMS_AUTH"];
+    expect(refusedAs(await h.signIn(org.keys[0]!))).toEqual(PROVIDER_CHANGED);
+  });
+
+  test("a wallet retired from its account is told so, as any other", async () => {
+    const { org } = await h.signUp();
+    h.db
+      .prepare("UPDATE account_wallets SET ended_at = ?, end_reason = 'screening'")
+      .run(h.clock.ms + 1);
+    const reply = await h.signIn(org.keys[0]!);
+    expect([reply.status, reply.body.error.message]).toEqual([
+      401,
+      expect.stringMatching(/retired/),
+    ]);
+    expect(h.linesOf("founder_sign_in_provider_changed")).toEqual([]);
+  });
+
+  test("finished meanwhile on an account other than the one this session would open: refused", async () => {
+    for (const held of [false, true]) {
+      const { org } = await unfinished();
+      const more = { subOrganizationId: org.id };
+      let once = true;
+      h.turnkey.over.getPolicies = async () => {
+        if (once) {
+          once = false;
+          // Another sign-in finishes it, and its account is closed. Then the wallet joins one more.
+          const first = await h.signIn(org.keys[0]!, more);
+          close(first.body.accountId);
+          if (held) join((await h.signIn(newKey())).body.accountId, org.keys[0]!.address);
+          h.lines.length = 0;
+        }
+        return { policies: [] };
+      };
+      const accounts = h.count("accounts") + (held ? 2 : 1);
+      expect(refusedAs(await h.signIn(org.keys[0]!, more)), String(held)).toEqual(PROVIDER_CHANGED);
+      expectCritical(["account_closed"], org.id, org.keys[0]!.address);
+      expect(h.count("accounts")).toBe(accounts);
+      h.turnkey.over.getPolicies = undefined;
+    }
   });
 });
 
@@ -396,6 +492,7 @@ describe("a founder whose sign-in was not finished", () => {
     const { org } = await unfinished();
     const { accessList } = h.founder;
     h.founder.accessList = {
+      find: () => undefined,
       add: () => {
         throw new Error("disk full");
       },
@@ -406,6 +503,8 @@ describe("a founder whose sign-in was not finished", () => {
     expect(h.linesOf("founder_sign_in_unfinished")).toEqual([
       expect.objectContaining({ level: "warn", subOrganizationId: org.id }),
     ]);
+    // A fault that passes is no alert.
+    expect(h.linesOf("founder_sign_in_blocked")).toEqual([]);
     h.founder.accessList = accessList;
     expect((await h.signIn(org.keys[0]!, more)).status).toBe(200);
     expectFinished(org);
@@ -457,6 +556,169 @@ describe("a founder whose sign-in was not finished", () => {
     expect(refusedAs(await h.signIn(org.keys[0]!))).toEqual(UNAVAILABLE);
     nothingOpened();
     expect(h.sign_ins()).toEqual([expect.objectContaining({ state: "noted" })]);
+  });
+});
+
+describe("a founder whose first wallet already has a plain account", () => {
+  /** The filter missed the wallet and the page sent no id, so it was opened as anybody's own. */
+  async function takenForAPlainWallet() {
+    const { code, org } = await unfinished();
+    h.turnkey.blind();
+    const plain = await h.signIn(org.keys[0]!);
+    expect(plain.status).toBe(200);
+    expect(h.sign_ins()[0]?.state).toBe("noted");
+    h.turnkey.asked.length = 0;
+    return { code, org, accountId: plain.body.accountId as string };
+  }
+
+  test("with the page's id the sign-up is finished on that account, and its login read and kept", async () => {
+    const { org, accountId } = await takenForAPlainWallet();
+    const more = { subOrganizationId: org.id };
+    const signedIn = await h.signIn(org.keys[0]!, more);
+    expect([signedIn.status, signedIn.body.accountId]).toEqual([200, accountId]);
+    expect(h.turnkey.calls("getPolicies")).toBe(1);
+    expect(h.sign_ins()).toEqual([
+      expect.objectContaining({ state: "ready", account_id: accountId, login_clean: 1 }),
+    ]);
+    expect([h.count("accounts"), h.count("reserved_owner_wallets")]).toEqual([1, 4]);
+    expect(h.db.prepare("SELECT account_id FROM access_invites").pluck().get()).toBe(accountId);
+    expect(h.accessList.isListed(org.keys[0]!.address)).toBe(true);
+    org.features = ["FEATURE_NAME_SMS_AUTH"];
+    expect(refusedAs(await h.signIn(org.keys[0]!))).toEqual(PROVIDER_CHANGED);
+  });
+
+  test("another way in: refused, nothing finished, no session", async () => {
+    const { org } = await takenForAPlainWallet();
+    const sessions = h.count("auth_sessions");
+    org.features = ["FEATURE_NAME_SMS_AUTH"];
+    const reply = await h.signIn(org.keys[0]!, { subOrganizationId: org.id });
+    expect(refusedAs(reply)).toEqual(PROVIDER_CHANGED);
+    expect(h.sign_ins()[0]?.state).toBe("noted");
+    expect(h.count("auth_sessions")).toBe(sessions);
+  });
+
+  test("a wallet an operator took off the list stays off it: the sign-up is finished, and the founder meets the list's own refusal", async () => {
+    const { org, accountId } = await takenForAPlainWallet();
+    const address = org.keys[0]!.address;
+    const by = { address, operator: "op-b", osUser: "os-b", at: h.clock.ms };
+    h.accessList.add({ ...by, label: "pilot-z" });
+    h.accessList.remove({ ...by, reason: "left the pilot" });
+    const before = h.accessList.find(address);
+    h.lines.length = 0;
+    const signedIn = await h.signIn(org.keys[0]!, { subOrganizationId: org.id });
+    expect([signedIn.status, signedIn.body.accountId]).toEqual([200, accountId]);
+    expect(h.sign_ins()[0]?.state).toBe("ready");
+    expect(h.db.prepare("SELECT account_id FROM access_invites").pluck().get()).toBe(accountId);
+    expect(h.accessList.find(address)).toEqual(before);
+    expect(before?.removed).not.toBeNull();
+    expect(h.linesOf("sign_in_not_listed")).toHaveLength(1);
+    const headers = { authorization: `Bearer ${signedIn.body.token}` };
+    const door = await h.app.request("/api-keys", { method: "POST", headers });
+    expect([door.status, (await door.json()).error.code]).toEqual([403, "access_by_invitation"]);
+  });
+
+  test("an account's wallet and an id that is not ours: refused, no session, and nothing of the account changes", async () => {
+    const key = newKey();
+    expect((await h.signIn(key)).status).toBe(200);
+    const id = randomUUID();
+    expect(refusedAs(await h.signIn(key, { subOrganizationId: id }))).toEqual(PROVIDER_CHANGED);
+    expectCritical(["not_ours"], id, key.address);
+    expect([h.count("auth_sessions"), h.count("accounts")]).toEqual([1, 1]);
+    // Without an id it signs in as before.
+    expect((await h.signIn(key)).status).toBe(200);
+  });
+
+  test("somebody signed in who sends ids: ten a minute from one address reach Turnkey, and no more", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const key = newKey();
+    const ip = "198.51.100.9";
+    await h.signIn(key, { ip });
+    h.turnkey.asked.length = 0;
+    const statuses: number[] = [];
+    for (let i = 0; i < 15; i += 1)
+      statuses.push((await h.signIn(key, { ip, subOrganizationId: randomUUID() })).status);
+    expect(statuses).toEqual([...Array(10).fill(403), ...Array(5).fill(429)]);
+    expect(h.turnkey.asked).toHaveLength(10);
+    const last = await h.signIn(key, { ip, subOrganizationId: randomUUID() });
+    expect(refusedAs(last)).toEqual([429, "rate_limited"]);
+    expect((await h.signIn(key, { ip })).status).toBe(200);
+    // A bucket of its own: the sign-up of whoever shares the address is not held up.
+    expect((await h.askChallenge(h.invite(), ip)).status).toBe(200);
+    const elsewhere = { ip: "198.51.100.10", subOrganizationId: randomUUID() };
+    expect((await h.signIn(key, elsewhere)).status).toBe(403);
+    vi.setSystemTime(Date.now() + 6_100);
+    expect((await h.signIn(key, { ip, subOrganizationId: randomUUID() })).status).toBe(403);
+  });
+
+  test("a founder whose sign-in is ready takes none of those tokens, nor does an unknown wallet", async () => {
+    const { org } = await h.signUp();
+    h.founder.signInBucket = () => ({ take: () => false });
+    const more = { subOrganizationId: org.id };
+    expect((await h.signIn(org.keys[0]!, more)).status).toBe(200);
+    h.db
+      .prepare(
+        `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+         SELECT account_id, ?, 'statement', ? FROM accounts`,
+      )
+      .run(org.keys[1]!.address, h.clock.ms);
+    expect((await h.signIn(org.keys[1]!, more)).status).toBe(200);
+    expect(refusedAs(await h.signIn(newKey(), more))).toEqual(PROVIDER_CHANGED);
+  });
+});
+
+describe("a sign-up a rule of our tables does not let finish", () => {
+  test("is refused as before, and an operator hears of it in one critical line that names the account only", async () => {
+    const { org } = await unfinished();
+    // Its second wallet was opened as somebody's own, so it cannot be kept for a company.
+    h.turnkey.blind();
+    expect((await h.signIn(org.keys[1]!)).status).toBe(200);
+    h.lines.length = 0;
+    const reply = await h.signIn(org.keys[0]!, { subOrganizationId: org.id });
+    expect(refusedAs(reply)).toEqual(UNAVAILABLE);
+    expect(h.linesOf("founder_sign_in_blocked")).toEqual([
+      {
+        opslog: "founder_sign_in_blocked",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        subOrganizationId: org.id,
+      },
+    ]);
+    expect(h.linesOf("founder_sign_in_unfinished")).toHaveLength(1);
+    expect(h.sign_ins()[0]?.state).toBe("noted");
+    expect(h.count("accounts")).toBe(1);
+  });
+});
+
+describe("the alerts an operator gets", () => {
+  test("fifty ids a stranger makes up are one post, and a founder's alert and an unrelated one still go out", async () => {
+    const { org } = await h.signUp();
+    const posts: { rule: string; detail: Record<string, unknown> }[] = [];
+    const first = deferred<void>();
+    // Nothing leaves after the first post until every line is written, as when many come at once.
+    const alerts: CriticalAlerts = buildCriticalAlerts({
+      webhookUrl: "https://alerts.example",
+      source: "api testnet",
+      fetchImpl: async (_url, init) => {
+        posts.push(JSON.parse(init.body));
+        await first.promise;
+        return { ok: true, status: 204 };
+      },
+      sleep: async () => {},
+      deadline: () => new Promise(() => {}),
+    });
+    setOpsLineTap(alerts.tap);
+    for (let i = 0; i < 50; i += 1)
+      expect(refusedAs(await h.signIn(newKey(), { subOrganizationId: randomUUID() }))).toEqual(
+        PROVIDER_CHANGED,
+      );
+    org.features = ["FEATURE_NAME_SMS_AUTH"];
+    expect(refusedAs(await h.signIn(org.keys[0]!))).toEqual(PROVIDER_CHANGED);
+    opsLog("unrelated", { severity: "CRITICAL" });
+    first.resolve();
+    await alerts.idle();
+    const rule = "founder_sign_in_provider_changed";
+    expect(posts.map((post) => post.rule)).toEqual([rule, rule, "unrelated"]);
   });
 });
 

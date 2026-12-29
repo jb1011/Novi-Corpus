@@ -3,6 +3,7 @@ import type { Address } from "viem";
 import type { AccountId } from "../accounts/accountId";
 import {
   type FounderOrg,
+  FounderOrgError,
   FounderOrgRefusedError,
   SESSION_KEY_SECONDS,
   createFounderOrganization,
@@ -22,6 +23,7 @@ import {
 } from "./finishSignIn";
 import {
   CREATION_LIMIT_MS,
+  NoAnswerError,
   READ_LIMIT_MS,
   readTurnkey,
   toldOf,
@@ -37,8 +39,9 @@ import {
  * Every step may be the last one that is reached, and none is a dead end. The row of the passkey is
  * written before Turnkey is asked for anything, and it holds the invitation. Turnkey refuses the
  * passkey: the row goes, and the invitation is free at once. Nothing was made: the same post tries
- * again, or after ten minutes the invitation is given to another passkey. The account was made and
- * our rows were not: the founder's next sign-in finishes it (`signInCheck.ts`).
+ * again, two minutes after the last creation left, or after ten the invitation is given to another
+ * passkey. The account was made and our rows were not: the founder's next sign-in finishes it
+ * (`signInCheck.ts`).
  *
  * An account found at Turnkey is never handed out here. Whoever posts has not shown that they hold
  * its passkey; only an account made in this very request from their attestation shows it.
@@ -48,6 +51,9 @@ import {
  *  invitation from another one. */
 const CHALLENGE_LIFE_MS = 10 * 60_000;
 const UNFINISHED_HOLD_MS = 10 * 60_000;
+/** How long after a creation left us Turnkey's "none" is not believed: it may still be making the
+ *  account, or not show it yet. A second account for one passkey would close its login for good. */
+const CREATION_SETTLE_MS = 2 * 60_000;
 
 /** What a page needs to offer the sign-up. */
 export function founderConfig(deps: FounderDeps, guardianAccountsOffered: boolean) {
@@ -119,9 +125,10 @@ export async function giveChallenge(
 }
 
 /**
- * Takes the invitation from a passkey that was not finished within ten minutes, once Turnkey says it
- * holds no account for it. The row is kept: that answer rests on Turnkey's filter, and if the
- * account exists after all, its founder can still finish.
+ * Takes the invitation from a passkey that was not finished within ten minutes of its first post, or
+ * of the last creation sent for it, once Turnkey says it holds no account for it. The row is kept:
+ * that answer rests on Turnkey's filter, and if the account exists after all, its founder can still
+ * finish.
  */
 async function freeIfAbandoned(
   deps: FounderDeps,
@@ -129,12 +136,12 @@ async function freeIfAbandoned(
   invite: AccessInvite,
 ): Promise<void> {
   const holder = deps.signIns.holderOf(invite.codeHash);
-  if (holder === undefined || deps.now() - holder.notedAt < UNFINISHED_HOLD_MS) return;
+  if (holder === undefined || stillHolds(deps, holder)) return;
   const { credentialId } = holder;
   await withCredentialLock(credentialId, READ_LIMIT_MS, async () => {
-    // Read again: it may have been finished, forgotten or released while we waited.
+    // Read again: it may have been finished, forgotten, released or posted again while we waited.
     const row = deps.signIns.find(credentialId);
-    if (row?.state !== "noted" || row.releasedAt !== null) return;
+    if (row?.state !== "noted" || row.releasedAt !== null || stillHolds(deps, row)) return;
     const found = await readTurnkey(() =>
       findFounderOrganizations(faceId.client, faceId.organizationId, { credentialId }),
     );
@@ -143,6 +150,9 @@ async function freeIfAbandoned(
       opsLog("founder_invite_released", { level: "info" });
   });
 }
+
+const stillHolds = (deps: FounderDeps, row: FounderSignIn): boolean =>
+  deps.now() - Math.max(row.notedAt, row.creationSentAt ?? 0) < UNFINISHED_HOLD_MS;
 
 // ---------------------------------------------------------------------------------------------
 // The passkey
@@ -165,7 +175,8 @@ export interface FounderSignedUp {
 /**
  * Makes the founder's account from the passkey their browser just made, and answers what `open`
  * makes of it: the session. All of it is one passkey's turn, in this order: a ready row; the row
- * noted, or the same post again; Turnkey asked for the passkey; the account made; our rows.
+ * noted, or the same post again; Turnkey asked for the passkey; the account made, unless a creation
+ * left a moment ago; our rows.
  */
 export async function registerPasskey<T>(
   deps: FounderDeps,
@@ -181,10 +192,13 @@ export async function registerPasskey<T>(
     if (row === undefined) noteNew(deps, faceId, credentialId, p);
     else notedBefore(deps, faceId, row, p);
 
+    // Before Turnkey is asked: only an answer it began to give after the wait counts.
+    const settled = deps.now() - (row?.creationSentAt ?? 0) >= CREATION_SETTLE_MS;
     const found = await readTurnkey(() =>
       findFounderOrganizations(faceId.client, faceId.organizationId, { credentialId }),
     );
     if (found.length > 0) throw refusal("sign_in_exists", 409);
+    if (!settled) throw unavailable(new NoAnswerError("a creation for this passkey just left"));
 
     const org = await makeAccount(deps, faceId, credentialId, p.passkey, keep);
     const accountId = finishSignIn(deps, { credentialId }, org);
@@ -237,7 +251,8 @@ function noteNew(
     .immediate();
 }
 
-/** The same post again: no challenge is taken, and it must carry the row's own. */
+/** The same post again: no challenge is taken, and it must carry the row's own. It takes a token of
+ *  the challenge door's bucket, since each one asks Turnkey. */
 function notedBefore(
   deps: FounderDeps,
   faceId: FounderFaceId,
@@ -246,6 +261,7 @@ function notedBefore(
 ): void {
   if (p.passkey.challenge !== row.challenge) throw refusal("passkey_not_accepted", 400);
   assertMadeFor(faceId, p.passkey, row.challenge);
+  if (!deps.challengeBucket(p.callerKey).take()) throw refusal("rate_limited", 429);
   deps.db.transaction(() => takeInvitationBack(deps, row)).immediate();
 }
 
@@ -269,7 +285,7 @@ function assertMadeFor(faceId: FounderFaceId, passkey: GuardianPasskey, challeng
 /**
  * The account at Turnkey, made once. A creation that passed its limit keeps the passkey's turn
  * until it ends, so that no other is started beside it; what it made then is left for the founder's
- * next sign-in.
+ * next sign-in. When it leaves is written first, for a process that comes after this one.
  */
 async function makeAccount(
   deps: FounderDeps,
@@ -278,7 +294,11 @@ async function makeAccount(
   passkey: GuardianPasskey,
   keep: (unfinished: Promise<unknown>) => void,
 ): Promise<FounderOrg> {
+  if (!deps.signIns.creationSent(credentialId, deps.now()))
+    throw unavailable(new NoAnswerError("the passkey has no sign-up under way"));
   let late = false;
+  const unfinished = (subOrganizationId: string) =>
+    opsLog("founder_sign_in_unfinished", { level: "warn", subOrganizationId });
   const making = createFounderOrganization(faceId.client, {
     // The only name Turnkey is given for anything: it says nothing of anybody.
     name: randomBytes(12).toString("hex"),
@@ -288,14 +308,14 @@ async function makeAccount(
   keep(
     making.then(
       (org) => {
-        if (late)
-          opsLog("founder_sign_in_unfinished", {
-            level: "warn",
-            subOrganizationId: org.subOrganizationId,
-          });
+        if (late) unfinished(org.subOrganizationId);
       },
       (err) => {
-        if (late && err instanceof FounderOrgRefusedError) deps.signIns.forget(credentialId);
+        if (err instanceof FounderOrgError && err.reasons !== undefined) tellNotClean(err);
+        if (!late) return;
+        if (err instanceof FounderOrgRefusedError) deps.signIns.forget(credentialId);
+        else if (err instanceof FounderOrgError && err.subOrganizationId !== undefined)
+          unfinished(err.subOrganizationId);
       },
     ),
   );
@@ -309,4 +329,16 @@ async function makeAccount(
     opsLog("founder_passkey_refused", { level: "warn", ...toldOf(err) });
     throw refusal("passkey_not_accepted", 400);
   }
+}
+
+/** Turnkey made an account that something else than its passkey opens. One wrong default there does
+ *  it to every sign-up, so the account goes under a name that does not shape the alert: one an hour,
+ *  not one for each. */
+function tellNotClean(err: FounderOrgError): void {
+  opsLog("founder_account_not_clean", {
+    level: "error",
+    severity: "CRITICAL",
+    reasons: err.reasons,
+    madeOrganizationId: err.subOrganizationId,
+  });
 }

@@ -28,6 +28,8 @@ export interface FounderSignIn {
   notedAt: number;
   /** When it stopped holding its invitation; null while it holds it. */
   releasedAt: number | null;
+  /** When a request to make its account last left us; null until one did. */
+  creationSentAt: number | null;
   // The rest is null on a noted row, the login's check aside set on a ready one.
   accountId: AccountId | null;
   subOrganizationId: string | null;
@@ -75,6 +77,8 @@ export interface FounderSignInRepository {
   release(credentialId: string, at: number): boolean;
   /** A released row holds its invitation again. Throws when another row holds it. */
   takeBack(credentialId: string): boolean;
+  /** Keeps when a request to make the account leaves. False for a row that is not noted. */
+  creationSent(credentialId: string, at: number): boolean;
   /** Deletes a noted row. False for any other. */
   forget(credentialId: string): boolean;
   /** Noted to ready, once: false for a row that is not noted. The account was just found clean, so
@@ -93,6 +97,7 @@ interface Row {
   kept_on: KeptOn;
   noted_at: number;
   released_at: number | null;
+  creation_sent_at: number | null;
   account_id: string | null;
   sub_organization_id: string | null;
   user_id: string | null;
@@ -112,6 +117,7 @@ const toSignIn = (r: Row): FounderSignIn => ({
   keptOn: r.kept_on,
   notedAt: r.noted_at,
   releasedAt: r.released_at,
+  creationSentAt: r.creation_sent_at,
   accountId: r.account_id as AccountId | null,
   subOrganizationId: r.sub_organization_id,
   userId: r.user_id,
@@ -153,6 +159,10 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
       takeBack: db.prepare(
         `UPDATE founder_sign_ins SET released_at = NULL
           WHERE credential_id = ? AND state = 'noted' AND released_at IS NOT NULL`,
+      ),
+      creationSent: db.prepare(
+        `UPDATE founder_sign_ins SET creation_sent_at = ?
+          WHERE credential_id = ? AND state = 'noted'`,
       ),
       forget: db.prepare(
         "DELETE FROM founder_sign_ins WHERE credential_id = ? AND state = 'noted'",
@@ -213,6 +223,10 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
 
   takeBack(credentialId: string): boolean {
     return this.stmts.takeBack.run(credentialId).changes === 1;
+  }
+
+  creationSent(credentialId: string, at: number): boolean {
+    return this.stmts.creationSent.run(at, credentialId).changes === 1;
   }
 
   forget(credentialId: string): boolean {

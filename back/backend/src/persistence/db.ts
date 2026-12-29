@@ -3648,8 +3648,10 @@ const ACCOUNTS_OBJECTS: readonly string[] = [
  *    is deleted when it is taken. Never `webauthn_challenges`, whose column holds account ids.
  *  - `founder_sign_ins`: one row per passkey, by its credential id in one form (base64url without
  *    padding). `noted`: its account at Turnkey may exist or not, and the row holds the invitation
- *    until `released_at`; one row at most holds an invitation. `ready`: `account_id` signs in with
- *    `sign_in_wallet`, the first key of that Turnkey account. It moves from `noted` to `ready` once.
+ *    until `released_at`; one row at most holds an invitation. `creation_sent_at` is when a request
+ *    to make that account last left us, so that no other follows before it can be seen, by this
+ *    process or the next. `ready`: `account_id` signs in with `sign_in_wallet`, the first key of
+ *    that Turnkey account. It moves from `noted` to `ready` once.
  *    A `noted` row may be deleted, a `ready` one never. An account may hold several, made one after
  *    another. `kept_on` is what the browser said. `login_checked_at` and `login_clean` are the last
  *    look at whether that passkey is the only way in.
@@ -3698,6 +3700,7 @@ const FOUNDER_SIGN_INS_DDL = `
     kept_on             TEXT NOT NULL CHECK (kept_on IN ('password_manager', 'this_device')),
     noted_at            INTEGER NOT NULL CHECK (${sqlIsMillis("noted_at")}),
     released_at         INTEGER CHECK (released_at IS NULL OR (${sqlIsMillis("released_at")})),
+    creation_sent_at    INTEGER CHECK (creation_sent_at IS NULL OR (${sqlIsMillis("creation_sent_at")})),
     account_id          TEXT REFERENCES accounts(account_id)
       CHECK (account_id IS NULL OR (${sqlIsAccountId("account_id")})),
     sub_organization_id TEXT,
@@ -3792,6 +3795,7 @@ const FOUNDER_SIGN_INS_DDL = `
   CREATE TRIGGER IF NOT EXISTS trg_founder_sign_ins_born_noted
   BEFORE INSERT ON founder_sign_ins FOR EACH ROW
   WHEN NEW.state IS NOT 'noted' OR NEW.released_at IS NOT NULL
+    OR NEW.creation_sent_at IS NOT NULL
   BEGIN
     SELECT RAISE(ABORT, 'founder_sign_ins: a row is born noted');
   END;
@@ -3813,7 +3817,8 @@ const FOUNDER_SIGN_INS_DDL = `
         AND (OLD.state = 'noted'
           OR (NEW.state = 'ready' AND NEW.sub_organization_id IS OLD.sub_organization_id
             AND NEW.user_id IS OLD.user_id AND NEW.wallet_id IS OLD.wallet_id
-            AND NEW.sign_in_wallet IS OLD.sign_in_wallet AND NEW.ready_at IS OLD.ready_at)))
+            AND NEW.sign_in_wallet IS OLD.sign_in_wallet AND NEW.ready_at IS OLD.ready_at
+            AND NEW.creation_sent_at IS OLD.creation_sent_at)))
   BEGIN
     SELECT RAISE(ABORT, 'founder_sign_ins: a row moves once, from noted to ready');
   END;

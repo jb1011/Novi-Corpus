@@ -31,9 +31,12 @@ export class NoAnswerError extends Error {
 /** The error's name, for a line that must not carry its text. */
 export const nameOf = (err: unknown): string => (err instanceof Error ? err.name : "unknown");
 
-/** What a line may say of an error: our own words as they are; of any other its name, and Turnkey's
- *  code, since its text may quote an address or a passkey's id. Never the object, nor its cause. */
+/** What a line may say of an error: our own words as they are, with the account that was made when
+ *  there is one; of any other its name, and Turnkey's code, since its text may quote an address or a
+ *  passkey's id. Never the object, nor its cause. */
 export function toldOf(err: unknown): Record<string, unknown> {
+  if (err instanceof FounderOrgError && err.subOrganizationId !== undefined)
+    return { error: err.message, subOrganizationId: err.subOrganizationId };
   if (
     err instanceof NoAnswerError ||
     err instanceof FounderOrgError ||

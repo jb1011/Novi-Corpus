@@ -1,4 +1,5 @@
 import type { Address } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import {
   type FounderLoginState,
   type FounderOrg,
@@ -27,7 +28,8 @@ import {
  * taken for a plain wallet; and the founder's passkey is still the only way into their account.
  *
  * "We could not tell" is never a pass: no session, and nothing changes. A wallet of the founder's
- * own costs no call to Turnkey once an account holds it.
+ * own costs no call to Turnkey once an account holds it, unless the page says it signed in with Face
+ * ID.
  */
 
 /** Why an account at Turnkey is not the one that signed in, beside `LoginReason`. */
@@ -39,38 +41,52 @@ type Mismatch =
   /** Its keys may be held outside Turnkey. */
   | "wallet_known_outside"
   /** Not exactly one of its passkeys was noted by our sign-up, or it signs in to another account. */
-  | "no_sign_up";
+  | "no_sign_up"
+  /** The account it signs in to was closed, and the wallet is not that of another one of ours. */
+  | "account_closed";
+
+/** The organization a line names. Only one that Turnkey said is ours has the first name, which makes
+ *  an alert of its own (`criticalAlerts.ts`): whoever signs in can type any other. */
+type Named = { subOrganizationId: string } | { claimedOrganizationId: string };
 
 /** The refusal of a sign-in we cannot stand behind, with its critical line: our reasons and the
  *  organization's id, never an address. */
-function providerChanged(
-  subOrganizationId: string,
-  reasons: readonly (Mismatch | LoginReason)[],
-): ApiError {
+function providerChanged(named: Named, reasons: readonly (Mismatch | LoginReason)[]): ApiError {
   opsLog("founder_sign_in_provider_changed", {
     level: "error",
     severity: "CRITICAL",
     reasons,
-    subOrganizationId,
+    ...named,
   });
   return refusal("sign_in_provider_changed", 403);
 }
 
-/** Refuses a wallet kept for one of a founder's companies. One that joined its account's list signs
- *  in like any other, while an account holds it. */
-function refuseOwnerWallet(deps: FounderDeps, address: Address): void {
+/**
+ * Refuses, by our own rows, a wallet no account may be opened for: one kept for a founder's company,
+ * and the first wallet of a sign-in whose account was closed, which would else open a second one.
+ * While an account holds it, either signs in like any other. One retired from its account is left
+ * to the sign-in door, which has its own answer.
+ */
+function refuseByOurRows(deps: FounderDeps, address: Address): void {
+  const held = deps.accounts.findByCurrentWallet(address) !== undefined;
   if (
     deps.roles.roleOf(address) === "owner_wallet" ||
-    (deps.reserved.find(address) !== undefined &&
-      deps.accounts.findByCurrentWallet(address) === undefined)
+    (!held && deps.reserved.find(address) !== undefined)
   )
     throw refusal("owner_wallet_does_not_sign_in", 403);
+  const own = deps.signIns.findByWallet(address);
+  if (!held && own !== undefined && !deps.accounts.isRetired(address))
+    throw providerChanged({ subOrganizationId: own.subOrganizationId as string }, [
+      "account_closed",
+    ]);
 }
 
 /**
  * Answers what `open` answers, or refuses. `admit` is what the sign-in door asks of a wallet no
  * account holds, before anything leaves the server, so that nobody makes us call Turnkey without
- * limit. `open` runs in the same tick as the last look at the wallet's role.
+ * limit; a wallet an account holds, whose page names an organization none of our rows does, takes a
+ * token of `signInBucket` for the same reason. `open` runs in the same tick as the last look at our
+ * rows.
  */
 export async function founderSignInCheck<T>(
   deps: FounderDeps,
@@ -78,22 +94,33 @@ export async function founderSignInCheck<T>(
     address: Address;
     /** As the page sent it: a UUID in lower case. */
     subOrganizationId?: string;
+    callerKey: string;
     admit: () => void;
     open: () => T;
   },
 ): Promise<T> {
-  const { address } = p;
-  refuseOwnerWallet(deps, address);
+  const { address, subOrganizationId } = p;
+  refuseByOurRows(deps, address);
   p.admit();
-  let justChecked: string | undefined;
+  let finished: Finished | undefined;
   if (deps.accounts.findByCurrentWallet(address) === undefined)
-    justChecked = await finishIfBrokenOff(deps, address, p.subOrganizationId);
+    finished = await finishIfBrokenOff(deps, address, subOrganizationId);
+  else if (subOrganizationId !== undefined && signInBehind(deps, address) === undefined) {
+    if (!deps.signInBucket(p.callerKey).take()) throw refusal("rate_limited", 429);
+    finished = await finishIfBrokenOff(deps, address, subOrganizationId);
+  }
 
   const signIn = signInBehind(deps, address);
-  if (signIn !== undefined && signIn.subOrganizationId !== justChecked)
+  if (signIn !== undefined && signIn.subOrganizationId !== finished?.subOrganizationId)
     await assertLoginClean(deps, signIn);
 
-  refuseOwnerWallet(deps, address);
+  refuseByOurRows(deps, address);
+  // Finished by another request meanwhile, on an account that is not the one that holds it now.
+  if (
+    finished !== undefined &&
+    deps.accounts.findByCurrentWallet(address)?.accountId !== finished.accountId
+  )
+    throw providerChanged({ subOrganizationId: finished.subOrganizationId }, ["account_closed"]);
   return p.open();
 }
 
@@ -116,17 +143,23 @@ function face(deps: FounderDeps): FounderFaceId {
 // A sign-up that broke off
 // ---------------------------------------------------------------------------------------------
 
+/** A sign-up that is ready now: its organization, whose login was just read, and the account. */
+interface Finished {
+  subOrganizationId: string;
+  accountId: AccountId;
+}
+
 /**
- * A wallet no account holds. The page that signed in with Face ID sends its organization's id, and
- * the account is read by it; without one, Turnkey is asked for the wallet, and a wallet it does not
- * know is a plain one. An account that is this wallet's in every respect is finished; any other is
- * refused. Answers the id of the organization it finished, whose login it has just read.
+ * A wallet none of our sign-ins names. The page that signed in with Face ID sends its organization's
+ * id, and the account at Turnkey is read by it; without one, Turnkey is asked for the wallet, and a
+ * wallet it does not know is a plain one. An account that is this wallet's in every respect is
+ * finished, on the account of ours that holds the wallet if there is one; any other is refused.
  */
 async function finishIfBrokenOff(
   deps: FounderDeps,
   address: Address,
   subOrganizationId: string | undefined,
-): Promise<string | undefined> {
+): Promise<Finished | undefined> {
   if (deps.faceId === undefined && subOrganizationId === undefined) return undefined;
   const { client, organizationId } = face(deps);
   const read = await readTurnkey(async () => {
@@ -138,9 +171,10 @@ async function finishIfBrokenOff(
   });
   if (read === undefined) {
     if (subOrganizationId === undefined) return undefined;
-    throw providerChanged(subOrganizationId, ["not_ours"]);
+    throw providerChanged({ claimedOrganizationId: subOrganizationId }, ["not_ours"]);
   }
   const { org, state } = read;
+  const { subOrganizationId: ours } = org;
   const noted = org.credentialIds.flatMap((id) => deps.signIns.find(id) ?? []);
   const reasons: (Mismatch | LoginReason)[] = [];
   if (org.keys[0]?.toLowerCase() !== address.toLowerCase()) reasons.push("another_wallet");
@@ -149,20 +183,17 @@ async function finishIfBrokenOff(
   if (!state.clean) reasons.push(...state.reasons);
   const [row] = noted;
   if (row === undefined || reasons.length > 0)
-    throw providerChanged(org.subOrganizationId, reasons);
+    throw providerChanged({ subOrganizationId: ours }, reasons);
   tellUnknownFeatures(org, state);
 
-  await withCredentialLock(row.credentialId, READ_LIMIT_MS, async () => {
+  const accountId = await withCredentialLock(row.credentialId, READ_LIMIT_MS, async () => {
     const now = deps.signIns.find(row.credentialId);
     // Gone, or finished meanwhile for another account that holds the same passkey.
-    if (
-      now === undefined ||
-      (now.state === "ready" && now.subOrganizationId !== org.subOrganizationId)
-    )
-      throw providerChanged(org.subOrganizationId, ["no_sign_up"]);
-    finishSignIn(deps, now, org);
+    if (now === undefined || (now.state === "ready" && now.subOrganizationId !== ours))
+      throw providerChanged({ subOrganizationId: ours }, ["no_sign_up"]);
+    return finishSignIn(deps, now, org);
   });
-  return org.subOrganizationId;
+  return { subOrganizationId: ours, accountId };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -178,7 +209,8 @@ async function assertLoginClean(deps: FounderDeps, signIn: FounderSignIn): Promi
   };
   const state = await readTurnkey(() => founderLoginState(client, org));
   deps.signIns.recordLogin(org.subOrganizationId, { at: deps.now(), clean: state.clean });
-  if (!state.clean) throw providerChanged(org.subOrganizationId, state.reasons);
+  if (!state.clean)
+    throw providerChanged({ subOrganizationId: org.subOrganizationId }, state.reasons);
   tellUnknownFeatures(org, state);
 }
 

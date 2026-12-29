@@ -40,12 +40,15 @@ export interface FounderDeps {
   reserved: ReservedOwnerWalletRepository;
   roles: AddressRoles;
   accounts: AccountRepository;
-  accessList: Pick<AccessListRepository, "add">;
+  accessList: Pick<AccessListRepository, "add" | "find">;
   /** An invitation is asked for: the access list is required. */
   invitationRequired: boolean;
   /** The sign-in door's own limiter of new accounts. */
   newAccountLimiter: (callerKey: string) => boolean;
+  /** Asked for each challenge, and for each post of a passkey that was posted before. */
   challengeBucket: (callerKey: string) => Pick<TokenBucket, "take">;
+  /** Asked when a wallet an account holds signs in with an organization our rows do not name. */
+  signInBucket: (callerKey: string) => Pick<TokenBucket, "take">;
   /** Absent, Face ID is not offered, and a founder who signs in with it cannot be checked. */
   faceId?: FounderFaceId;
   now: () => number;
@@ -70,10 +73,13 @@ export function takeInvitationBack(deps: FounderDeps, row: FounderSignIn): void 
  * clean, not known outside, and proven to be this passkey's: made by this very request, or signed
  * for by its first key. In one transaction: the account of `keys[0]`, the row, the other keys kept
  * as owner wallets, the invitation used, and `keys[0]` on the access list as the invitation says.
- * A row that is ready for that wallet is a success, and nothing changes.
+ * A row that is ready for that wallet is a success, and nothing changes. A wallet an operator took
+ * off the list stays off it: only an operator puts it back.
  *
  * `invite_used` when a released row cannot have its invitation back. Any other failure leaves the
  * row as it was, for the founder's next sign-in: one warning line, and `sign_in_check_unavailable`.
+ * One that a rule of the tables caused comes back at each sign-in until somebody looks: a critical
+ * line too.
  */
 export function finishSignIn(
   deps: FounderDeps,
@@ -89,9 +95,19 @@ export function finishSignIn(
       subOrganizationId: org.subOrganizationId,
       errorName: nameOf(err),
     });
+    if (isRuleOfTables(err))
+      opsLog("founder_sign_in_blocked", {
+        level: "error",
+        severity: "CRITICAL",
+        subOrganizationId: org.subOrganizationId,
+      });
     throw refusal("sign_in_check_unavailable", 503);
   }
 }
+
+/** A CHECK, a unique index or a trigger refused the write, and will again. */
+const isRuleOfTables = (err: unknown): boolean =>
+  String((err as { code?: unknown } | null)?.code).startsWith("SQLITE_CONSTRAINT");
 
 function finish(deps: FounderDeps, credentialId: string, org: FounderOrg): AccountId {
   const [signInWallet, ...ownerWallets] = org.keys;
@@ -120,13 +136,14 @@ function finish(deps: FounderDeps, credentialId: string, org: FounderOrg): Accou
     const invite = deps.invites.find(row.inviteHash);
     if (invite === undefined || !deps.invites.use(row.inviteHash, accountId, at))
       throw new Error("access_invites: the invitation was not free");
-    deps.accessList.add({
-      address: signInWallet,
-      label: invite.label,
-      at,
-      operator: invite.createdBy,
-      osUser: invite.createdOsUser,
-    });
+    if (!deps.accessList.find(signInWallet)?.removed)
+      deps.accessList.add({
+        address: signInWallet,
+        label: invite.label,
+        at,
+        operator: invite.createdBy,
+        osUser: invite.createdOsUser,
+      });
   }
   return accountId;
 }

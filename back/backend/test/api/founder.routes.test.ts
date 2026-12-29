@@ -60,10 +60,31 @@ describe("the sign-up through its doors", () => {
   test("201, and the session it answers is one the other doors take", async () => {
     const { reply } = await h.signUp();
     expect(reply.status).toBe(201);
-    const listed = await h.get("/passkeys", reply.body.token);
-    // The door behind the session is reached: this app holds no passkey store, so it fails there.
-    expect(listed.status).toBe(500);
-    expect((await h.get("/passkeys", `${reply.body.token}x`)).status).toBe(401);
+    const signOut = async (token: string) => {
+      const headers = { authorization: `Bearer ${token}` };
+      return (await h.app.request("/auth/sign-out", { method: "POST", headers })).status;
+    };
+    expect(await signOut(`${reply.body.token}x`)).toBe(401);
+    expect(await signOut(reply.body.token)).toBe(204);
+    // That door ended this very session.
+    expect(await signOut(reply.body.token)).toBe(401);
+  });
+
+  test("is the account's first sign-in, noted as at the sign-in door", async () => {
+    const at = h.clock.ms;
+    const { reply, org } = await h.signUp();
+    const seen = [{ account_id: reply.body.accountId, first_seen_at: at }];
+    expect(h.db.prepare("SELECT * FROM tenant_first_seen").all()).toEqual(seen);
+    h.clock.ms += 60_000;
+    expect((await h.signIn(org.keys[0]!)).status).toBe(200);
+    expect(h.db.prepare("SELECT * FROM tenant_first_seen").all()).toEqual(seen);
+    expect(h.linesOf("sign_in_not_listed")).toEqual([]);
+  });
+
+  test("a first sign-in that cannot be noted never fails the sign-up", async () => {
+    h.db.prepare("DROP TABLE tenant_first_seen").run();
+    expect((await h.signUp()).reply.status).toBe(201);
+    expect(h.linesOf("tenant_first_seen_failed")).toHaveLength(1);
   });
 
   test("the doors do not depend on the guardian accounts' check", async () => {

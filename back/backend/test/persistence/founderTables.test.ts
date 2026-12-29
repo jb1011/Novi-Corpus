@@ -204,6 +204,7 @@ describe("founder_sign_ins", () => {
       keptOn: "this_device",
       notedAt: T0,
       releasedAt: null,
+      creationSentAt: null,
       accountId: null,
       signInWallet: null,
     });
@@ -226,6 +227,15 @@ describe("founder_sign_ins", () => {
         )
         .run(keptOn, T0, releasedAt);
     expect(born("this_device", T0)).toThrow(/born noted/);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO founder_sign_ins
+             (credential_id, state, challenge, rp_id, kept_on, noted_at, creation_sent_at)
+           VALUES ('cred-3', 'noted', 'c', 'r', 'this_device', ?, ?)`,
+        )
+        .run(T0, T0),
+    ).toThrow(/born noted/);
     expect(born("a_friend", null)).toThrow(/CHECK/);
     born("password_manager", null)();
   });
@@ -266,6 +276,7 @@ describe("founder_sign_ins", () => {
       "user_id = 'other'",
       "wallet_id = 'other'",
       "ready_at = ready_at + 1",
+      `creation_sent_at = ${T0 + 5}`,
       "noted_at = noted_at + 1",
       "challenge = 'other'",
       "kept_on = 'password_manager'",
@@ -281,7 +292,18 @@ describe("founder_sign_ins", () => {
     expect(set("login_clean = NULL")).toThrow(/CHECK/);
   });
 
-  test("a noted row changes in nothing but its release", () => {
+  test("when its creations left is kept, the last one, in unix milliseconds and on a noted row only", () => {
+    note("cred-1");
+    expect(signIns.creationSent("cred-1", T0 + 5)).toBe(true);
+    expect(signIns.creationSent("cred-1", T0 + 6)).toBe(true);
+    expect(signIns.find("cred-1")?.creationSentAt).toBe(T0 + 6);
+    expect(() => signIns.creationSent("cred-1", 1_800_000_000)).toThrow(/CHECK/);
+    expect(signIns.creationSent("cred-9", T0)).toBe(false);
+    ready(0);
+    expect(signIns.creationSent("cred-0", T0 + 5)).toBe(false);
+  });
+
+  test("a noted row changes in nothing but its release and its last creation", () => {
     invite();
     invite(HASH_2);
     note("cred-1", HASH);

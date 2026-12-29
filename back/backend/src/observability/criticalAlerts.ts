@@ -64,8 +64,9 @@ const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped
  * the hour is posted, not counted under the first's. A party a filing is written for (`partyId`,
  * the party doors' line of an address not served) is its own alert too: a second Guardian's
  * address in a place not served inside the hour is posted, not counted under the first's. So is a
- * founder's account at the Face ID provider (`subOrganizationId`, the line of a sign-in refused
- * because it changed): a stranger who names an account of their own never hides a founder's.
+ * founder's account at the Face ID provider (`subOrganizationId`), and only once that provider has
+ * said it is one of ours: an id somebody only typed is `claimedOrganizationId` and shapes nothing,
+ * since a stranger with a new one each time would fill the queue and hide every other alert.
  */
 const KEY_ONLY_FIELDS = [
   "companyId",

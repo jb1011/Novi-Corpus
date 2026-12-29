@@ -17,8 +17,8 @@ import { READ_LIMIT_MS, toldOf, withinLimit } from "./turnkeyLimits";
  * sign in, and a founder who signed up with Face ID before is not let in unchecked.
  */
 
-/** Challenges one client address may ask for: ten at once, ten a minute. */
-const CHALLENGE_BURST = 10;
+/** What one client address may ask of each of the two buckets: ten at once, ten a minute. */
+const BURST = 10;
 
 export function founderDepsOf(
   db: Database.Database,
@@ -39,7 +39,8 @@ export function founderDepsOf(
     invites: new SqliteAccessInviteRepository(db),
     reserved: new SqliteReservedOwnerWalletRepository(db),
     roles: addressRolesOf(db, platform),
-    challengeBucket: bucketsByKey(CHALLENGE_BURST, CHALLENGE_BURST / 60),
+    challengeBucket: bucketsByKey(BURST, BURST / 60),
+    signInBucket: bucketsByKey(BURST, BURST / 60),
     now,
   };
 }

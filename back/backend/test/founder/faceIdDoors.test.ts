@@ -25,6 +25,8 @@ import {
 } from "../helpers/founderFakes";
 
 const MINUTE = 60_000;
+/** How long after a creation left another may not follow it. */
+const CREATION_WAIT = 2 * MINUTE;
 
 let h: FounderHarness;
 beforeEach(() => {
@@ -327,6 +329,31 @@ describe("a passkey that is not accepted", () => {
   });
 });
 
+describe("an account Turnkey makes that something else opens too", () => {
+  test("is handed to nobody, and says so in one critical line: the reasons, and the account under a name that shapes no alert", async () => {
+    h.turnkey.defaults.features = ["FEATURE_NAME_SMS_AUTH"];
+    const code = h.invite();
+    const passkey = passkeyFor(await h.challenge(code));
+    expect(refusedAs(await h.register(passkey, code))).toEqual([503, "sign_in_check_unavailable"]);
+    nothingOpened();
+    expect(h.sign_ins()).toEqual([expect.objectContaining({ state: "noted" })]);
+    const [id] = h.turnkey.orgs.keys();
+    expect(h.linesOf("founder_account_not_clean")).toEqual([
+      {
+        opslog: "founder_account_not_clean",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        reasons: ["login_feature_on"],
+        madeOrganizationId: id,
+      },
+    ]);
+    expect(h.linesOf("founder_check_unavailable")).toEqual([
+      expect.objectContaining({ level: "warn", subOrganizationId: id }),
+    ]);
+  });
+});
+
 describe("one passkey, one account", () => {
   test("two spellings of one id are one row", async () => {
     const bytes = Buffer.from([0xfb, 0xff, 0xfe, 0x01, 0x02, 0x03, 0x04]);
@@ -406,17 +433,124 @@ describe("one passkey, one account", () => {
 });
 
 describe("the same post again", () => {
-  test("Turnkey's answer was lost before it made anything: the post again makes the account", async () => {
+  /** A post whose creation left and was not answered: Turnkey may have made the account, or not. */
+  async function answerLost() {
     const code = h.invite();
     const passkey = passkeyFor(await h.challenge(code));
     h.turnkey.over.createSubOrganization = async () => {
       throw new TypeError(`fetch failed for ${passkey.attestation.credentialId}`);
     };
     expect(refusedAs(await h.register(passkey, code))).toEqual([503, "sign_in_check_unavailable"]);
-    expect(h.sign_ins()).toEqual([expect.objectContaining({ state: "noted", released_at: null })]);
-    expect(JSON.stringify(h.lines)).not.toContain(passkey.attestation.credentialId);
     h.turnkey.up();
+    return { code, passkey };
+  }
+
+  test("Turnkey's answer was lost before it made anything: at one minute nothing is sent, at three the post again makes the account", async () => {
+    const { code, passkey } = await answerLost();
+    const sentAt = h.clock.ms;
+    expect(h.sign_ins()).toEqual([
+      expect.objectContaining({ state: "noted", released_at: null, creation_sent_at: sentAt }),
+    ]);
+    expect(JSON.stringify(h.lines)).not.toContain(passkey.attestation.credentialId);
+    for (const wait of [MINUTE, CREATION_WAIT - 1]) {
+      h.clock.ms = sentAt + wait;
+      expect(refusedAs(await h.register(passkey, code))).toEqual([
+        503,
+        "sign_in_check_unavailable",
+      ]);
+    }
+    expect(h.turnkey.calls("createSubOrganization")).toBe(1);
+    expect(h.sign_ins()[0]?.creation_sent_at).toBe(sentAt);
+    h.clock.ms = sentAt + 3 * MINUTE;
     expect((await h.register(passkey, code)).status).toBe(201);
+    expect(h.sign_ins()[0]).toMatchObject({ state: "ready", creation_sent_at: h.clock.ms });
+  });
+
+  test("the account shows up while the post waits: it is never made twice", async () => {
+    const { code, passkey } = await answerLost();
+    // Made all the same, and the filter does not show it yet.
+    const org = h.turnkey.hold({ credentialIds: [passkey.attestation.credentialId] });
+    h.turnkey.blind();
+    h.clock.ms += MINUTE;
+    expect(refusedAs(await h.register(passkey, code))).toEqual([503, "sign_in_check_unavailable"]);
+    h.turnkey.up();
+    h.clock.ms += 2 * MINUTE;
+    expect(refusedAs(await h.register(passkey, code))).toEqual([409, "sign_in_exists"]);
+    expect(h.turnkey.calls("createSubOrganization")).toBe(1);
+    expect((await h.signIn(org.keys[0]!, { subOrganizationId: org.id })).status).toBe(200);
+  });
+
+  test("an answer the finder began to give before the two minutes were over does not count", async () => {
+    const { code, passkey } = await answerLost();
+    h.clock.ms += CREATION_WAIT - 1;
+    h.turnkey.over.getSubOrgIds = async () => {
+      h.clock.ms += 5_000;
+      return { organizationIds: [] };
+    };
+    expect(refusedAs(await h.register(passkey, code))).toEqual([503, "sign_in_check_unavailable"]);
+    expect(h.turnkey.calls("createSubOrganization")).toBe(1);
+  });
+
+  test("when a creation leaves is written before it leaves, and none leaves without it", async () => {
+    const code = h.invite();
+    const passkey = passkeyFor(await h.challenge(code));
+    const { signIns } = h.founder;
+    const seen: unknown[] = [];
+    h.turnkey.over.createSubOrganization = async () => {
+      seen.push(h.db.prepare("SELECT creation_sent_at FROM founder_sign_ins").pluck().get());
+      throw new TypeError("fetch failed");
+    };
+    h.founder.signIns = Object.assign(Object.create(signIns), { creationSent: () => false });
+    expect(refusedAs(await h.register(passkey, code))).toEqual([503, "sign_in_check_unavailable"]);
+    expect(seen).toEqual([]);
+    h.founder.signIns = signIns;
+    await h.register(passkey, code);
+    expect(seen).toEqual([h.clock.ms]);
+  });
+
+  test("the server stops while the creation is on its way: the one that comes back sends no other", async () => {
+    const code = h.invite();
+    const passkey = passkeyFor(await h.challenge(code));
+    const { credentialId } = passkey.attestation;
+    const creation = h.turnkey.holdCreation();
+    const cut = h.register(passkey, code);
+    await creation.called;
+    h.turnkey.up();
+
+    // New modules: no lock, no limiter and no promise of the first one is known to the second.
+    vi.resetModules();
+    const again = await import("../helpers/founderFakes");
+    const next = again.founderHarness({ after: h });
+    expect(refusedAs(await next.register(passkey, code))).toEqual([
+      503,
+      "sign_in_check_unavailable",
+    ]);
+    expect(h.turnkey.calls("createSubOrganization")).toBe(1);
+    // What the first one sent was made, and the filter shows it at last.
+    const org = h.turnkey.hold({ credentialIds: [credentialId] });
+    h.clock.ms += 3 * MINUTE;
+    expect(refusedAs(await next.register(passkey, code))).toEqual([409, "sign_in_exists"]);
+    expect((await next.signIn(org.keys[0]!, { subOrganizationId: org.id })).status).toBe(200);
+    expect(h.turnkey.calls("createSubOrganization")).toBe(1);
+    expect(h.count("accounts")).toBe(1);
+    creation.fail(new TypeError("fetch failed"));
+    await cut;
+  });
+
+  test("takes a token of the challenge door's bucket, and with none left nothing changes", async () => {
+    const { code, passkey } = await answerLost();
+    h.clock.ms += 11 * MINUTE;
+    await h.challenge(code);
+    const ip = "198.51.100.7";
+    for (let i = 0; i < 10; i += 1) await h.askChallenge(code, ip);
+    const [before, asked] = [h.sign_ins(), h.turnkey.asked.length];
+    expect(before[0]?.released_at).toBe(h.clock.ms);
+    expect(refusedAs(await h.register(passkey, code, { ip }))).toEqual([429, "rate_limited"]);
+    expect(h.sign_ins()).toEqual(before);
+    expect(h.turnkey.asked).toHaveLength(asked);
+    // The first post of a passkey takes none: it has the new accounts' limiter.
+    const first = passkeyFor(await h.challenge(code));
+    expect((await h.register(first, code, { ip })).status).toBe(201);
   });
 
   test("it carries the row's own challenge, in the post and in the client data", async () => {
@@ -445,6 +579,7 @@ describe("the same post again", () => {
     const passkey = passkeyFor(await h.challenge(code));
     const add = h.founder.accessList;
     h.founder.accessList = {
+      find: () => undefined,
       add: () => {
         throw new Error("disk full");
       },
@@ -485,6 +620,31 @@ describe("an invitation whose page was closed", () => {
     return { code, passkey };
   }
 
+  /** What a page that opens the invitation is answered when `meanwhile` happens after it saw who
+   *  holds it, while it waits for that passkey's turn; and how often Turnkey was asked since. */
+  async function openedMeanwhile(code: string, credentialId: string, meanwhile: () => void) {
+    const [held, begun, looked] = [deferred<void>(), deferred<void>(), deferred<void>()];
+    const turn = withKeyedLock(`founder-credential:${credentialId}`, () => {
+      begun.resolve();
+      return held.promise;
+    });
+    await begun.promise;
+    const { signIns } = h.founder;
+    const holderOf = signIns.holderOf.bind(signIns);
+    vi.spyOn(signIns, "holderOf").mockImplementationOnce((inviteHash) => {
+      looked.resolve();
+      return holderOf(inviteHash);
+    });
+    const opened = h.askChallenge(code);
+    await looked.promise;
+    meanwhile();
+    const asked = h.turnkey.asked.length;
+    held.resolve();
+    await turn;
+    const reply = refusedAs(await opened);
+    return { reply, asked: h.turnkey.asked.length - asked };
+  }
+
   test("at nine minutes it is held; at eleven a new passkey takes it over", async () => {
     const { code } = await closedBeforeTheAccount();
     h.clock.ms += 10 * MINUTE - 1;
@@ -497,6 +657,56 @@ describe("an invitation whose page was closed", () => {
     expect(h.sign_ins()[0]).toMatchObject({ state: "noted", released_at: h.clock.ms });
     expect((await h.register(passkey, code)).status).toBe(201);
     expect(h.linesOf("founder_invite_released")).toHaveLength(1);
+  });
+
+  test("the ten minutes count from the last creation sent: a second one holds the invitation again", async () => {
+    const { code, passkey } = await closedBeforeTheAccount();
+    h.clock.ms += 11 * MINUTE;
+    await h.challenge(code);
+    // The first passkey takes the invitation back, and its second creation is lost too.
+    h.turnkey.over.createSubOrganization = async () => {
+      throw new TypeError("fetch failed");
+    };
+    await h.register(passkey, code);
+    h.turnkey.up();
+    expect(h.turnkey.calls("createSubOrganization")).toBe(2);
+    const sentAt = h.clock.ms;
+    for (const wait of [1_000, 10 * MINUTE - 1]) {
+      h.clock.ms = sentAt + wait;
+      const asked = h.turnkey.asked.length;
+      expect(refusedAs(await h.askChallenge(code))).toEqual([409, "sign_in_not_finished"]);
+      expect(h.sign_ins()[0]?.released_at).toBeNull();
+      expect(h.turnkey.asked).toHaveLength(asked);
+    }
+    h.clock.ms = sentAt + 10 * MINUTE;
+    expect((await h.askChallenge(code)).status).toBe(200);
+  });
+
+  test("a creation sent while the page waits its turn counts too", async () => {
+    const { code, passkey } = await closedBeforeTheAccount();
+    h.clock.ms += 11 * MINUTE;
+    const { credentialId } = passkey.attestation;
+    const { reply, asked } = await openedMeanwhile(code, credentialId, () => {
+      h.founder.signIns.creationSent(credentialId, h.clock.ms);
+    });
+    expect(reply).toEqual([409, "sign_in_not_finished"]);
+    expect(h.sign_ins()[0]?.released_at).toBeNull();
+    expect(asked).toBe(0);
+  });
+
+  test("a post for which no creation ever left holds it for ten minutes as well", async () => {
+    const code = h.invite();
+    const passkey = passkeyFor(await h.challenge(code));
+    h.turnkey.down();
+    expect((await h.register(passkey, code)).status).toBe(503);
+    h.turnkey.up();
+    expect(h.sign_ins()[0]).toMatchObject({ state: "noted", creation_sent_at: null });
+    h.clock.ms += 10 * MINUTE - 1;
+    const asked = h.turnkey.asked.length;
+    expect(refusedAs(await h.askChallenge(code))).toEqual([409, "sign_in_not_finished"]);
+    expect(h.turnkey.asked).toHaveLength(asked);
+    h.clock.ms += 1;
+    expect((await h.askChallenge(code)).status).toBe(200);
   });
 
   test("not when Turnkey holds the first passkey", async () => {
@@ -532,20 +742,12 @@ describe("an invitation whose page was closed", () => {
     const { code, passkey } = await closedBeforeTheAccount();
     h.clock.ms += 11 * MINUTE;
     const { credentialId } = passkey.attestation;
-    const [held, begun] = [deferred<void>(), deferred<void>()];
-    const turn = withKeyedLock(`founder-credential:${credentialId}`, () => {
-      begun.resolve();
-      return held.promise;
+    const { reply, asked } = await openedMeanwhile(code, credentialId, () => {
+      const org = h.turnkey.hold({ credentialIds: [credentialId] });
+      finishSignIn(h.founder, { credentialId }, asRead(org));
     });
-    await begun.promise;
-    const opened = h.askChallenge(code);
-    const org = h.turnkey.hold({ credentialIds: [credentialId] });
-    finishSignIn(h.founder, { credentialId }, asRead(org));
-    const asked = h.turnkey.asked.length;
-    held.resolve();
-    await turn;
-    expect(refusedAs(await opened)).toEqual([403, "invite_used"]);
-    expect(h.turnkey.asked).toHaveLength(asked);
+    expect(reply).toEqual([403, "invite_used"]);
+    expect(asked).toBe(0);
   });
 
   test("a released row whose invitation was used, though no row holds it, cannot have it back", async () => {
@@ -731,10 +933,47 @@ describe("Turnkey answers late", () => {
     await second;
     vi.useRealTimers();
     creation.fail(new TypeError("fetch failed"));
-    // The lock is free again, and the same post makes the account.
+    // The lock is free again, and once the wait is over the same post makes the account.
+    h.clock.ms += CREATION_WAIT;
     expect((await h.register(passkey, code)).status).toBe(201);
     expect(h.turnkey.calls("createSubOrganization")).toBe(2);
     expect(h.linesOf("founder_sign_in_unfinished")).toEqual([]);
+  });
+
+  test("an account made whose read back is lost: the line names it, in time or late", async () => {
+    for (const late of [false, true]) {
+      h.lines.length = 0;
+      const code = h.invite();
+      const passkey = passkeyFor(await h.challenge(code));
+      const [asked, answer] = [deferred<void>(), deferred<never>()];
+      h.turnkey.over.getPolicies = () => {
+        asked.resolve();
+        return answer.promise;
+      };
+      if (late) holdTimers();
+      const posted = h.register(passkey, code);
+      await asked.promise;
+      if (late) {
+        await vi.advanceTimersByTimeAsync(CREATION_LIMIT_MS);
+        await posted;
+        vi.useRealTimers();
+      }
+      const lost = late ? h.lines.length : 0;
+      answer.reject(new TypeError(`fetch failed for ${passkey.attestation.credentialId}`));
+      expect(refusedAs(await posted)).toEqual([503, "sign_in_check_unavailable"]);
+      await vi.waitFor(() => expect(h.lines.length).toBeGreaterThan(lost));
+      expect(h.lines.slice(lost)).toEqual([
+        {
+          opslog: late ? "founder_sign_in_unfinished" : "founder_check_unavailable",
+          at: expect.any(String),
+          level: "warn",
+          subOrganizationId: [...h.turnkey.orgs.keys()].at(-1),
+          ...(late ? {} : { error: "The new account could not be read back: TypeError" }),
+        },
+      ]);
+      expect(JSON.stringify(h.lines)).not.toContain(passkey.attestation.credentialId);
+      h.turnkey.up();
+    }
   });
 
   test("a read that does not come back ends at its own limit, at both doors", async () => {

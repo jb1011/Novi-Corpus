@@ -365,6 +365,9 @@ describe("the creation", () => {
     ).client;
   };
 
+  const answering = (over: FounderClient["createSubOrganization"]) =>
+    fakeTurnkey({}, { over: { createSubOrganization: over } }).client;
+
   test("throws unless the answer holds as many different addresses as were asked for", async () => {
     const changes: Record<string, (addresses: string[]) => void> = {
       "one too few": (a) => a.pop(),
@@ -417,11 +420,29 @@ describe("the creation", () => {
       expect(failure).not.toBeInstanceOf(FounderOrgRefusedError);
       expect(failure.message).toContain(reason);
       expect(failure.message).not.toContain("example.com");
+      expect(failure).toMatchObject({ subOrganizationId: "made", reasons: [reason] });
     }
   });
 
-  const answering = (over: FounderClient["createSubOrganization"]) =>
-    fakeTurnkey({}, { over: { createSubOrganization: over } }).client;
+  test("whatever fails once the account is made carries its id, and nothing before that does", async () => {
+    const twoUsers = cleanOrg("made");
+    twoUsers.users.push({ ...twoUsers.users[0]!, userId: "another" });
+    const after = [
+      createdWith((made) => made.wallet!.addresses.pop()),
+      createdWith(() => {}, cleanOrg("made", { credentialId: "credential-2" })),
+      createdWith(() => {}, twoUsers),
+    ];
+    for (const client of after) {
+      const failure = await failureOf(create(client));
+      expect(failure).toBeInstanceOf(FounderOrgError);
+      expect(failure).toMatchObject({ subOrganizationId: "made", reasons: undefined });
+    }
+    const pending = answering(
+      async () =>
+        ({ activity: { status: "ACTIVITY_STATUS_PENDING" } }) as Answer<"createSubOrganization">,
+    );
+    expect(await failureOf(create(pending))).toMatchObject({ subOrganizationId: undefined });
+  });
 
   test("Turnkey refusing the passkey is an error of its own", async () => {
     const invalid = new TurnkeyRequestError({ code: 3, message: "bad attestation", details: null });
@@ -478,19 +499,24 @@ describe("the creation", () => {
     }
   });
 
-  test("a read lost after the creation is not a refusal either, whatever its code", async () => {
-    const lost = new TurnkeyRequestError({ code: 3, message: "no", details: null });
-    const turnkey = fakeTurnkey(
-      {},
-      {
-        over: {
-          getPolicies: async () => {
-            throw lost;
-          },
-        },
-      },
-    );
-    expect(await failureOf(create(turnkey.client))).toBe(lost);
+  test("a read lost after the creation is not a refusal either, whatever its code: it names the account, and what was lost by name and code only", async () => {
+    const told: [Error, string][] = [
+      [
+        new TurnkeyRequestError({ code: 3, message: "no for 0xabc", details: null }),
+        "Turnkey's error code 3",
+      ],
+      [new TypeError("fetch failed for 0xabc"), "TypeError"],
+    ];
+    for (const [lost, why] of told) {
+      const getPolicies = async () => {
+        throw lost;
+      };
+      const failure = await failureOf(create(fakeTurnkey({}, { over: { getPolicies } }).client));
+      expect(failure).toBeInstanceOf(FounderOrgError);
+      expect(failure).toMatchObject({ subOrganizationId: "made", reasons: undefined });
+      expect(failure.cause).toBe(lost);
+      expect(failure.message).toBe(`The new account could not be read back: ${why}`);
+    }
   });
 });
 

@@ -9,10 +9,12 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { TurnkeyRequestError } from "@turnkey/sdk-server";
+import type Database from "better-sqlite3";
 import type { Address } from "viem";
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { vi } from "vitest";
+import { accessDepsOf } from "../../src/access/access";
 import type { FounderClient } from "../../src/adapters/turnkey/founderOrg";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -21,6 +23,7 @@ import { founderDepsOf } from "../../src/founder/wiring";
 import { inviteCodeHash } from "../../src/persistence/accessInviteRepository";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { JWT_SECRET, sessionDepsOf } from "./accounts";
 
 export const FOUNDER_PARENT = "0f0f0f0f-0000-4000-8000-00000000000a";
@@ -67,6 +70,8 @@ export function fakeFounderTurnkey() {
   const asked: Call[] = [];
   const names: string[] = [];
   const over: Partial<FounderClient> = {};
+  /** The features Turnkey turns on by itself in each organization it makes. */
+  const defaults: { features: string[] } = { features: [] };
   const at = { seconds: "1700000000", nanos: "0" };
   const born = { createdAt: at, updatedAt: at };
 
@@ -97,6 +102,7 @@ export function fakeFounderTurnkey() {
       const org = hold({
         credentialIds: [passkey?.attestation.credentialId ?? ""],
         keys: Array.from({ length: input.wallet?.accounts.length ?? 0 }, newKey),
+        features: [...defaults.features],
       });
       return {
         activity: { status: "ACTIVITY_STATUS_COMPLETED" },
@@ -210,6 +216,7 @@ export function fakeFounderTurnkey() {
     orgs,
     asked,
     names,
+    defaults,
     over,
     hold,
     holdCreation,
@@ -266,6 +273,9 @@ export type FounderHarness = ReturnType<typeof founderHarness>;
  * The founder doors and the sign-in over an in-memory database. Unless told otherwise, the access
  * list is required, Face ID is configured with five keys, and every network may open accounts.
  * `clock.ms` is the server's time; `ip` in a call is the client address the proxy reports.
+ *
+ * With `after`, the server that comes back once the one of that harness stopped: the same
+ * database, Turnkey and clock, and nothing of what the process held.
  */
 export function founderHarness(
   p: {
@@ -274,12 +284,13 @@ export function founderHarness(
     doors?: boolean;
     platform?: Address[];
     newAccountLimiter?: (callerKey: string) => boolean;
+    after?: { db: Database.Database; clock: { ms: number }; turnkey: FakeFounderTurnkey };
   } = {},
 ) {
-  const db = openDatabase(":memory:");
+  const db = p.after?.db ?? openDatabase(":memory:");
   migrate(db);
-  const clock = { ms: Date.now() };
-  const turnkey = fakeFounderTurnkey();
+  const clock = p.after?.clock ?? { ms: Date.now() };
+  const turnkey = p.after?.turnkey ?? fakeFounderTurnkey();
   const stores = sessionDepsOf(db);
   const limiter = { take: p.newAccountLimiter ?? (() => true) };
   const newAccountLimiter = (callerKey: string) => limiter.take(callerKey);
@@ -314,6 +325,8 @@ export function founderHarness(
     now: () => clock.ms,
     ...stores,
     newAccountLimiter,
+    access: accessDepsOf(p.invitationRequired ?? true, accessList, stores.accounts),
+    tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     founder,
     ...(p.doors === false ? {} : { founderDoors: { guardianAccountsOffered: () => gate.offered } }),
   } as never);

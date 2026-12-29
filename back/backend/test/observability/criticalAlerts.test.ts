@@ -535,7 +535,7 @@ describe("the audit's round", () => {
       subOrganizationId,
     });
     const alerts = build();
-    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000a", "not_ours"));
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000a", "account_closed"));
     clock.now += 5 * MINUTE;
     alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000b", "login_feature_on"));
     alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000b", "login_feature_on"));
@@ -545,6 +545,24 @@ describe("the audit's round", () => {
       expect(p.body.detail).toEqual({});
       expect(JSON.stringify(p.body)).not.toMatch(/subOrganizationId|0b5e7c1a/);
     }
+  });
+
+  test("the organization a stranger names, and one that was just made wrong, are one alert an hour whatever their ids", async () => {
+    const alerts = build();
+    for (let i = 0; i < MAX_QUEUE + 10; i += 1) {
+      const id = `0b5e7c1a-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      const line = { level: "error", severity: "CRITICAL" };
+      alerts.tap("founder_sign_in_provider_changed", { ...line, claimedOrganizationId: id });
+      alerts.tap("founder_account_not_clean", { ...line, madeOrganizationId: id });
+    }
+    alerts.tap("unrelated", { severity: "CRITICAL" });
+    await alerts.idle();
+    expect(posts.map((p) => p.body.rule)).toEqual([
+      "founder_sign_in_provider_changed",
+      "founder_account_not_clean",
+      "unrelated",
+    ]);
+    expect(JSON.stringify(posts)).not.toContain("0b5e7c1a");
   });
 
   test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {

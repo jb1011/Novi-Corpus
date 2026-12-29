@@ -2164,6 +2164,7 @@ CREATE TABLE founder_sign_ins (
     kept_on             TEXT NOT NULL CHECK (kept_on IN ('password_manager', 'this_device')),
     noted_at            INTEGER NOT NULL CHECK (typeof(noted_at) = 'integer' AND noted_at BETWEEN 100000000000 AND 9007199254740991),
     released_at         INTEGER CHECK (released_at IS NULL OR (typeof(released_at) = 'integer' AND released_at BETWEEN 100000000000 AND 9007199254740991)),
+    creation_sent_at    INTEGER CHECK (creation_sent_at IS NULL OR (typeof(creation_sent_at) = 'integer' AND creation_sent_at BETWEEN 100000000000 AND 9007199254740991)),
     account_id          TEXT REFERENCES accounts(account_id)
       CHECK (account_id IS NULL OR (typeof(account_id) = 'text' AND length(CAST(account_id AS BLOB)) = length(account_id)
       AND ((length(account_id) = 42 AND substr(account_id, 1, 2) = '0x'
@@ -2263,6 +2264,7 @@ CREATE TRIGGER trg_founder_sign_ins_no_replace_by_update
 CREATE TRIGGER trg_founder_sign_ins_born_noted
   BEFORE INSERT ON founder_sign_ins FOR EACH ROW
   WHEN NEW.state IS NOT 'noted' OR NEW.released_at IS NOT NULL
+    OR NEW.creation_sent_at IS NOT NULL
   BEGIN
     SELECT RAISE(ABORT, 'founder_sign_ins: a row is born noted');
   END;
@@ -2284,7 +2286,8 @@ CREATE TRIGGER trg_founder_sign_ins_moves_once
         AND (OLD.state = 'noted'
           OR (NEW.state = 'ready' AND NEW.sub_organization_id IS OLD.sub_organization_id
             AND NEW.user_id IS OLD.user_id AND NEW.wallet_id IS OLD.wallet_id
-            AND NEW.sign_in_wallet IS OLD.sign_in_wallet AND NEW.ready_at IS OLD.ready_at)))
+            AND NEW.sign_in_wallet IS OLD.sign_in_wallet AND NEW.ready_at IS OLD.ready_at
+            AND NEW.creation_sent_at IS OLD.creation_sent_at)))
   BEGIN
     SELECT RAISE(ABORT, 'founder_sign_ins: a row moves once, from noted to ready');
   END;
@@ -2360,6 +2363,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798552092397');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798552092397');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798552092410');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798555497305');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798555497305');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798555497320');
