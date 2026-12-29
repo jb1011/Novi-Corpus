@@ -3,10 +3,12 @@
  * opened, and where a founder who comes back lands. Functions of the state and nothing else.
  */
 import {
+  DOES_MAX,
   SCREENS,
   applyEvent,
   charterKey,
   isFiled,
+  prefilled,
   type JourneyEvent,
   type JourneyState,
   type Screen,
@@ -55,13 +57,14 @@ export function isDone(state: JourneyState, screen: Screen): boolean {
     case "name":
       return state.agentName.trim() !== "";
     case "does":
-      return state.agentDoes.trim() !== "";
+      return state.agentDoes.trim() !== "" && state.agentDoes.trim().length <= DOES_MAX;
     case "may":
       return permissionsProblem(state.permissions) === null;
     case "save":
       return state.account !== null || state.saveLater;
     case "hasCompany":
-      return state.companyKind !== "";
+      // The way through for a company that already exists is not drawn yet.
+      return state.companyKind === "new";
     case "companyName":
       return nameProblems(state.companyNames).every((problem) => problem === null);
     case "companyDoes":
@@ -105,7 +108,7 @@ export function canOpen(state: JourneyState, screen: Screen): boolean {
 
 /** Moves to a screen, or stays where it is when that screen is not open. */
 export function goTo(state: JourneyState, screen: Screen): JourneyState {
-  return canOpen(state, screen) && screen !== state.screen ? { ...state, screen } : state;
+  return canOpen(state, screen) && screen !== state.screen ? prefilled({ ...state, screen }) : state;
 }
 
 export function goNext(state: JourneyState): JourneyState {

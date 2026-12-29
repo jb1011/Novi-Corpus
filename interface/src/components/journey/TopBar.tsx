@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { SCREENS, type Screen } from "@/lib/journey/state";
+import { SIGN_INS, type SampleSignIn } from "@/lib/journey/sampleServer";
+import { isDone } from "@/lib/journey/steps";
 import { PAGE, PREVIEW } from "@/lib/journey/words";
 import { MoonIcon, SunIcon } from "./icons";
 import type { JourneyActions } from "./useJourney";
@@ -69,6 +71,7 @@ export function TopBar({ journey }: { journey: JourneyActions }) {
 /** What stands in for Stripe, Wyoming and the agent, and a way to any screen. */
 function PreviewControls({ journey }: { journey: JourneyActions }) {
   const { state, controls } = journey;
+  const [signIn, setSignIn] = useState<SampleSignIn>("works");
   const [checkPasses, setCheckPasses] = useState(true);
   const [paymentPasses, setPaymentPasses] = useState(true);
   const paid = state.paymentReference !== null && !state.live;
@@ -92,6 +95,14 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
     <section id="j-preview" popover="auto" className="j-preview" aria-label={PREVIEW.heading}>
       <h2>{PREVIEW.heading}</h2>
       <p className="j-hint">{PREVIEW.note}</p>
+      <button
+        type="button"
+        className="j-ghost"
+        disabled={journey.busy || isDone(state, state.screen)}
+        onClick={journey.giveSample}
+      >
+        {PREVIEW.fill}
+      </button>
       <p className="j-label">{PREVIEW.jump}</p>
       <div className="j-chips">
         {SCREENS.map((screen: Screen) => (
@@ -103,6 +114,23 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
             onClick={() => journey.jump(screen)}
           >
             {PREVIEW.screens[screen]}
+          </button>
+        ))}
+      </div>
+      <div className="j-preview-row">
+        <span>{PREVIEW.signIn}</span>
+        {SIGN_INS.map((how) => (
+          <button
+            key={how}
+            type="button"
+            className="j-chip"
+            aria-pressed={signIn === how}
+            onClick={() => {
+              setSignIn(how);
+              controls.setNextSignIn(how);
+            }}
+          >
+            {PREVIEW.signIns[how]}
           </button>
         ))}
       </div>

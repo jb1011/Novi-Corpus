@@ -8,7 +8,20 @@ import {
   type JourneyState,
   type Screen,
 } from "./state";
-import { actsOn, needsPer30Days, needsPerAct, permissionsProblem, wholeDollars } from "./permissions";
+import {
+  HEAVY_ACTS,
+  type ActKey,
+  type GrantFormState,
+} from "@/lib/legalBody/grantForm";
+import {
+  actsOn,
+  calendarDay,
+  grantOf,
+  grantProblems,
+  needsPerAct,
+  sharedLimits,
+  wholeDollars,
+} from "./permissions";
 import { isStill } from "./steps";
 import { CARD } from "./words";
 
@@ -19,7 +32,8 @@ export type Card = {
   /** The name typed, or null while there is none. */
   name: string | null;
   does: string | null;
-  may: string | null;
+  /** The acts that are on, and the sentences about them. */
+  may: { acts: ActKey[]; terms: string[] } | null;
   company: { name: string; number: string | null } | null;
   checks: { check: CheckKey; passed: boolean }[];
   guardian: string;
@@ -40,6 +54,7 @@ const WRITES: Partial<Record<Screen, CardLine>> = {
   may: "may",
   hasCompany: "company",
   companyName: "company",
+  companyDoes: "company",
   person: "guardian",
   residence: "guardian",
   identity: "guardian",
@@ -62,19 +77,66 @@ export function groupDigits(amount: number): string {
   return String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-function mayLine(state: JourneyState): string | null {
-  const permissions = state.permissions;
-  const acts = actsOn(permissions);
-  if (acts.length === 0) return null;
-  const list = CARD.acts(acts);
-  // While an amount or a choice is still missing, the acts are said alone: half a limit is no limit.
-  if (permissionsProblem(permissions) !== null || !needsPerAct(permissions)) return list;
-  const perAct = groupDigits(wholeDollars(permissions.perAct)!);
-  const per30Days = needsPer30Days(permissions)
-    ? groupDigits(wholeDollars(permissions.per30Days)!)
-    : null;
-  return `${list} ${CARD.limits(perAct, per30Days, permissions.above === "guardian_signature")}`;
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+/** "2027-06-30" as "30 June 2027", the same on every machine. */
+export function dayInWords(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return `${date} ${MONTHS[month - 1]} ${year}`;
 }
+
+const amount = (typed: string): string => groupDigits(wholeDollars(typed)!);
+
+/** The sentences under the acts. While an amount or a choice is still missing there are none: half
+ *  a limit is no limit. */
+function termsOf(state: JourneyState, grant: GrantFormState): string[] {
+  if (grantProblems(grant).length > 0) return [];
+  const terms: string[] = [];
+  if (needsPerAct(state.permissions)) {
+    const shared = sharedLimits(grant);
+    terms.push(
+      shared === null
+        ? CARD.ownLimits
+        : CARD.limits(
+            groupDigits(shared.perAct),
+            shared.per30Days === null ? null : groupDigits(shared.per30Days),
+            shared.above === "guardian_signature",
+          ),
+    );
+  }
+  for (const act of HEAVY_ACTS)
+    if (grant.heavyActs[act].mode === "alone")
+      terms.push(CARD.heavyAlone(act, amount(grant.heavyActs[act].perAct)));
+  const signed = HEAVY_ACTS.filter((act) => grant.heavyActs[act].mode === "guardian_signature");
+  if (signed.length > 0) terms.push(CARD.heavySigned(signed));
+  if (grant.counterparties === "active_legal_body") terms.push(CARD.onlyLegalBodies);
+  if (grant.ends === "date") terms.push(CARD.until(dayInWords(calendarDay(grant.endsOn)!)));
+  return terms;
+}
+
+function mayOf(state: JourneyState): Card["may"] {
+  const acts = actsOn(state.permissions);
+  const terms = termsOf(state, grantOf(state.permissions));
+  return acts.length === 0 && terms.length === 0 ? null : { acts, terms };
+}
+
+/** The same as one text. */
+export const mayText = (may: Card["may"]): string =>
+  may === null
+    ? ""
+    : [...may.acts.map((act, i) => CARD.act(act, i, may.acts.length)), ...may.terms].join(" ");
 
 export function cardOf(state: JourneyState): Card {
   const passed = CHECKS.filter((check) => state.checks[check] === "passed").length;
@@ -90,7 +152,7 @@ export function cardOf(state: JourneyState): Card {
   return {
     name: state.agentName.trim() || null,
     does: state.agentDoes.trim() || null,
-    may: mayLine(state),
+    may: mayOf(state),
     company:
       state.filedName !== null
         ? { name: state.filedName, number: state.filingNumber }

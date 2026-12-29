@@ -4,7 +4,7 @@ import { nameProblems, purposeProblem } from "./company";
 import { permissionsProblem } from "./permissions";
 import { isFiled, type JourneyState, type Screen } from "./state";
 import { isDone } from "./steps";
-import { LOCKS } from "./words";
+import { LOCKS, MAY } from "./words";
 
 export function lockOf(state: JourneyState, screen: Screen = state.screen): string | null {
   if (isDone(state, screen)) return null;
@@ -12,15 +12,17 @@ export function lockOf(state: JourneyState, screen: Screen = state.screen): stri
     case "name":
       return LOCKS.name;
     case "does":
-      return LOCKS.does;
+      return state.agentDoes.trim() === "" ? LOCKS.does : LOCKS.doesTooLong;
     case "may": {
-      const problem = permissionsProblem(state.permissions);
-      return problem === null ? null : LOCKS.may[problem];
+      const found = permissionsProblem(state.permissions);
+      if (found === null) return null;
+      const says = LOCKS.may[found.problem];
+      return found.line === null ? says : LOCKS.onLine(MAY.names[found.line], says);
     }
     case "save":
       return LOCKS.save;
     case "hasCompany":
-      return LOCKS.hasCompany;
+      return state.companyKind === "existing" ? LOCKS.existing : LOCKS.hasCompany;
     case "companyName": {
       const problems = nameProblems(state.companyNames);
       const at = problems.findIndex((problem) => problem !== null);

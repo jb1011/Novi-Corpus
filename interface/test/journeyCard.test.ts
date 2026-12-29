@@ -1,6 +1,6 @@
 /** The card and the agent's mark: what is on them is true, and nothing more. */
 import { describe, expect, test } from "vitest";
-import { cardOf, groupDigits } from "@/lib/journey/card";
+import { cardOf, dayInWords, groupDigits, mayText } from "@/lib/journey/card";
 import {
   BAND_LINES,
   RING_LINES,
@@ -11,9 +11,11 @@ import {
   pathData,
   ringLines,
 } from "@/lib/journey/mark";
+import { fullFromShort } from "@/lib/journey/permissions";
 import { journeyAt } from "@/lib/journey/samples";
 import { SCREENS, applyEvent, newJourney } from "@/lib/journey/state";
 import { isStill } from "@/lib/journey/steps";
+import type { GrantFormState } from "@/lib/legalBody/grantForm";
 
 describe("the card", () => {
   test("starts as an outline", () => {
@@ -24,13 +26,47 @@ describe("the card", () => {
   });
 
   test("says what the agent may do, and its limits once they are whole", () => {
-    expect(cardOf(journeyAt("save")).may).toBe(
+    expect(mayText(cardOf(journeyAt("save")).may)).toBe(
       "Provide its services, accept jobs, send invoices, receive payments, buy. " +
         "Up to 500 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
     );
     const half = journeyAt("save");
     const card = cardOf({ ...half, permissions: { ...half.permissions, above: "" } });
-    expect(card.may).toBe("Provide its services, accept jobs, send invoices, receive payments, buy.");
+    expect(mayText(card.may)).toBe(
+      "Provide its services, accept jobs, send invoices, receive payments, buy.",
+    );
+  });
+
+  test("says what the full form adds, line by line", () => {
+    const state = journeyAt("save");
+    const full = fullFromShort(state.permissions);
+    const having = (more: Partial<GrantFormState>) =>
+      cardOf({ ...state, permissions: { ...state.permissions, full: { ...full, ...more } } }).may
+        ?.terms;
+    expect(having({})).toEqual([
+      "Up to 500 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
+    ]);
+    expect(having({ acts: { ...full.acts, buy: { ...full.acts.buy, perAct: "50" } } })).toEqual([
+      "Each act has its own limit.",
+    ]);
+    expect(
+      having({
+        heavyActs: {
+          ...full.heavyActs,
+          employ: { mode: "guardian_signature", perAct: "" },
+          borrow: { mode: "alone", perAct: "1,000" },
+        },
+        counterparties: "active_legal_body",
+        ends: "date",
+        endsOn: "2999-6-30",
+      })?.slice(1),
+    ).toEqual([
+      "Borrow, up to 1,000 US dollars per act.",
+      "Only with your signature: employ.",
+      "Only with a party whose own legal body is active.",
+      "Until 30 June 2999.",
+    ]);
+    expect(dayInWords("2027-01-05")).toBe("5 January 2027");
   });
 
   test("the company goes from its first name to its filed name and number", () => {

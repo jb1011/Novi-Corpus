@@ -2,7 +2,8 @@
  *  comes back lands. */
 import { describe, expect, test } from "vitest";
 import { lockOf } from "@/lib/journey/locks";
-import { journeyAt, sampleAnswer } from "@/lib/journey/samples";
+import { fullFromShort } from "@/lib/journey/permissions";
+import { journeyAt, sampleAnswer, typedBefore } from "@/lib/journey/samples";
 import {
   SCREENS,
   applyEvent,
@@ -75,6 +76,66 @@ describe("saving", () => {
     expect(canOpen(built, "person")).toBe(false);
     expect(stepIn(built, "you").state).toEqual({ kind: "notYet", after: "save" });
     expect(goNext(after(built, "built")).screen).toBe("person");
+  });
+});
+
+describe("the sign-in", () => {
+  test("another address makes another account, and another kit", () => {
+    const kept = after(journeyAt("kit"), "kit");
+    const left = applyEvent(kept, { type: "accountLeft" });
+    expect([left.account, left.kitKept]).toEqual([null, false]);
+    expect(canOpen(left, "person")).toBe(false);
+    const paid = after(journeyAt("checkout"), "checkout");
+    expect(applyEvent(paid, { type: "accountLeft" })).toBe(paid);
+  });
+});
+
+describe("the company step", () => {
+  test("a company that already exists is not drawn yet, and says so", () => {
+    const state = applyEvent(journeyAt("hasCompany"), { type: "companyKind", value: "existing" });
+    expect(lockOf(state)).toBe(LOCKS.existing);
+    expect(goNext(state).screen).toBe("hasCompany");
+  });
+
+  test("the purpose starts from what the agent does, until the founder writes their own", () => {
+    const names = after(journeyAt("companyName"), "companyName");
+    const arrived = goNext({ ...names, agentDoes: " Sells maps " });
+    expect(arrived.companyPurpose).toBe("Sells maps");
+    const own = applyEvent(arrived, { type: "companyDoes", purpose: "Maps", industry: "" });
+    expect(goNext(goTo(own, "companyName")).companyPurpose).toBe("Maps");
+  });
+
+  test("a jump keeps what was typed before the screen, and nothing after it", () => {
+    const typed = { ...journeyAt("live"), agentName: "Mercury", companyPurpose: "Maps" };
+    const jumped = typedBefore("companyName", typed);
+    expect([jumped.agentName, jumped.companyPurpose]).toEqual(["Mercury", ""]);
+    expect(jumped.paymentReference).toBeNull();
+    expect(typedBefore("may", typed).permissions).toEqual(newJourney().permissions);
+  });
+});
+
+describe("what the agent may do", () => {
+  test("the full form says which line holds the founder", () => {
+    const state = after(journeyAt("may"), "may");
+    const full = fullFromShort(state.permissions);
+    const wrong = {
+      ...state,
+      permissions: {
+        ...state.permissions,
+        full: { ...full, acts: { ...full.acts, buy: { ...full.acts.buy, perAct: "" } } },
+      },
+    };
+    expect(lockOf(wrong)).toBe("Buy: give the amount per act, in whole US dollars.");
+  });
+
+  test("opening the full form without changing a thing does not change the Charter", () => {
+    const read = after(journeyAt("review"), "review");
+    const { permissions } = read;
+    const opened = applyEvent(read, {
+      type: "permissions",
+      value: { ...permissions, full: fullFromShort(permissions) },
+    });
+    expect(lockOf(opened)).toBeNull();
   });
 });
 

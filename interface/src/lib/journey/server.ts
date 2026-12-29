@@ -10,7 +10,7 @@
  * them does) and the founder's sign-in itself.
  */
 import type { Permissions } from "./permissions";
-import type { Account, CheckKey, FilingStage, PayMethod, SignInWay } from "./state";
+import type { Account, CheckKey, FilingStage, JourneyState, PayMethod } from "./state";
 
 /** What the founder prepared before paying. */
 export type Draft = {
@@ -22,10 +22,26 @@ export type Draft = {
   companyIndustry: string;
 };
 
+export const draftOf = (state: JourneyState): Draft => ({
+  agentName: state.agentName,
+  agentDoes: state.agentDoes,
+  permissions: state.permissions,
+  companyNames: state.companyNames,
+  companyPurpose: state.companyPurpose,
+  companyIndustry: state.companyIndustry,
+});
+
+/** A Face ID founder types an invitation code. A founder's own wallet types none: its address is
+ *  on the list or it is not. */
+export type SignInRequest =
+  | { way: "faceId"; invitation: string }
+  | { way: "wallet"; address: string };
 export type SignInResult =
   | { kind: "signedIn"; account: Account }
   /** The beta opens by invitation. What the founder made stays. */
-  | { kind: "notInvited" };
+  | { kind: "notInvited" }
+  /** The founder closed the device's or the wallet's own window. */
+  | { kind: "cancelled" };
 
 export type CheckReading = "running" | "passed" | "failed";
 export type PaymentReading =
@@ -40,9 +56,10 @@ export type ApprovalStage = "adopting" | "linking" | "creating" | "pointing" | "
 export type ReadBack = { account: boolean; legalBody: boolean; identity: boolean };
 
 export interface JourneyServer {
-  /** `invitation` is the code a Face ID founder types; a founder's own wallet is on the list or not. */
-  signIn(way: SignInWay, invitation: string): Promise<SignInResult>;
+  signIn(request: SignInRequest): Promise<SignInResult>;
   saveDraft(draft: Draft): Promise<void>;
+  /** The industries a company can be filed under, as the filing service names them. */
+  readIndustries(): Promise<readonly string[]>;
 
   startCheck(check: CheckKey): Promise<void>;
   readCheck(check: CheckKey): Promise<CheckReading>;

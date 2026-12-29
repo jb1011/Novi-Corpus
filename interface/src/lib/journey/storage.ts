@@ -5,7 +5,15 @@
  * `KEPT` is the whole list. A field that is not on it is not saved, and no personal field and no
  * word of the recovery kit is ever in the state this reads from.
  */
-import { ACT_LINES, ABOVE_VALUES } from "@/lib/legalBody/grantForm";
+import {
+  ABOVE_VALUES,
+  ACT_LINES,
+  COUNTERPARTY_VALUES,
+  HEAVY_ACTS,
+  HEAVY_MODES,
+  emptyGrantFormState,
+  type GrantFormState,
+} from "@/lib/legalBody/grantForm";
 import { emptyPermissions, type Permissions } from "./permissions";
 import {
   CHECKS,
@@ -18,7 +26,7 @@ import {
 import { landing } from "./steps";
 
 export const STORAGE_NAME = "novi-journey-preview";
-const VERSION = 1;
+const VERSION = 2;
 
 export const KEPT = [
   "screen",
@@ -70,7 +78,32 @@ function readPermissions(v: unknown): Permissions | null {
   const { perAct, per30Days, above } = v;
   if (!isText(perAct) || !isText(per30Days)) return null;
   if (above !== "" && !oneOf(ABOVE_VALUES, above)) return null;
-  return { ...permissions, perAct, per30Days, above };
+  const full = v.full === null ? null : readFull(v.full);
+  if (full === undefined) return null;
+  return { ...permissions, perAct, per30Days, above, full };
+}
+
+/** The full form as it was left, or undefined when it is not one. */
+function readFull(v: unknown): GrantFormState | undefined {
+  if (!isFields(v) || !isFields(v.acts) || !isFields(v.heavyActs)) return undefined;
+  const grant = emptyGrantFormState();
+  for (const { key } of ACT_LINES) {
+    const line = v.acts[key];
+    if (!isFields(line)) return undefined;
+    const { allowed, perAct, per30Days, above } = line;
+    if (!isFlag(allowed) || !isText(perAct) || !isText(per30Days)) return undefined;
+    if (above !== "" && !oneOf(ABOVE_VALUES, above)) return undefined;
+    grant.acts[key] = { allowed, perAct, per30Days, above };
+  }
+  for (const act of HEAVY_ACTS) {
+    const line = v.heavyActs[act];
+    if (!isFields(line) || !oneOf(HEAVY_MODES, line.mode) || !isText(line.perAct)) return undefined;
+    grant.heavyActs[act] = { mode: line.mode, perAct: line.perAct };
+  }
+  const { counterparties, ends, endsOn } = v;
+  if (counterparties !== "" && !oneOf(COUNTERPARTY_VALUES, counterparties)) return undefined;
+  if (!oneOf(["", "none", "date"], ends) || !isText(endsOn)) return undefined;
+  return { ...grant, counterparties, ends, endsOn };
 }
 
 function readAccount(v: unknown): JourneyState["account"] | undefined {
@@ -78,7 +111,8 @@ function readAccount(v: unknown): JourneyState["account"] | undefined {
   if (!isFields(v) || !oneOf(["faceId", "wallet"], v.way)) return undefined;
   const keptOn = v.keptOn;
   if (keptOn !== null && !oneOf(["passwordManager", "thisDevice"], keptOn)) return undefined;
-  return { way: v.way, keptOn };
+  if (!isTextOrNull(v.address)) return undefined;
+  return { way: v.way, keptOn, address: v.address };
 }
 
 /** A saved journey, read as untrusted text: the journey on the screen it lands on, or null when

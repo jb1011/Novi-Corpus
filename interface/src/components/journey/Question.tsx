@@ -68,7 +68,7 @@ export function Question({
             )}
           </p>
         )}
-        <h1 data-part tabIndex={-1}>
+        <h1 id="j-question-title" data-part tabIndex={-1}>
           {title(names)}
         </h1>
         {line && (

@@ -9,7 +9,7 @@
  * them and nowhere else, so nothing that saves this object can save them.
  */
 import type { Permissions } from "./permissions";
-import { emptyPermissions } from "./permissions";
+import { emptyPermissions, grantJson } from "./permissions";
 
 /** Every screen of the main line, in order. */
 export const SCREENS = [
@@ -44,7 +44,9 @@ export type CheckState = "todo" | "passed" | "failed";
 export type SignInWay = "faceId" | "wallet";
 /** Where a Face ID sign-in is kept. Known only once it is made. */
 export type KeptOn = "passwordManager" | "thisDevice";
-export type Account = { way: SignInWay; keptOn: KeptOn | null };
+/** `address` is the founder's own wallet, which signs in and later owns the account; null for a
+ *  Face ID sign-in. It is an address, public by nature, and never more than that. */
+export type Account = { way: SignInWay; keptOn: KeptOn | null; address: string | null };
 
 export type PayMethod = "card" | "usdc";
 export type FilingStage = "none" | "paid" | "inProgress" | "filed" | "complete";
@@ -55,6 +57,9 @@ export const FILING_STAGES: readonly FilingStage[] = [
   "filed",
   "complete",
 ];
+
+/** The longest line about the agent. */
+export const DOES_MAX = 120;
 
 export type JourneyState = {
   screen: Screen;
@@ -116,7 +121,7 @@ export function charterKey(state: JourneyState): string {
   return JSON.stringify([
     state.agentName.trim(),
     state.agentDoes.trim(),
-    state.permissions,
+    grantJson(state.permissions),
     state.companyNames.map((name) => name.trim()),
   ]);
 }
@@ -126,6 +131,8 @@ export type JourneyEvent =
   | { type: "agentDoes"; value: string }
   | { type: "permissions"; value: Permissions }
   | { type: "signedIn"; account: Account }
+  /** The founder signs in with another address. */
+  | { type: "accountLeft" }
   | { type: "saveLater" }
   | { type: "companyKind"; value: "new" | "existing" }
   | { type: "companyNames"; value: readonly [string, string, string] }
@@ -153,6 +160,11 @@ export function applyEvent(state: JourneyState, event: JourneyEvent): JourneySta
       return { ...state, permissions: event.value };
     case "signedIn":
       return { ...state, account: event.account, saveLater: false };
+    case "accountLeft":
+      // The kit is made for an account's owner: another owner needs another kit.
+      return state.account === null || state.paymentReference !== null
+        ? state
+        : { ...state, account: null, kitKept: false };
     case "saveLater":
       return state.account === null ? { ...state, saveLater: true } : state;
     case "companyKind":
@@ -196,6 +208,14 @@ export function applyEvent(state: JourneyState, event: JourneyEvent): JourneySta
     case "live":
       return { ...state, live: true };
   }
+}
+
+/** The company's purpose starts from what the agent does, when the founder comes to it with none.
+ *  It is the one answer that is prepared for them, and it is theirs to change. */
+export function prefilled(state: JourneyState): JourneyState {
+  return state.screen === "companyDoes" && state.companyPurpose.trim() === ""
+    ? { ...state, companyPurpose: state.agentDoes.trim() }
+    : state;
 }
 
 /** Wyoming has filed the company: its name and number are known. */

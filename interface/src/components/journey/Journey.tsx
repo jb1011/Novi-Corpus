@@ -9,8 +9,15 @@ import { BodyCard, CardStrip, WhatIsPublic, leanTowards } from "./BodyCard";
 import { Backdrop } from "./Engraving";
 import { FoldedPath, Path } from "./Path";
 import { ArriveScreen } from "./screens/ArriveScreen";
+import { BuiltScreen } from "./screens/BuiltScreen";
+import { CompanyDoesScreen } from "./screens/CompanyDoesScreen";
+import { CompanyNameScreen } from "./screens/CompanyNameScreen";
+import { DoesScreen } from "./screens/DoesScreen";
 import { EmptyScreen } from "./screens/EmptyScreen";
+import { HasCompanyScreen } from "./screens/HasCompanyScreen";
+import { MayScreen } from "./screens/MayScreen";
 import { NameScreen } from "./screens/NameScreen";
+import { SaveScreen } from "./screens/SaveScreen";
 import { Sheet } from "./Sheet";
 import { Mover, Stage } from "./Stage";
 import { TopBar } from "./TopBar";
@@ -33,6 +40,20 @@ function ScreenOf({ journey }: { journey: JourneyActions }) {
       return <ArriveScreen journey={journey} />;
     case "name":
       return <NameScreen journey={journey} />;
+    case "does":
+      return <DoesScreen journey={journey} />;
+    case "may":
+      return <MayScreen journey={journey} />;
+    case "save":
+      return <SaveScreen journey={journey} />;
+    case "hasCompany":
+      return <HasCompanyScreen journey={journey} />;
+    case "companyName":
+      return <CompanyNameScreen journey={journey} />;
+    case "companyDoes":
+      return <CompanyDoesScreen journey={journey} />;
+    case "built":
+      return <BuiltScreen journey={journey} />;
     default:
       return <EmptyScreen journey={journey} />;
   }

@@ -2,11 +2,13 @@
  *  controls: the product itself proposes nothing. */
 import { filedNameOf } from "./company";
 import { emptyPermissions, type Permissions } from "./permissions";
+import type { FounderWallet } from "./wallets";
 import {
   CHECKS,
   SCREENS,
   applyEvent,
   newJourney,
+  prefilled,
   type Account,
   type JourneyEvent,
   type JourneyState,
@@ -19,9 +21,9 @@ export const SAMPLE = {
   agentDoes: "Books freight for small shippers",
   companyNames: ["Atlas Freight", "Atlas Shipping Desk", "Northline Freight"],
   companyPurpose: "Books freight for small shippers",
-  companyIndustry: "Freight transportation arrangement",
+  companyIndustry: "Freight transportation",
   invitation: "SAMPLE-CODE",
-  account: { way: "faceId", keptOn: "passwordManager" },
+  account: { way: "faceId", keptOn: "passwordManager", address: null },
   kitAddress: "0x0000000000000000000000000000000000005a3e",
   wallet: "0x0000000000000000000000000000000000005a4d",
   reference: "SAMPLE-0001",
@@ -35,6 +37,7 @@ export const SAMPLE = {
 export function samplePermissions(): Permissions {
   const permissions = emptyPermissions();
   return {
+    ...permissions,
     acts: {
       ...permissions.acts,
       provideServices: true,
@@ -48,6 +51,73 @@ export function samplePermissions(): Permissions {
     above: "guardian_signature",
   };
 }
+
+/** Labels of the filing service's own list, which has 821. The product serves the whole list. */
+export const SAMPLE_INDUSTRIES: readonly string[] = [
+  "Accounting",
+  "Advertising",
+  "Art and design",
+  "Business consulting",
+  "Call center",
+  "Coaching and consulting",
+  "Courier service",
+  "Customer service",
+  "Cyber security consulting",
+  "Data analysis",
+  "Data processing",
+  "Data science",
+  "Digital marketing",
+  "Education and training",
+  "Financial consulting",
+  "Freight",
+  "Freight broker",
+  "Freight transportation",
+  "Graphic design",
+  "Human resources consulting",
+  "Insurance agency",
+  "Internet sales",
+  "Legal services business",
+  "Management consulting",
+  "Marketing",
+  "Online marketplace",
+  "Payroll service",
+  "Procurement consulting",
+  "Publishing",
+  "Real estate agent",
+  "Research",
+  "Sales consulting",
+  "Scientific research",
+  "Software",
+  "Software consulting",
+  "Software development",
+  "Tax preparation",
+  "Technology consulting",
+  "Travel agency",
+  "Warehousing",
+  "Web design",
+];
+
+/** Three wallets a founder might hold. The last one is on no list. */
+export const SAMPLE_WALLETS: readonly (FounderWallet & { address: string; invited: boolean })[] = [
+  {
+    id: "one",
+    name: "Sample wallet",
+    address: "0x0000000000000000000000000000000000001a1e",
+    invited: true,
+  },
+  {
+    id: "two",
+    name: "Another sample wallet",
+    address: "0x0000000000000000000000000000000000002b2e",
+    invited: true,
+  },
+  {
+    id: "three",
+    name: "A sample wallet with no invitation",
+    address: "0x0000000000000000000000000000000000003c3e",
+    invited: false,
+  },
+];
 
 /** What answers each screen, in order. */
 const ANSWERS: Partial<Record<Screen, readonly JourneyEvent[]>> = {
@@ -93,5 +163,22 @@ export function journeyAt(screen: Screen, from: JourneyState = newJourney()): Jo
       isDone(soFar, earlier) ? soFar : sampleAnswer(earlier).reduce(applyEvent, soFar),
     from,
   );
-  return { ...state, screen };
+  return prefilled({ ...state, screen });
+}
+
+/** What the founder typed on the screens before `screen`, for a jump that keeps it. */
+const TYPED_ON: Partial<Record<Screen, readonly (keyof JourneyState)[]>> = {
+  name: ["agentName"],
+  does: ["agentDoes"],
+  may: ["permissions"],
+  save: ["account"],
+  hasCompany: ["companyKind"],
+  companyName: ["companyNames"],
+  companyDoes: ["companyPurpose", "companyIndustry"],
+};
+export function typedBefore(screen: Screen, state: JourneyState): JourneyState {
+  const kept = SCREENS.slice(0, SCREENS.indexOf(screen))
+    .flatMap((earlier) => TYPED_ON[earlier] ?? [])
+    .map((field) => [field, state[field]]);
+  return { ...newJourney(), ...Object.fromEntries(kept) };
 }

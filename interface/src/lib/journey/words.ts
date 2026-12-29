@@ -5,9 +5,10 @@
  * "your account", "DAO LLC", "Novi Corpus", limits that are declared and never enforced, and no
  * long dash. Legal texts are not here: they are served.
  */
-import type { ActKey } from "@/lib/legalBody/grantForm";
+import type { Above, ActKey, Counterparties, HeavyAct, HeavyMode } from "@/lib/legalBody/grantForm";
 import type { NameProblem, PurposeProblem } from "./company";
-import type { PermissionsProblem } from "./permissions";
+import type { PermissionsLine, PermissionsProblem } from "./permissions";
+import type { SampleSignIn } from "./sampleServer";
 import type { CheckKey, Screen } from "./state";
 import type { CardLine, CardStatus } from "./card";
 import type { Chapter, Step, WaitingOn } from "./steps";
@@ -32,6 +33,13 @@ const ACT_WORDS: Record<ActKey, string> = {
   buy: "buy",
   pay: "pay",
   engageContractor: "hire contractors",
+};
+
+const HEAVY_WORDS: Record<HeavyAct, string> = {
+  employ: "employ",
+  borrow: "borrow",
+  guarantee: "guarantee",
+  transferProperty: "transfer property",
 };
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
@@ -61,10 +69,19 @@ export const CARD = {
     company: "No company yet",
   },
   change: (line: string) => `Change: ${line}`,
-  acts: (acts: readonly ActKey[]) => `${capital(acts.map((act) => ACT_WORDS[act]).join(", "))}.`,
+  /** One act in the list, with the comma or the stop after it. */
+  act: (act: ActKey, at: number, of: number) =>
+    `${at === 0 ? capital(ACT_WORDS[act]) : ACT_WORDS[act]}${at === of - 1 ? "." : ","}`,
   limits: (perAct: string, per30Days: string | null, signed: boolean) =>
     `Up to ${perAct} US dollars per act${per30Days === null ? "" : `, ${per30Days} over thirty days`}. ` +
     (signed ? "Above that, with your signature." : "Nothing above that."),
+  ownLimits: "Each act has its own limit.",
+  heavyAlone: (act: HeavyAct, amount: string) =>
+    `${capital(HEAVY_WORDS[act])}, up to ${amount} US dollars per act.`,
+  heavySigned: (acts: readonly HeavyAct[]) =>
+    `Only with your signature: ${acts.map((act) => HEAVY_WORDS[act]).join(", ")}.`,
+  onlyLegalBodies: "Only with a party whose own legal body is active.",
+  until: (day: string) => `Until ${day}.`,
   guardian: (passed: number, of: number) =>
     passed === 0
       ? "Not confirmed yet"
@@ -182,7 +199,7 @@ export const QUESTIONS: Record<Screen, Question> = {
   name: { title: () => "What is your agent called?" },
   does: {
     title: ({ agent }) => `What does ${agentWord(agent)} do?`,
-    line: () => "One line, in your words.",
+    line: () => "One line, in your own words.",
   },
   may: {
     title: ({ agent }) => `What may ${agentWord(agent)} do on its own?`,
@@ -191,7 +208,7 @@ export const QUESTIONS: Record<Screen, Question> = {
   save: {
     title: ({ agent }) => `Save ${agentWord(agent)}.`,
     line: () =>
-      "One touch makes your account, so you can come back to what you just made. The beta opens by invitation.",
+      "Make your account in one touch, so you can come back to what you just made.",
   },
   hasCompany: {
     title: ({ agent }) => `Does ${agentWord(agent)} already have a company?`,
@@ -199,7 +216,7 @@ export const QUESTIONS: Record<Screen, Question> = {
   companyName: {
     title: () => "Name its company.",
     line: () =>
-      'Three names, in the order you prefer: the state may refuse one that is taken. "DAO LLC" is added at filing.',
+      "Three names, in the order you prefer. The state refuses a name that is taken, and then files the next one.",
   },
   companyDoes: {
     title: () => "What does the company do?",
@@ -278,6 +295,211 @@ export const NAME = {
   record: 'Its name goes on the public record, marked "given by the founder".',
 } as const;
 
+export const DOES = {
+  label: "What your agent does",
+  placeholder: "Books freight for small shippers",
+  ideasLead: "Or start from one of these",
+  ideas: [
+    "Books freight for small shippers",
+    "Answers support tickets",
+    "Writes and sells research reports",
+  ],
+  record: 'This line goes on the public record too, marked "given by the founder".',
+  left: (count: number) => `${count} left`,
+} as const;
+
+export const MAY = {
+  groups: {
+    work: { title: "Work and get paid", line: "" },
+    spend: { title: "Spend", line: "These also take a limit over thirty days." },
+  },
+  names: {
+    provideServices: "Provide its services",
+    acceptEngagement: "Accept jobs",
+    issueInvoice: "Send invoices",
+    receivePayment: "Receive payments",
+    buy: "Buy",
+    pay: "Pay",
+    engageContractor: "Hire a contractor",
+    employ: "Employ a person",
+    borrow: "Borrow",
+    guarantee: "Guarantee a debt",
+    transferProperty: "Transfer property",
+    counterparties: "Who it deals with",
+    ends: "Until when",
+  } satisfies Record<PermissionsLine, string>,
+  notes: {
+    provideServices: "Agree the terms of a service",
+    acceptEngagement: "Take on work it is offered",
+    issueInvoice: "In the company's name",
+    receivePayment: "To the one wallet you declare",
+    buy: "Goods or services",
+    pay: "What the company owes",
+    engageContractor: "For a piece of work",
+    employ: "Hire someone as staff",
+    borrow: "Money or anything else",
+    guarantee: "Answer for what someone else owes",
+    transferProperty: "Give up or pledge what the company owns",
+  } satisfies Record<ActKey | HeavyAct, string>,
+  neededForInvoices: "Needed for invoices",
+  limits: "Its limits",
+  upTo: "Up to",
+  perAct: (more: boolean) => `US dollars per act, on its own${more ? "," : "."}`,
+  andUpTo: "and up to",
+  per30Days: "US dollars over thirty days, for what it spends.",
+  perActLabel: "US dollars per act",
+  per30DaysLabel: "US dollars over thirty days",
+  linePerAct: "US dollars per act",
+  linePer30Days: "US dollars over thirty days",
+  amount: "amount",
+  aboveLead: "Above that",
+  above: {
+    guardian_signature: "Your signature beside its own",
+    not_allowed: "Not allowed",
+  } satisfies Record<Above, string>,
+  usdc: "One USDC counts as one US dollar.",
+  scale: {
+    alone: "On its own",
+    upTo: (amount: string) => `up to ${amount}`,
+    blank: "up to your limit",
+    guardian_signature: "With your signature",
+    not_allowed: "Not allowed",
+    open: "Above it: you choose",
+  },
+  onlyYou: (agent: string) =>
+    `${agentWordFirst(agent)} cannot change what it is allowed to do. Only you can.`,
+  narrow:
+    "You can narrow or remove any of this at any time. Allowing more later takes a new legal body.",
+  declared:
+    "These limits are declared: they are written on a record anyone can read. Nothing of Novi Corpus's stops the agent from going over them.",
+  shortLeaves:
+    "Left as they are: no employing, borrowing, guaranteeing or transferring property. It may deal with anyone, and there is no end date.",
+  openFull: "Set each line yourself",
+  fullLead: "The full form: every line on its own.",
+  backToShort: "Back to the short form",
+  forgets: "The short form has one limit for everything. It forgets what you set line by line.",
+  forget: "Use the short form",
+  stay: "Stay here",
+  heavy: "Heavier acts",
+  heavyLine: "Not allowed unless you say so here.",
+  modes: {
+    not_allowed: "Not allowed",
+    guardian_signature: "With your signature",
+    alone: "On its own",
+  } satisfies Record<HeavyMode, string>,
+  terms: "With whom, and until when",
+  counterparties: {
+    anyone: "Anyone",
+    active_legal_body: "Only an active legal body",
+  } satisfies Record<Counterparties, string>,
+  counterpartiesNote:
+    "An active legal body: a party whose own legal body reads active on Novi Corpus's record at the time.",
+  ends: { none: "No end date", date: "Until a day" },
+  day: "Day",
+  month: "Month",
+  year: "Year",
+  endsNote: "The last day it holds, in UTC. You can also end it yourself at any time.",
+} as const;
+
+export const SAVE = {
+  faceTitle: "Continue with Face ID",
+  faceBusy: "Waiting for this device",
+  faceNote: "Face ID, a fingerprint or your screen lock: whatever this device uses.",
+  invitation: "Your invitation code",
+  invitationNote: "The beta opens by invitation.",
+  invitationMissing: "Type your invitation code first.",
+  useWallet: "Use my own wallet",
+  useFace: "Use Face ID instead",
+  walletLead: "Choose the wallet that signs you in.",
+  walletSample: "These are sample wallets. This preview connects to none of yours.",
+  walletBusy: "Opening the wallet",
+  walletLinks:
+    "If you use this wallet for more than one company, anyone can see that they belong together.",
+  walletAnother: "Use another address",
+  walletSign: "Sign in with this wallet",
+  walletSignNote: "One signature. It costs nothing and moves nothing.",
+  walletSigning: "Waiting for your wallet",
+  later: "Later",
+  laterNote: (agent: string) =>
+    `Until you save, ${agentWord(agent)} is only kept in this browser. You need your account before "Make it official".`,
+  notInvited: {
+    faceId: {
+      lead: "This code is not on our list.",
+      rest: (agent: string) =>
+        `The beta opens by invitation. ${agentWordFirst(agent)} stays here, in this browser. Check the code, or come back when you have one.`,
+    },
+    wallet: {
+      lead: "This wallet is not on our list.",
+      rest: (agent: string) =>
+        `The beta opens by invitation. ${agentWordFirst(agent)} stays here, in this browser. If another address of yours was invited, use that one.`,
+    },
+  },
+  cancelled: "Nothing was made. Try again when you are ready.",
+  made: "Your account is made.",
+  keptOn: {
+    passwordManager:
+      "Your sign-in is backed up by your password manager, so a new phone still has it.",
+    thisDevice:
+      "Your sign-in is kept on this device only. If you lose the device, your recovery kit is the one way back: you make it before you pay.",
+  },
+  walletMade: "You sign in with this wallet.",
+} as const;
+
+export const COMPANY = {
+  kinds: {
+    new: {
+      title: "No, form one",
+      line: "Wyoming files a new DAO LLC for it. You pay once you have seen everything.",
+    },
+    existing: {
+      title: "Yes, in Wyoming",
+      line: "A Wyoming LLC or DAO LLC that you already have. You tell us which one.",
+    },
+  },
+  ending: "DAO LLC",
+  endingNote: 'Type it without an ending: "DAO LLC" is added at filing.',
+  firstLabel: "The name you want",
+  firstPlaceholder: "Atlas Freight",
+  backups: "If Wyoming already has it",
+  backupLabels: ["", "Second choice", "Third choice"],
+  backupPlaceholder: "Another name",
+  prefer: (name: string) => `Prefer ${name || "this one"}`,
+  purposeLabel: "What the company does",
+  purposeFrom: (agent: string) => `Taken from what ${agentWord(agent)} does. Change it if you like.`,
+  purposeCount: (count: number, of: number) => `${count} of ${of}`,
+  industry: "Its industry",
+  industryPlaceholder: "Search the list",
+  industryNear: "Close to your line",
+  industryNone: "Nothing in the list has these letters. Try a wider word.",
+  industryLoading: "Reading the list",
+  industryCount: (count: number) => `${count} in the list`,
+  industryFound: (count: number) => `${count} found`,
+  industryChange: "Change the industry",
+  industrySample: "A sample of the filing service's list, which has more than 800.",
+} as const;
+
+export const BUILT = {
+  lines: {
+    name: "A name",
+    does: "A job",
+    may: "Its limits",
+    company: "A company",
+  },
+  mayCount: (count: number) => `${count} ${count === 1 ? "thing" : "things"} allowed`,
+  mayUpTo: (amount: string) => `, up to ${amount} US dollars per act`,
+  mayOwn: ", each with its own limit",
+  backups: (second: string, third: string) => `Then ${second}, then ${third}`,
+  change: (line: string) => `Change: ${line}`,
+  changeShort: "Change",
+  next: "What comes next",
+  steps: [
+    { lead: "Confirm it is you", text: "Four checks, about five minutes." },
+    { lead: "Keep your recovery kit", text: "One page, for the day you lose your sign-in." },
+    { lead: "Pay, and we file", text: "You read the Charter first. Wyoming takes a few days." },
+  ],
+  saveLead: "Save it first. From here on you need your account.",
+} as const;
+
 /** Doors that lead to a screen nobody has drawn yet. */
 export const NOT_YET = {
   haveAccount: { door: "I already have an account", says: "Coming back is drawn in a later round of this preview." },
@@ -293,6 +515,8 @@ const NTH = ["first", "second", "third"] as const;
 export const LOCKS = {
   name: "Give it a name to go on.",
   does: "Say what it does, in one line.",
+  doesTooLong: "Shorten it a little: one line is enough.",
+  onLine: (line: string, says: string) => `${line}: ${says.charAt(0).toLowerCase()}${says.slice(1)}`,
   may: {
     noAct: "Turn on at least one thing.",
     invoicesNeedPayments: "Invoices need payments switched on.",
@@ -300,17 +524,26 @@ export const LOCKS = {
     per30Days: "Give the amount over thirty days, in whole US dollars.",
     per30DaysBelowPerAct: "The thirty-day amount must be at least the amount per act.",
     above: "Choose what happens above the amount.",
+    tooMuch: "The most a limit can say is 1,000,000,000.",
+    counterparties: "Choose who it may deal with.",
+    ends: "Choose whether there is an end date.",
+    endsOn: "Give a day that exists: day, month and year.",
+    endsPast: "The last day must be after today.",
   } satisfies Record<PermissionsProblem, string>,
   save: "Make your account, or choose Later.",
   hasCompany: "Choose one of the two.",
+  existing: "This way through is not drawn yet. Choose to form one.",
   companyName: {
-    missing: (at: number) => `Give a ${NTH[at]} name. The state may refuse one that is taken.`,
+    missing: (at: number) =>
+      at === 0
+        ? "Give the name you want."
+        : `Give a ${NTH[at]} choice, in case the state refuses the one before.`,
     ending: (at: number) =>
-      `Leave the ending out of the ${NTH[at]} name. "DAO LLC" is added at filing.`,
-    tooLong: (at: number) => `The ${NTH[at]} name is too long for the state's register.`,
-    repeated: (at: number) => `The ${NTH[at]} name repeats another one.`,
+      `Leave the ending out of your ${NTH[at]} choice. "DAO LLC" is added at filing.`,
+    tooLong: (at: number) => `Your ${NTH[at]} choice is too long for the state's register.`,
+    repeated: (at: number) => `Your ${NTH[at]} choice repeats another one.`,
     character: (at: number) =>
-      `The ${NTH[at]} name has a character the state does not accept. Letters, digits, spaces and & ' - , . ( ) + are fine.`,
+      `Your ${NTH[at]} choice has a character the state does not accept. Letters, digits, spaces and & ' - , . ( ) + are fine.`,
   } satisfies Record<NameProblem, (at: number) => string>,
   purpose: {
     missing: "Say what the company does.",
@@ -365,6 +598,14 @@ export const PREVIEW = {
     sign: "Sign",
     live: "Live",
   } satisfies Record<Screen, string>,
+  fill: "Fill this screen with a sample",
+  signIn: "The next sign-in",
+  signIns: {
+    works: "Works",
+    oneDevice: "Kept on one device",
+    notInvited: "Not invited",
+    cancelled: "Closed",
+  } satisfies Record<SampleSignIn, string>,
   checks: "The next check",
   passes: "Passes",
   fails: "Fails",

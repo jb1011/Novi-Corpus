@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { journeyAt } from "@/lib/journey/samples";
+import { journeyAt, typedBefore } from "@/lib/journey/samples";
 import { createSampleServer } from "@/lib/journey/sampleServer";
 import { sampleWalk } from "@/lib/journey/sampleWalk";
+import { draftOf, type SignInRequest, type SignInResult } from "@/lib/journey/server";
 import {
   newJourney,
   type JourneyEvent,
@@ -35,16 +36,26 @@ function reduce(state: JourneyState, action: Action): JourneyState {
 
 /** How often the page asks how the filing and the agent stand. */
 const ASK_EVERY = 1000;
+/** How long the founder stops typing before what they prepared is saved. */
+const SAVE_AFTER = 400;
 
 export function useJourney(initial: JourneyState) {
   const [state, act] = useReducer(reduce, initial);
-  const [{ server, controls }] = useState(() => createSampleServer(initial));
+  const [{ server, wallets, controls }] = useState(() => createSampleServer(initial));
   const [busy, setBusy] = useState(false);
   const [paymentFailed, setPaymentFailed] = useState(false);
   /** An answer that arrives after the founder went somewhere else is dropped. */
   const turn = useRef(0);
 
   useEffect(() => save(state), [state]);
+
+  // Once there is an account, what the founder prepared is kept by the server, until it is paid for.
+  const saving = state.account !== null && state.paymentReference === null;
+  useEffect(() => {
+    if (!saving) return;
+    const timer = setTimeout(() => void server.saveDraft(draftOf(state)), SAVE_AFTER);
+    return () => clearTimeout(timer);
+  }, [saving, state, server]);
 
   const waiting = state.paymentReference !== null && !state.live;
   useEffect(() => {
@@ -74,6 +85,16 @@ export function useJourney(initial: JourneyState) {
     if (turn.current === mine) setBusy(false);
   }
 
+  /** Makes the account, or says why there is none. Null when the founder left in the meantime. */
+  async function signIn(request: SignInRequest): Promise<SignInResult | null> {
+    const mine = ++turn.current;
+    const result = await server.signIn(request);
+    if (turn.current !== mine) return null;
+    if (result.kind === "signedIn")
+      act({ do: "event", event: { type: "signedIn", account: result.account } });
+    return result;
+  }
+
   function leaveTurn() {
     turn.current++;
     setBusy(false);
@@ -90,7 +111,10 @@ export function useJourney(initial: JourneyState) {
     state,
     busy,
     paymentFailed,
+    server,
+    wallets,
     controls,
+    signIn,
     send: (event: JourneyEvent) => act({ do: "event", event }),
     go: (screen: Screen) => {
       leaveTurn();
@@ -101,9 +125,8 @@ export function useJourney(initial: JourneyState) {
       act({ do: "next" });
     },
     giveSample,
-    /** The preview's jump keeps the name the founder typed. */
-    jump: (screen: Screen) =>
-      open(journeyAt(screen, { ...newJourney(), agentName: state.agentName })),
+    /** The preview's jump keeps what the founder typed before that screen. */
+    jump: (screen: Screen) => open(journeyAt(screen, typedBefore(screen, state))),
     startOver: () => open(newJourney()),
   };
 }

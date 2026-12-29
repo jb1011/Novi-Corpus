@@ -58,6 +58,104 @@ export function ShieldIcon({ size }: { size?: number }) {
   );
 }
 
+/** Two arrows closing in: the founder can always allow less. */
+export function NarrowIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M3 12h6M6.5 9l3 3-3 3M21 12h-6M17.5 9l-3 3 3 3" />
+    </Icon>
+  );
+}
+
+/** A page anyone can read. */
+export function RecordIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M6 3.5h8.5L18.5 7.5v13H6zM14 3.5V8h4.5M9 12h6.5M9 15.5h6.5" />
+    </Icon>
+  );
+}
+
+export function WalletIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17v3M4 7.5V17a2 2 0 0 0 2 2h13a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H4.5" />
+      <circle cx="16" cy="13.5" r="1.1" />
+    </Icon>
+  );
+}
+
+export function UpIcon({ size = 16 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M12 19V5.5M6 11l6-6 6 6" />
+    </Icon>
+  );
+}
+
+export function SearchIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="M15 15l5 5" />
+    </Icon>
+  );
+}
+
+/** The device looking for the founder: four corners that close in, and a face. When it knows them,
+ *  the face gives way to a tick. */
+export function FaceDrawing({ state }: { state: "idle" | "looking" | "known" }) {
+  return (
+    <svg
+      className="j-face"
+      data-state={state}
+      aria-hidden="true"
+      viewBox="0 0 96 96"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="3.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <g className="j-face-corners">
+        <path d="M14 32V23a9 9 0 0 1 9-9h9" />
+        <path d="M64 14h9a9 9 0 0 1 9 9v9" />
+        <path d="M82 64v9a9 9 0 0 1-9 9h-9" />
+        <path d="M32 82h-9a9 9 0 0 1-9-9v-9" />
+      </g>
+      <g className="j-face-features">
+        <path d="M34 37v6M62 37v6M48 37v14h-4M36 61c6.5 6 17.5 6 24 0" />
+      </g>
+      <path className="j-face-tick" pathLength={1} strokeWidth="5" d="M32 50l11.5 11.5L66 37" />
+    </svg>
+  );
+}
+
+/** A new certificate, blank, with a place for the state's stamp. */
+export function NewCompanyDrawing() {
+  return (
+    <svg className="j-drawing" aria-hidden="true" viewBox="0 0 72 56" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="6" y="5" width="60" height="46" rx="5" />
+      <path className="j-draws" pathLength={1} d="M16 18h28" />
+      <path className="j-draws" pathLength={1} d="M16 26h20" />
+      <circle cx="51" cy="37" r="8" strokeDasharray="2.6 3" />
+      <path className="j-draws" pathLength={1} d="M51 33.4v7.2M47.4 37h7.2" />
+    </svg>
+  );
+}
+
+/** A certificate that is already stamped. */
+export function OwnCompanyDrawing() {
+  return (
+    <svg className="j-drawing" aria-hidden="true" viewBox="0 0 72 56" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="6" y="5" width="60" height="46" rx="5" />
+      <path d="M16 18h28M16 26h20M16 34h14" />
+      <circle cx="51" cy="37" r="8" />
+      <path className="j-draws" pathLength={1} d="M47.4 37.2l2.6 2.6 4.8-5.2" />
+    </svg>
+  );
+}
+
 const CHECK_DRAWINGS: Record<CheckKey, React.ReactNode> = {
   person: (
     <>

@@ -4,8 +4,9 @@
  * in the product, somebody has to do by hand here.
  */
 import { filedNameOf } from "./company";
-import { SAMPLE } from "./samples";
+import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_WALLETS } from "./samples";
 import type { ApprovalStage, JourneyServer } from "./server";
+import type { FounderWallets } from "./wallets";
 import type { CheckKey, FilingStage, JourneyState } from "./state";
 
 /** What the outside world has done so far. */
@@ -19,7 +20,12 @@ type World = {
 const APPROVAL: readonly ApprovalStage[] = ["adopting", "linking", "creating", "pointing", "live"];
 const CODE_MINUTES = 15;
 
+/** How the next sign-in goes. `oneDevice` is a sign-in that is kept on this device only. */
+export const SIGN_INS = ["works", "oneDevice", "notInvited", "cancelled"] as const;
+export type SampleSignIn = (typeof SIGN_INS)[number];
+
 export type SampleControls = {
+  setNextSignIn(how: SampleSignIn): void;
   setNextCheck(passes: boolean): void;
   setNextPayment(passes: boolean): void;
   agentAnswers(): void;
@@ -34,7 +40,7 @@ export function createSampleServer(
     wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
     now = () => Date.now(),
   } = {},
-): { server: JourneyServer; controls: SampleControls } {
+): { server: JourneyServer; wallets: FounderWallets; controls: SampleControls } {
   const worldOf = (from: JourneyState): World => ({
     filing: from.filing,
     firstName: from.companyNames[0],
@@ -42,6 +48,7 @@ export function createSampleServer(
     approval: 0,
   });
   let world = worldOf(state);
+  let nextSignIn: SampleSignIn = "works";
   let nextCheckPasses = true;
   let nextPaymentPasses = true;
   const running = new Map<CheckKey, boolean>();
@@ -52,17 +59,26 @@ export function createSampleServer(
   });
 
   const server: JourneyServer = {
-    async signIn(way, invitation) {
-      await wait(900);
-      if (way === "faceId" && invitation.trim() === "") return { kind: "notInvited" };
-      return {
-        kind: "signedIn",
-        account: { way, keptOn: way === "faceId" ? "passwordManager" : null },
-      };
+    async signIn(request) {
+      await wait(1100);
+      if (nextSignIn === "cancelled" || nextSignIn === "notInvited") return { kind: nextSignIn };
+      if (request.way === "wallet") {
+        const { address } = request;
+        const invited = SAMPLE_WALLETS.some((w) => w.address === address && w.invited);
+        if (!invited) return { kind: "notInvited" };
+        return { kind: "signedIn", account: { way: "wallet", keptOn: null, address } };
+      }
+      if (request.invitation.trim() === "") return { kind: "notInvited" };
+      const keptOn = nextSignIn === "oneDevice" ? "thisDevice" : "passwordManager";
+      return { kind: "signedIn", account: { way: "faceId", keptOn, address: null } };
     },
     async saveDraft(draft) {
       await wait(200);
       world = { ...world, firstName: draft.companyNames[0] ?? "" };
+    },
+    async readIndustries() {
+      await wait(250);
+      return SAMPLE_INDUSTRIES;
     },
     async startCheck(check) {
       running.set(check, nextCheckPasses);
@@ -137,7 +153,18 @@ export function createSampleServer(
     },
   };
 
+  const wallets: FounderWallets = {
+    list: () => SAMPLE_WALLETS.map(({ id, name }) => ({ id, name })),
+    async connect(id) {
+      await wait(400);
+      return SAMPLE_WALLETS.find((wallet) => wallet.id === id)?.address ?? null;
+    },
+  };
+
   const controls: SampleControls = {
+    setNextSignIn(how) {
+      nextSignIn = how;
+    },
     setNextCheck(passes) {
       nextCheckPasses = passes;
     },
@@ -155,5 +182,5 @@ export function createSampleServer(
       running.clear();
     },
   };
-  return { server, controls };
+  return { server, wallets, controls };
 }

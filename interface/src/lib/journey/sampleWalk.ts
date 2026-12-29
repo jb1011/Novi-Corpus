@@ -23,7 +23,7 @@ export async function* sampleWalk(
   switch (screen) {
     case "save":
     case "built": {
-      const result = await server.signIn("faceId", SAMPLE.invitation);
+      const result = await server.signIn({ way: "faceId", invitation: SAMPLE.invitation });
       if (result.kind === "signedIn") yield event({ type: "signedIn", account: result.account });
       return;
     }

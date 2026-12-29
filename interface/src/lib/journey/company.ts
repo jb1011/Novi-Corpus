@@ -47,6 +47,23 @@ export function filedNameOf(name: string): string {
   return `${canonicalizeIntakeText(name)} ${COMPANY_ENDING}`;
 }
 
+/** What two words share when one is written inside the other's sentence: "shippers", "shipping". */
+const stem = (word: string): string => word.toLowerCase().slice(0, 5);
+const stemsOf = (text: string): string[] =>
+  (text.match(/\p{L}{4,}/gu) ?? []).map(stem);
+
+/** Up to three industries whose names share a word with the founder's line, the closest first. A
+ *  shortcut into the list, never a choice made for them. */
+export function industriesNear(purpose: string, industries: readonly string[]): string[] {
+  const said = new Set(stemsOf(purpose));
+  return industries
+    .map((label) => ({ label, shared: stemsOf(label).filter((word) => said.has(word)).length }))
+    .filter(({ shared }) => shared > 0)
+    .sort((a, b) => b.shared - a.shared || a.label.length - b.label.length)
+    .slice(0, 3)
+    .map(({ label }) => label);
+}
+
 export type PurposeProblem = "missing" | "tooLong";
 
 export function purposeProblem(purpose: string): PurposeProblem | null {

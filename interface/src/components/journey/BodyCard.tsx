@@ -121,7 +121,21 @@ export function BodyCard({
             card.may !== null,
             <>
               <span className="j-label">{CARD.lines.may}</span>
-              <span className="j-value">{card.may ?? CARD.blank.may}</span>
+              <span className="j-value">
+                {card.may === null
+                  ? CARD.blank.may
+                  : card.may.acts.map((act, i, acts) => (
+                      // Each act lands by itself as it is switched on.
+                      <span key={act} className="j-word">
+                        {CARD.act(act, i, acts.length)}{" "}
+                      </span>
+                    ))}
+                {card.may?.terms.map((term) => (
+                  <span key={term} className="j-word">
+                    {term}{" "}
+                  </span>
+                ))}
+              </span>
             </>,
           )}
           {line(

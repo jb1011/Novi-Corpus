@@ -18,7 +18,9 @@ function called(value: unknown): unknown {
 }
 
 const names = { agent: "Atlas", company: "Atlas Freight DAO LLC" };
-const { QUESTIONS, CARD, LOCKS, PATH, PREVIEW } = words;
+const { BUILT, CARD, COMPANY, DOES, LOCKS, MAY, PATH, PREVIEW, QUESTIONS, SAVE } = words;
+/** Said by the design, word for word: it says that nothing holds the agent to its limits. */
+const DECLARED = MAY.declared;
 const FROM_FUNCTIONS = [
   ...Object.values(QUESTIONS).flatMap(({ title, line }) => [
     title(names),
@@ -27,7 +29,34 @@ const FROM_FUNCTIONS = [
     line?.({ ...names, agent: "" }) ?? "",
   ]),
   CARD.change("Company"),
-  CARD.acts(["buy", "pay", "engageContractor"]),
+  CARD.act("buy", 0, 2),
+  CARD.act("engageContractor", 1, 2),
+  CARD.ownLimits,
+  CARD.heavyAlone("borrow", "500"),
+  CARD.heavySigned(["employ", "transferProperty"]),
+  CARD.until("30 June 2027"),
+  DOES.left(3),
+  MAY.perAct(true),
+  MAY.perAct(false),
+  MAY.scale.upTo("500"),
+  ...["", "Atlas"].flatMap((agent) => [
+    MAY.onlyYou(agent),
+    SAVE.laterNote(agent),
+    SAVE.notInvited.faceId.rest(agent),
+    SAVE.notInvited.wallet.rest(agent),
+    COMPANY.purposeFrom(agent),
+  ]),
+  COMPANY.prefer("Atlas Freight"),
+  COMPANY.prefer(""),
+  COMPANY.purposeCount(3, 50),
+  COMPANY.industryCount(1),
+  COMPANY.industryFound(1),
+  BUILT.mayCount(1),
+  BUILT.mayCount(2),
+  BUILT.mayUpTo("500"),
+  BUILT.backups("Atlas Desk", "North"),
+  BUILT.change("A name"),
+  LOCKS.onLine("Buy", LOCKS.may.perAct),
   CARD.limits("500", "2,000", true),
   CARD.limits("500", null, false),
   ...[0, 2, 4].map((passed) => CARD.guardian(passed, 4)),
@@ -52,11 +81,11 @@ describe("the words of the journey", () => {
 
   test.each([
     ["a long dash", /[—–]/],
-    ["LLC with no DAO before it", /(?<!DAO )\bLLC\b/],
+    ["LLC with no DAO before it", /(?<!DAO |Wyoming )\bLLC\b/],
     ["Novi with no Corpus after it", /\bNovi\b(?! Corpus)/i],
     ["key, for a wallet", /\bkeys?\b/i],
     ["guardian account", /guardian account/i],
-    ["manager", /\bmanager\b/i],
+    ["manager, for the Guardian", /(?<!password )\bmanager\b/i],
     ["our agents", /our agents/i],
     ["non-custodial", /non-?custodial/i],
     ["autonomous", /autonomous/i],
@@ -65,7 +94,16 @@ describe("the words of the journey", () => {
     ["no other fee", /no other fee/i],
     ["a number for the price", /[$€]\s?\d/],
   ])("never say %s", (_what, pattern) => {
-    expect(ALL.filter((sentence) => pattern.test(sentence))).toEqual([]);
+    expect(ALL.filter((said) => said !== DECLARED && pattern.test(said))).toEqual([]);
+  });
+
+  test("say LLC alone only of a company the founder already has", () => {
+    expect(ALL.filter((said) => /Wyoming LLC/.test(said))).toEqual([COMPANY.kinds.existing.line]);
+  });
+
+  test("say that the limits are declared", () => {
+    expect(ALL).toContain(DECLARED);
+    expect(DECLARED).toMatch(/^These limits are declared/);
   });
 
   test("say verified of the person only", () => {

@@ -1,8 +1,11 @@
 /** What the browser keeps, what the sample server does, and where the page exists. */
 import { describe, expect, test } from "vitest";
 import { journeyIsOpen } from "@/lib/journey/gate";
-import { SAMPLE, journeyAt } from "@/lib/journey/samples";
+import { SAMPLE, SAMPLE_WALLETS, journeyAt } from "@/lib/journey/samples";
 import { createSampleServer } from "@/lib/journey/sampleServer";
+import { draftOf } from "@/lib/journey/server";
+import { fullFromShort } from "@/lib/journey/permissions";
+import { shortAddress } from "@/lib/journey/wallets";
 import { SCREENS, newJourney } from "@/lib/journey/state";
 import { KEPT, fromKept, readSaved, toKept } from "@/lib/journey/storage";
 
@@ -12,6 +15,13 @@ describe("what the browser keeps", () => {
       const state = journeyAt(screen);
       expect(fromKept(toKept(state)), screen).toEqual(state);
     }
+  });
+
+  test("the full form is kept as it was left, half typed or not", () => {
+    const state = journeyAt("save");
+    const full = { ...fullFromShort(state.permissions), ends: "date" as const, endsOn: "2027-6-" };
+    const typed = { ...state, permissions: { ...state.permissions, full } };
+    expect(fromKept(toKept(typed))?.permissions).toEqual(typed.permissions);
   });
 
   test("no personal field and no word of the kit is on the list, or in the state at all", () => {
@@ -41,6 +51,8 @@ describe("what the browser keeps", () => {
       having({ checks: { person: "yes" } }),
       having({ permissions: { acts: {} } }),
       having({ account: { way: "email" } }),
+      having({ account: { way: "wallet", keptOn: null } }),
+      having({ permissions: { ...good.kept.permissions, full: { acts: {} } } }),
       having({ live: "true" }),
       having({ filing: "toString" }),
     ])
@@ -58,9 +70,46 @@ describe("the sample server", () => {
 
   test("a Face ID founder needs an invitation; a wallet of one's own types none", async () => {
     const { server } = make();
-    expect(await server.signIn("faceId", " ")).toEqual({ kind: "notInvited" });
-    expect((await server.signIn("faceId", SAMPLE.invitation)).kind).toBe("signedIn");
-    expect((await server.signIn("wallet", "")).kind).toBe("signedIn");
+    expect(await server.signIn({ way: "faceId", invitation: " " })).toEqual({ kind: "notInvited" });
+    expect(await server.signIn({ way: "faceId", invitation: SAMPLE.invitation })).toEqual({
+      kind: "signedIn",
+      account: SAMPLE.account,
+    });
+    const signs = SAMPLE_WALLETS.map(({ address }) => server.signIn({ way: "wallet", address }));
+    expect((await Promise.all(signs)).map(({ kind }) => kind)).toEqual([
+      "signedIn",
+      "signedIn",
+      "notInvited",
+    ]);
+  });
+
+  test("a sign-in can be kept on one device only, refused, or closed", async () => {
+    const { server, controls } = make();
+    const signIn = () => server.signIn({ way: "faceId", invitation: SAMPLE.invitation });
+    controls.setNextSignIn("oneDevice");
+    expect(await signIn()).toEqual({
+      kind: "signedIn",
+      account: { way: "faceId", keptOn: "thisDevice", address: null },
+    });
+    controls.setNextSignIn("notInvited");
+    expect(await signIn()).toEqual({ kind: "notInvited" });
+    controls.setNextSignIn("cancelled");
+    expect(await signIn()).toEqual({ kind: "cancelled" });
+  });
+
+  test("the browser's wallets give an address, or nothing", async () => {
+    const { wallets } = make();
+    expect(wallets.list()).toHaveLength(SAMPLE_WALLETS.length);
+    expect(await wallets.connect(wallets.list()[0].id)).toBe(SAMPLE_WALLETS[0].address);
+    expect(await wallets.connect("none")).toBeNull();
+    expect(shortAddress(SAMPLE_WALLETS[0].address)).toBe("0x0000...1a1e");
+  });
+
+  test("Wyoming files the name the founder saved", async () => {
+    const { server, controls } = make();
+    await server.saveDraft(draftOf({ ...journeyAt("built"), companyNames: ["North Star", "B", "C"] }));
+    controls.wyomingFiles();
+    expect((await server.readFiling()).name).toBe("North Star DAO LLC");
   });
 
   test("a check passes or fails as the preview was told, one check at a time", async () => {
