@@ -12,6 +12,8 @@ import {
   truncateTenant,
 } from "../../formation";
 import {
+  type CompanyAccounts,
+  type CreateCompanyDeps,
   companyAccountOwner,
   createCompany,
   createFormationParty,
@@ -42,6 +44,7 @@ import {
 import type { ApiDeps } from "../app";
 import { ApiError, readJson, requireOwnedCompany } from "../errors";
 import { listCompanyViews, toCompanyDetailView, toEntityView, toEntityViews } from "../views";
+import { founderDoor } from "./founder";
 import { assertGuardianAllowed } from "./worldId";
 
 export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
@@ -166,7 +169,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // wallet or names have no verdict younger than a day asks the screeners, then runs again.
     const companyDeps = deps.formation.companyDeps;
     const caller = callerOf(c);
-    const create = () =>
+    const create = (own: Pick<CreateCompanyDeps, "afterCommit"> = {}) =>
       createCompany(
         // The composition root's ONE dependency set; this door supplies only its transaction, the
         // entity repository's, an IMMEDIATE one: the mint reads (the total cap's re-check) before
@@ -177,6 +180,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           ...companyDeps,
           transaction: (fn) => deps.repo.transaction(fn),
           fullProductAvailable: deps.fullProductAvailable,
+          ...own,
         },
         caller,
         {
@@ -189,22 +193,34 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           for: body.data.for,
         },
       );
-    // Where the company is born with a guardian account, the wallet that will own it is checked
-    // before the transaction and compared again inside it: another request of the same founder may
-    // take it meanwhile, and the door then starts over with the next one (`writeForOwners`).
     const accounts = body.data.for === "legal_body" ? companyDeps.guardianAccounts : undefined;
-    const result = await withScreening(companyDeps.screening, tenantId, () =>
+    /**
+     * Where the company is born with a guardian account, the wallet that will own it is checked
+     * before the transaction and compared again inside it: another request of the same founder may
+     * take it meanwhile, and the door then starts over with the next one (`writeForOwners`). That
+     * transaction is around the mint's own, so what the mint says of the company waits for it. A
+     * failure nobody foresaw is a founder door's: a rule of the accounts' tables refuses here.
+     */
+    const createWithAccount = async (accounts: CompanyAccounts) => {
+      const lines: (() => void)[] = [];
+      const made = await writeForOwners(accounts.founder, caller, {
+        owners: () => {
+          // The formed door's first gate, before anything of an account is read.
+          assertListed(companyDeps.access, tenantId);
+          return [companyAccountOwner(accounts, caller)];
+        },
+        write: () => create({ afterCommit: (write) => lines.push(write) }),
+      });
+      for (const write of lines) write();
+      return made;
+    };
+    const { screening } = companyDeps;
+    const result =
       accounts === undefined
-        ? create()
-        : writeForOwners(accounts.founder, caller, {
-            owners: () => {
-              // The formed door's first gate, before anything of an account is read.
-              assertListed(companyDeps.access, tenantId);
-              return [companyAccountOwner(accounts, caller)];
-            },
-            write: create,
-          }),
-    );
+        ? await withScreening(screening, tenantId, () => create())
+        : await founderDoor("company_create", () =>
+            withScreening(screening, tenantId, () => createWithAccount(accounts)),
+          );
     if ("error" in result) throw new ApiError("validation_error", 400, result.error);
     // The companyId and — when payment is on — the QUOTE (§6.1). Never the intake: echoing it
     // back would put the SSN in a response body, in any client that persists responses, and in

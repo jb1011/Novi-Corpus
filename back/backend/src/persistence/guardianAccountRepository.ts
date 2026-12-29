@@ -11,7 +11,8 @@ import { CUSTOMER_PROVIDER } from "../legalBody/provider";
  * chain shows it. A row COUNTS while it is in use or `created`: its owner wallet, where that serves
  * one company, and its kit address are then taken. A planned row that goes out of use frees both, and
  * it may only while nothing sent for it can still land (`guardian_account_sends`, a send that is not
- * dead, called live here).
+ * dead, called live here). One whose address was read to hold code is not put away with its company:
+ * there is an account there, whatever it is.
  *
  * A row holds a kit address, its place in the kit and a salt: it goes into no log line and no
  * answer. A wallet is compared in lower case. Times are unix milliseconds.
@@ -42,6 +43,8 @@ export interface GuardianAccountRow {
   createdAt: number | null;
   createdBlock: number | null;
   createTxHash: Hex | null;
+  /** When code was first read at the address, as planned or not. */
+  codeSeenAt: number | null;
   outOfUseAt: number | null;
   nextCheckAt: number;
   checks: number;
@@ -84,8 +87,8 @@ export interface GuardianAccountRepository {
   hasLiveSend(guardianAccountId: string): boolean;
   /** Whether a row that counts has this owner, one `releaseAbandoned` would put away left out. */
   ownerTaken(wallet: string): boolean;
-  /** Puts away the account's planned rows whose company is abandoned, those with a live send left as
-   *  they are. How many. */
+  /** Puts away the account's planned rows whose company is abandoned, those with a live send and
+   *  those with code at their address left as they are. How many. */
   releaseAbandoned(accountId: AccountId, at: number): number;
   /** Out of use, once: false for a row that already is. Throws for a planned row with a live send. */
   putOutOfUse(guardianAccountId: string, at: number): boolean;
@@ -93,6 +96,9 @@ export interface GuardianAccountRepository {
    *  created one does. Throws, by the table's own rules, for a company of another account or one
    *  that has a row in use, and for an owner that is no longer one the account may give. */
   bind(guardianAccountId: string, companyId: string, at: number): boolean;
+  /** Code was read at the account's address: kept once, the first time, for a planned row in use.
+   *  False when nothing was written. */
+  noteCode(guardianAccountId: string, at: number): boolean;
   /** The chain shows the account at `block`, made by `txHash` where that is ours: once, and only for
    *  a planned row in use. With `outOfUse` it goes out of use in the same write. */
   markCreated(
@@ -102,8 +108,9 @@ export interface GuardianAccountRepository {
   /** When the row is looked at next, and how many times it was held in a row. */
   schedule(guardianAccountId: string, p: { nextCheckAt: number; checks: number }): void;
   /** Up to `limit` planned rows in use of `chainId` that are due and have something to do, soonest
-   *  first: their company is cleared (`companyCleared` in `founder/accountCreation.ts`), or it is
-   *  abandoned and the row is to be put away. The others keep their schedule. */
+   *  first: something sent for them can still land, whatever their company; or their company is
+   *  cleared (`companyCleared` in `founder/accountCreation.ts`); or it is abandoned, and the row is
+   *  to be put away. The others keep their schedule. */
   listDue(chainId: number, nowMs: number, limit: number): GuardianAccountRow[];
 }
 
@@ -125,6 +132,7 @@ interface Row {
   created_at: number | null;
   created_block: number | null;
   create_tx_hash: string | null;
+  code_seen_at: number | null;
   out_of_use_at: number | null;
   next_check_at: number;
   checks: number;
@@ -148,13 +156,15 @@ const toRow = (r: Row): GuardianAccountRow => ({
   createdAt: r.created_at,
   createdBlock: r.created_block,
   createTxHash: r.create_tx_hash as Hex | null,
+  codeSeenAt: r.code_seen_at,
   outOfUseAt: r.out_of_use_at,
   nextCheckAt: r.next_check_at,
   checks: r.checks,
 });
 
-/** The rows nothing holds any more: planned, in use, for an abandoned company, with no live send. */
-const ABANDONED = `state = 'planned' AND out_of_use_at IS NULL
+/** The rows nothing holds any more: planned, in use, for an abandoned company, with no live send and
+ *  no code ever read at their address. */
+const ABANDONED = `state = 'planned' AND out_of_use_at IS NULL AND code_seen_at IS NULL
   AND EXISTS (SELECT 1 FROM companies c
                WHERE c.company_id = guardian_accounts.company_id AND c.status = 'abandoned')
   AND NOT EXISTS (SELECT 1 FROM guardian_account_sends s
@@ -218,6 +228,11 @@ export class SqliteGuardianAccountRepository implements GuardianAccountRepositor
         `UPDATE guardian_accounts SET company_id = @companyId, bound_at = @at
           WHERE guardian_account_id = @id AND company_id IS NULL AND out_of_use_at IS NULL`,
       ),
+      noteCode: db.prepare(
+        `UPDATE guardian_accounts SET code_seen_at = ?
+          WHERE guardian_account_id = ? AND code_seen_at IS NULL
+            AND state = 'planned' AND out_of_use_at IS NULL`,
+      ),
       markCreated: db.prepare(
         `UPDATE guardian_accounts
             SET state = 'created', created_at = @at, created_block = @block,
@@ -231,7 +246,11 @@ export class SqliteGuardianAccountRepository implements GuardianAccountRepositor
       listDue: db.prepare(
         `SELECT g.* FROM guardian_accounts g JOIN companies c USING (company_id)
           WHERE g.state = 'planned' AND g.out_of_use_at IS NULL AND g.chain_id = @chainId
-            AND g.next_check_at <= @nowMs AND ${CLEARED_OR_ABANDONED}
+            AND g.next_check_at <= @nowMs
+            AND (${CLEARED_OR_ABANDONED}
+              OR EXISTS (SELECT 1 FROM guardian_account_sends s
+                          WHERE s.guardian_account_id = g.guardian_account_id
+                            AND s.dead_at IS NULL))
           ORDER BY g.next_check_at, g.guardian_account_id LIMIT @limit`,
       ),
     };
@@ -289,6 +308,10 @@ export class SqliteGuardianAccountRepository implements GuardianAccountRepositor
 
   bind(guardianAccountId: string, companyId: string, at: number): boolean {
     return this.stmts.bind.run({ id: guardianAccountId, companyId, at }).changes === 1;
+  }
+
+  noteCode(guardianAccountId: string, at: number): boolean {
+    return this.stmts.noteCode.run(at, guardianAccountId).changes === 1;
   }
 
   markCreated(

@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type FounderClient, FounderOrgRefusedError } from "../../src/adapters/turnkey/founderOrg";
 import { loadConfig } from "../../src/config/env";
 import { READ_LIMIT_MS, unavailable } from "../../src/founder/turnkeyLimits";
-import { founderFaceIdOf, reportParentOrigins } from "../../src/founder/wiring";
+import { founderFaceIdOf, guardianFactsOf, reportParentOrigins } from "../../src/founder/wiring";
+import { migrate, openDatabase } from "../../src/persistence/db";
 import { FOUNDER_ORIGIN, FOUNDER_PARENT, turnkeyError } from "../helpers/founderFakes";
 
 const BASE = {
@@ -144,6 +145,38 @@ test("Face ID is what the founders' block says, or nothing", () => {
   });
 });
 
+test("what an order reads of the guardian accounts is found by index", () => {
+  const db = openDatabase(":memory:");
+  migrate(db);
+  const reads: string[] = [];
+  const { prepare } = db;
+  // Each statement a read runs, as it is run.
+  db.prepare = (sql: string) => {
+    const made = prepare.call(db, sql);
+    const { get } = made;
+    made.get = (...values: unknown[]) => {
+      reads.push(sql);
+      return get.apply(made, values as never);
+    };
+    return made as never;
+  };
+  const facts = guardianFactsOf(db);
+  expect(facts.companyHasAccount("co_none")).toBe(false);
+  expect(facts.walletOnlySignsIn(`0x${"1".repeat(40)}`)).toBe(false);
+  db.prepare = prepare;
+  const plans = reads.map((sql) =>
+    (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("x") as { detail: string }[])
+      .map(({ detail }) => detail)
+      .join(" | "),
+  );
+  db.close();
+  expect(plans).toEqual([
+    expect.stringMatching(/^SEARCH guardian_accounts USING INDEX \S+company_in_use/),
+    expect.stringMatching(/^SEARCH founder_sign_ins USING INDEX \S+wallet/),
+    expect.stringMatching(/^SEARCH reserved_owner_wallets USING INDEX \S+wallet/),
+  ]);
+});
+
 describe("the composition root", () => {
   const main = readFileSync(join(import.meta.dirname, "..", "..", "src", "api", "main.ts"), "utf8");
 
@@ -156,6 +189,45 @@ describe("the composition root", () => {
     expect(main).toMatch(/cfg\.guardianAccounts\?\.on[^;]*accountAddresses\(cfg\.chainId\)/s);
     expect(main).toMatch(/startAccountGate\(\{/);
     expect(main).toMatch(/\.\.\.\(accountGate \? \[accountGate\] : \[\]\)/);
+  });
+
+  /** The file's text, each run of blanks as one, and the text `from` opens with. */
+  const text = main.replace(/\s+/g, " ");
+  const rest = (from: string, length = 400) => {
+    const [, next, ...more] = text.split(from);
+    expect([next !== undefined, more.length], from).toEqual([true, 0]);
+    return (next as string).slice(0, length);
+  };
+
+  test("takes no order that would name a Guardian of before: by the setting, and by what is stored whatever the setting", () => {
+    const orders = rest("const legalBodyOrders", 20_000).split("const legalBodyGasSeed")[0];
+    expect(orders).toContain(" ordersNotOpen: accountTable !== null, ");
+    expect(orders).toContain(" guardianFacts: guardianFactsOf(db), ");
+  });
+
+  test("lets the platform's direct calls go to the contract that creates an account, and to no other", () => {
+    expect(rest("const arc = new ArcAdapter(", 900)).toContain(
+      " ...(accountTable ? { directCallTargets: [accountTable.proxyFactory] } : {}), ",
+    );
+    expect(text.match(/directCallTargets/g)).toHaveLength(1);
+  });
+
+  test("gives the guardian accounts to the formed door, the sweeper and the check of wallets, where they are on", () => {
+    expect(rest("const companyDeps = ", 4_000)).toContain(
+      " ...(accountGate ? { guardianAccounts: { founder, offered: accountGate.offered } } : {}), ",
+    );
+    const sweeper = rest("new LegalBodySweeper(", 900);
+    expect(sweeper).toContain(
+      " guardianAccounts: accountGate && accountChain && cfg.guardianAccounts ? { accounts: founder.guardianAccounts, sends: new SqliteGuardianAccountSendRepository(db), ",
+    );
+    expect(sweeper).toContain(" offered: accountGate.offered, ");
+    expect(sweeper).toContain(" maxCreatesPerDay: cfg.guardianAccounts.maxCreatesPerDay, ");
+    expect(
+      text.split("agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId), "),
+    ).toHaveLength(2);
+    expect(
+      rest("agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId), "),
+    ).toContain("...(accountTable ? { guardianAccounts: founder.guardianAccounts } : {}), ");
   });
 
   test("gives the sign-in and the founder doors one limiter of new accounts", () => {

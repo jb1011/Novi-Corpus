@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import { type AccountId, accountIdFromStored } from "../../src/accounts/accountId";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import type { EmailOutbox } from "../../src/email/outbox";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { recordAdoption } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
@@ -186,6 +187,8 @@ export function legalBodyOrderDeps(
     identityBucket: () => ({ take: () => true }),
     transaction: (fn) => s.repo.transaction(fn),
     sleep: async () => {},
+    ordersNotOpen: false,
+    guardianFacts: guardianFactsOf(s.db),
     ...checks,
     ...over,
   };

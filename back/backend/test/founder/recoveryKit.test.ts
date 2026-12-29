@@ -541,6 +541,20 @@ describe("another list while a kit is current", () => {
     expect(stored()).toEqual(before);
   });
 
+  test("code read at an account's address, whatever became of what was sent: refused, and nothing changes", async () => {
+    const who = await k.ownWallet();
+    const { id } = (await k.keep(who, kit(0))).body.planned;
+    const company = k.company(who.accountId, "ready");
+    k.bind(id, company);
+    k.codeSeen(id);
+    for (const dropped of [false, true]) {
+      if (dropped) k.abandon(company);
+      const before = stored();
+      expect(await k.keep(who, kit(1)), `${dropped}`).toEqual(refused("kit_in_use", 409));
+      expect(stored()).toEqual(before);
+    }
+  });
+
   test("something sent while the door waits for the account's turn is seen", async () => {
     const who = await k.ownWallet();
     const { id } = (await k.keep(who, kit(0))).body.planned;
@@ -843,8 +857,12 @@ describe("moveReservations", () => {
     const before = all();
     expect(() => move(from, to)).toThrow(/on chain/);
     expect(all()).toEqual(before);
-    k.created(bound.id);
     k.dead(hash);
+    k.codeSeen(bound.id);
+    const seen = all();
+    expect(() => move(from, to)).toThrow(/on chain/);
+    expect(all()).toEqual(seen);
+    k.created(bound.id);
     const after = all();
     expect(() => move(from, to)).toThrow(/on chain/);
     expect(all()).toEqual(after);

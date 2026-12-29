@@ -3,6 +3,7 @@ import type { Address } from "viem";
 import { buildFounderClient, parentOriginsState } from "../adapters/turnkey/founderOrg";
 import { bucketsByKey } from "../api/routes/legalBodyOrders";
 import type { Config } from "../config/env";
+import type { GuardianFacts } from "../legalBody/orders";
 import { opsLog } from "../observability/opsLog";
 import { SqliteAccessInviteRepository } from "../persistence/accessInviteRepository";
 import { SqliteFounderSignInRepository } from "../persistence/founderSignInRepository";
@@ -19,6 +20,19 @@ import { READ_LIMIT_MS, toldOf, withinLimit } from "./turnkeyLimits";
  * a wallet kept for a company and an address of a kit still do not sign in, and a founder who signed
  * up with Face ID before is not let in unchecked.
  */
+
+/** What an order reads of the founders' records (`LegalBodyOrderDeps.guardianFacts`): each answer
+ *  is one row found by index, on every deployment. */
+export function guardianFactsOf(db: Database.Database): GuardianFacts {
+  const accounts = new SqliteGuardianAccountRepository(db);
+  const signIns = new SqliteFounderSignInRepository(db);
+  const reserved = new SqliteReservedOwnerWalletRepository(db);
+  return {
+    companyHasAccount: (companyId) => accounts.inUseOf(companyId) !== undefined,
+    walletOnlySignsIn: (wallet) =>
+      signIns.findByWallet(wallet) !== undefined || reserved.find(wallet) !== undefined,
+  };
+}
 
 /** What one client address may ask of each of the two buckets: ten at once, ten a minute. */
 const BURST = 10;

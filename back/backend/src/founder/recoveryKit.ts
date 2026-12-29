@@ -235,9 +235,10 @@ function answerOf(deps: FounderDeps, kit: RecoveryKit, again: boolean): KeptKit 
 const inUse = (repo: GuardianAccountRepository, kit: RecoveryKit): GuardianAccountRow[] =>
   repo.ofKit(kit.kitId).filter((row) => row.outOfUseAt === null);
 
-/** Whether a row has something on chain, or something sent that may still get there. */
+/** Whether a row has something on chain, as planned or not, or something sent that may still get
+ *  there. */
 const isSent = (repo: GuardianAccountRepository, row: GuardianAccountRow): boolean =>
-  row.state === "created" || repo.hasLiveSend(row.guardianAccountId);
+  row.state === "created" || row.codeSeenAt !== null || repo.hasLiveSend(row.guardianAccountId);
 
 /**
  * Keeps a founder's kit and plans their next account with it. A list we hold already is a success

@@ -2407,6 +2407,8 @@ CREATE TABLE guardian_accounts (
       OR (typeof(created_block) = 'integer' AND created_block >= 0)),
     create_tx_hash TEXT CHECK (create_tx_hash IS NULL OR (typeof(create_tx_hash) = 'text' AND length(CAST(create_tx_hash AS BLOB)) = 66 AND length(create_tx_hash) = 66
       AND substr(create_tx_hash, 1, 2) = '0x' AND substr(create_tx_hash, 3) NOT GLOB '*[^0-9a-f]*')),
+    -- When code was first read at the address, as planned or not.
+    code_seen_at   INTEGER CHECK (code_seen_at IS NULL OR (typeof(code_seen_at) = 'integer' AND code_seen_at BETWEEN 100000000000 AND 9007199254740991)),
     out_of_use_at  INTEGER CHECK (out_of_use_at IS NULL OR (typeof(out_of_use_at) = 'integer' AND out_of_use_at BETWEEN 100000000000 AND 9007199254740991)),
     next_check_at  INTEGER NOT NULL CHECK (typeof(next_check_at) = 'integer' AND next_check_at BETWEEN 100000000000 AND 9007199254740991),
     checks         INTEGER NOT NULL DEFAULT 0 CHECK (typeof(checks) = 'integer' AND checks >= 0),
@@ -2556,7 +2558,8 @@ CREATE TRIGGER trg_guardian_accounts_no_replace
 CREATE TRIGGER trg_guardian_accounts_born_planned
   BEFORE INSERT ON guardian_accounts FOR EACH ROW
   WHEN NEW.state IS NOT 'planned' OR NEW.created_at IS NOT NULL OR NEW.created_block IS NOT NULL
-    OR NEW.create_tx_hash IS NOT NULL OR NEW.out_of_use_at IS NOT NULL OR NEW.checks IS NOT 0
+    OR NEW.create_tx_hash IS NOT NULL OR NEW.code_seen_at IS NOT NULL
+    OR NEW.out_of_use_at IS NOT NULL OR NEW.checks IS NOT 0
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: a row is born planned');
   END;
@@ -2625,6 +2628,7 @@ CREATE TRIGGER trg_guardian_accounts_written_once
             AND NEW.created_block IS OLD.created_block
             AND NEW.create_tx_hash IS OLD.create_tx_hash)
           OR (OLD.state = 'planned' AND NEW.state = 'created'))
+        AND (OLD.code_seen_at IS NULL OR NEW.code_seen_at IS OLD.code_seen_at)
         AND (OLD.out_of_use_at IS NULL OR NEW.out_of_use_at IS OLD.out_of_use_at))
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: a column is written once');
@@ -2692,6 +2696,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798568699009');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798568699009');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798568699025');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798573267229');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798573267229');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798573267244');

@@ -87,6 +87,7 @@ import {
   LEGAL_BODY_FLOW_DEFAULTS,
 } from "../../src/config/env";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { storedAdoptionChecks } from "../../src/legalBody/adoption";
 import {
@@ -391,6 +392,8 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
     now,
     // The door's reads of a create's receipt follow each other at once: a 202 costs no real time.
     sleep: async () => {},
+    ordersNotOpen: false,
+    guardianFacts: guardianFactsOf(db),
   };
   const outflows = buildOutflowMeter(db, {
     ceilingAtomic: OUTFLOW_CEILING_ATOMIC,

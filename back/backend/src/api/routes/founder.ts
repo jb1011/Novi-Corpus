@@ -76,7 +76,8 @@ function founderDoorFailed(name: string, err: unknown): ApiError {
   });
   return new ApiError("internal_error", 500, "internal error");
 }
-const founderDoor = <T>(name: string, run: () => T | Promise<T>): Promise<T> =>
+/** A door of the founders. `POST /companies` is one where it gives the company an account. */
+export const founderDoor = <T>(name: string, run: () => T | Promise<T>): Promise<T> =>
   door(name, run, founderDoorFailed);
 
 /**

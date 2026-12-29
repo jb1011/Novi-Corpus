@@ -167,13 +167,14 @@ export function accountStates(db: Database.Database, now: () => number) {
       id,
     );
   /** Signed bytes stored for the row; the transaction's hash. */
-  function send(id: string): string {
+  function send(id: string, nonce = 1): string {
     const hash = `0x${randomBytes(32).toString("hex")}`;
     run(
       `INSERT INTO guardian_account_sends (tx_hash, guardian_account_id, nonce, raw_tx, gas, signed_at)
-       VALUES (?, ?, 1, '0x02', 400000, ?)`,
+       VALUES (?, ?, ?, '0x02', 400000, ?)`,
       hash,
       id,
+      nonce,
       now(),
     );
     return hash;
@@ -188,6 +189,9 @@ export function accountStates(db: Database.Database, now: () => number) {
       now(),
       id,
     );
+  /** Code was read at the account's address. */
+  const codeSeen = (id: string) =>
+    run("UPDATE guardian_accounts SET code_seen_at = ? WHERE guardian_account_id = ?", now(), id);
   const putAway = (id: string) =>
     run("UPDATE guardian_accounts SET out_of_use_at = ? WHERE guardian_account_id = ?", now(), id);
   /** Closes an account, as the joining of two accounts does. */
@@ -201,5 +205,5 @@ export function accountStates(db: Database.Database, now: () => number) {
       unknown
     >;
 
-  return { company, abandon, bind, send, dead, created, putAway, close, rows, account };
+  return { company, abandon, bind, send, dead, created, codeSeen, putAway, close, rows, account };
 }

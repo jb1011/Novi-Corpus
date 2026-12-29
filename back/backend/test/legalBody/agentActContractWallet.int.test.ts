@@ -72,6 +72,7 @@ import {
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
   LEGAL_BODY_FLOW_DEFAULTS,
 } from "../../src/config/env";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import {
   AGENT_ACT_FORM,
@@ -266,6 +267,8 @@ function deploy(lb: LegalBodyChain): Deployment {
     identityBucket: open,
     transaction: (fn) => legalBodies.transaction(fn),
     sleep: async () => {},
+    ordersNotOpen: false,
+    guardianFacts: guardianFactsOf(db),
   };
   const customerDeps = sandboxCustomerCompanyDeps(
     { db, companies, declarations, checks, store },

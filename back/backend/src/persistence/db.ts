@@ -3913,8 +3913,9 @@ const GUARDIAN_ACCOUNT_OWNER_REFUSED = `(NEW.owner_kind = 'owner_wallet'
  *    owner wallet, no guardian account and no owner of one.
  *  - `guardian_accounts`: one row per account planned for a company. It is `planned` with all that
  *    gives its address (owner, kit address, salt), is bound to a company of its account once, and
- *    is `created` once the chain shows it. `next_check_at` and `checks` are the schedule of whoever
- *    looks. A row COUNTS while it is in use (`out_of_use_at` null) or `created`: one that counts
+ *    is `created` once the chain shows it. `code_seen_at` is when code was first read at its address,
+ *    whatever it was: from then on nothing gives its wallet and its kit address to another company.
+ *    `next_check_at` and `checks` are the schedule of whoever looks. A row COUNTS while it is in use (`out_of_use_at` null) or `created`: one that counts
  *    holds its kit address, and its owner where that is an `owner_wallet`, so a planned row that is
  *    put away frees both and one on chain never does. A company has one row in use, and an account
  *    one that no company has yet. An `owner_wallet` is one kept for the row's account; a
@@ -3981,6 +3982,8 @@ const GUARDIAN_ACCOUNTS_DDL = `
     created_block  INTEGER CHECK (created_block IS NULL
       OR (typeof(created_block) = 'integer' AND created_block >= 0)),
     create_tx_hash TEXT CHECK (create_tx_hash IS NULL OR (${sqlIsHash("create_tx_hash")})),
+    -- When code was first read at the address, as planned or not.
+    code_seen_at   INTEGER CHECK (code_seen_at IS NULL OR (${sqlIsMillis("code_seen_at")})),
     out_of_use_at  INTEGER CHECK (out_of_use_at IS NULL OR (${sqlIsMillis("out_of_use_at")})),
     next_check_at  INTEGER NOT NULL CHECK (${sqlIsMillis("next_check_at")}),
     checks         INTEGER NOT NULL DEFAULT 0 CHECK (typeof(checks) = 'integer' AND checks >= 0),
@@ -4121,7 +4124,8 @@ const GUARDIAN_ACCOUNTS_DDL = `
   CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_born_planned
   BEFORE INSERT ON guardian_accounts FOR EACH ROW
   WHEN NEW.state IS NOT 'planned' OR NEW.created_at IS NOT NULL OR NEW.created_block IS NOT NULL
-    OR NEW.create_tx_hash IS NOT NULL OR NEW.out_of_use_at IS NOT NULL OR NEW.checks IS NOT 0
+    OR NEW.create_tx_hash IS NOT NULL OR NEW.code_seen_at IS NOT NULL
+    OR NEW.out_of_use_at IS NOT NULL OR NEW.checks IS NOT 0
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: a row is born planned');
   END;
@@ -4178,6 +4182,7 @@ const GUARDIAN_ACCOUNTS_DDL = `
             AND NEW.created_block IS OLD.created_block
             AND NEW.create_tx_hash IS OLD.create_tx_hash)
           OR (OLD.state = 'planned' AND NEW.state = 'created'))
+        AND (OLD.code_seen_at IS NULL OR NEW.code_seen_at IS OLD.code_seen_at)
         AND (OLD.out_of_use_at IS NULL OR NEW.out_of_use_at IS OLD.out_of_use_at))
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: a column is written once');

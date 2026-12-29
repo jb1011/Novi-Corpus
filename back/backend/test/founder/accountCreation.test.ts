@@ -204,7 +204,7 @@ describe("a company is cleared", () => {
     ["passed", "revoked", "reinstated", "passed"],
   ];
 
-  test("one we form: ready, and its latest check is no revocation; a declared one: its latest check passed; an abandoned one never. The list of the due rows says the same", async () => {
+  test("one we form: ready, and its latest check is no revocation; a declared one: its latest check passed; an abandoned one never. The list of the due rows says the same, and has every row with a creation on its way", async () => {
     const who = await k.ownWallet();
     keepKit(who);
     for (const provider of ["doola", CUSTOMER_PROVIDER])
@@ -217,12 +217,15 @@ describe("a company is cleared", () => {
               ? latest === "passed"
               : status === "ready" && latest !== "revoked");
           const { id, companyId } = bindNext(who);
+          const sent = k.send(id);
           for (const result of history) appendCheck(checks, companyId, result);
           h.db
             .prepare("UPDATE companies SET provider = ?, status = ? WHERE company_id = ?")
             .run(provider, status, companyId);
           const what = `${provider} ${status} ${history.join(",")}`;
           expect(companyCleared(deps, companyId), what).toBe(expected);
+          expect(due(), `${what}, sent`).toEqual([id]);
+          k.dead(sent);
           // A row of an abandoned company is in the list too: it is put away there.
           expect(due(), what).toEqual(expected || status === "abandoned" ? [id] : []);
           k.putAway(id);
@@ -295,7 +298,15 @@ describe("the creation", () => {
     // Signed is not created.
     expect(rowOf(id)).toMatchObject({ state: "planned", createdAt: null, outOfUseAt: null });
     expect(inMs(id)).toBe(MINUTE);
-    expect(h.lines).toEqual([]);
+    expect(h.lines).toEqual([
+      {
+        opslog: "guardian_account_creation_sent",
+        at: expect.any(String),
+        level: "info",
+        guardianAccountId: id,
+        txHash: sends()[0]?.tx_hash,
+      },
+    ]);
   });
 
   test("is the call the row's owner, kit address and salt give, to the factory", async () => {
@@ -333,7 +344,17 @@ describe("the creation", () => {
       createdAt: h.clock.ms,
       createdBlock: Number(block),
       createTxHash: hash,
+      codeSeenAt: h.clock.ms,
     });
+    expect(h.linesOf("guardian_account_created")).toEqual([
+      {
+        opslog: "guardian_account_created",
+        at: expect.any(String),
+        level: "info",
+        guardianAccountId: id,
+        txHash: hash,
+      },
+    ]);
     expect(
       h.founder.screening.repo.latestScreened(
         { tenantId: who.accountId, kind: "wallet", key: row.address },
@@ -364,6 +385,14 @@ describe("the creation", () => {
     expect(await settle(id)).toBe("created");
     expect(rowOf(id)).toMatchObject({ state: "created", createTxHash: null });
     expect(n.calls()).toEqual(["read"]);
+    expect(h.lines).toEqual([
+      {
+        opslog: "guardian_account_created",
+        at: expect.any(String),
+        level: "info",
+        guardianAccountId: id,
+      },
+    ]);
   });
 
   test("somebody else created it while ours was on its way: ours is not the one that did", async () => {
@@ -390,6 +419,7 @@ describe("the creation", () => {
     n.before.read = () => deps.accounts.markCreated(id, theirs);
     expect(await settle(id)).toBe("created");
     expect(rowOf(id)).toMatchObject({ createdAt: theirs.at, createdBlock: 7 });
+    expect(h.linesOf("guardian_account_created")).toEqual([]);
   });
 
   test("a row that changed since it was listed is read again before anything is asked", async () => {
@@ -454,15 +484,52 @@ describe("an account that is not as planned", () => {
           level: "error",
           severity: "CRITICAL",
           guardianAccountId: id,
+          code: differences.join("."),
           differences,
         },
       ]);
       expect(n.calls()).toEqual(["read"]);
-      // The same row an hour later, and another row, are the same alert.
+      // The same row an hour later, and another row that differs in the same way, are the same alert.
       const [{ opslog, at, ...fields } = {} as Record<string, unknown>] = h.lines;
-      expect(alertOf(opslog as string, fields)?.key).toBe("guardian_account_not_as_planned");
+      expect(alertOf(opslog as string, fields)?.key).toBe(
+        `guardian_account_not_as_planned|code=${differences.join(".")}`,
+      );
     },
   );
+
+  test("the alert says everything that differs, even all of it at once, and no address", async () => {
+    const { id } = await bound();
+    const other = getAddress(`0x${"3".repeat(40)}`);
+    n.create(rowOf(id), {
+      masterCopy: other,
+      owners: [other],
+      threshold: 2n,
+      modules: [other],
+      kits: [other],
+      kitThreshold: 2n,
+      guard: other,
+      fallbackHandler: other,
+    });
+    await settle(id);
+    const [{ opslog, at, ...fields } = {} as Record<string, unknown>] = h.lines;
+    expect(alertOf(opslog as string, fields)?.detail).toEqual({
+      code: "master_copy.owners.threshold.modules.kits.kit_threshold.guard.fallback_handler",
+    });
+  });
+
+  test("when code was first read there is kept, whatever the reading shows, and only that once", async () => {
+    const { id } = await bound();
+    await settle(id);
+    expect(rowOf(id).codeSeenAt).toBeNull();
+    n.create(rowOf(id), { kits: [] });
+    h.clock.ms += MINUTE;
+    const seen = h.clock.ms;
+    expect(await settle(id)).toBe("not_as_planned");
+    expect(rowOf(id)).toMatchObject({ state: "planned", codeSeenAt: seen });
+    h.clock.ms += HOUR;
+    await settle(id);
+    expect(rowOf(id).codeSeenAt).toBe(seen);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -512,7 +579,8 @@ describe("what was sent", () => {
     h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
     expect(await settle(id)).toBe("waiting");
     expect(sends()[0]?.last_broadcast_at).toBe(h.clock.ms);
-    expect(h.lines).toEqual([]);
+    // They had left once: that is said once.
+    expect(h.lines).toMatchObject([{ opslog: "guardian_account_creation_sent" }]);
   });
 
   test("a node that does not take them leaves the row as it was, with one line", async () => {
@@ -572,6 +640,49 @@ describe("what was sent", () => {
     expect(await settle(id)).toBe("created");
   });
 
+  test("bytes that never left ten minutes after they were signed are one critical line an hour, whoever's, until they leave", async () => {
+    const [one, two] = [await bound("ready", 0), await bound("ready", 1)];
+    const never = () => h.linesOf("guardian_account_creation_not_sent");
+    failSends();
+    for (const { id } of [one, two]) await settle(id);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS - 1;
+    for (const { id } of [one, two]) await settle(id);
+    expect(critical()).toEqual([]);
+    h.clock.ms += 1;
+    for (const { id } of [one, two]) await settle(id);
+    expect(never()).toEqual([
+      {
+        opslog: "guardian_account_creation_not_sent",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        guardianAccountId: one.id,
+      },
+    ]);
+    h.clock.ms += HOUR - 1;
+    await settle(two.id);
+    expect(never()).toHaveLength(1);
+    h.clock.ms += 1;
+    await settle(two.id);
+    expect(never()).toHaveLength(2);
+    // They leave at last, and that is their line.
+    n.before.sendRawDirectCall = undefined;
+    h.clock.ms += HOUR;
+    for (const { id } of [one, two]) await settle(id);
+    expect(never()).toHaveLength(2);
+    expect(
+      h.linesOf("guardian_account_creation_sent").map((line) => line.guardianAccountId),
+    ).toEqual([one.id, two.id]);
+  });
+
+  test("bytes a stopped process left behind leave ten minutes later with no critical line", async () => {
+    const { id } = await bound();
+    k.send(id, n.node.mined.at(-1)?.count);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("waiting");
+    expect([n.sent.length, critical()]).toEqual([1, []]);
+  });
+
   test("three a day for one account; the fourth waits, with one critical line", async () => {
     const { id } = await bound();
     for (let i = 0; i < ACCOUNT_SENDS_PER_ROW_PER_DAY; i += 1) {
@@ -616,6 +727,25 @@ describe("what was sent", () => {
     await tick();
     expect(h.linesOf("guardian_account_creates_capped")).toHaveLength(2);
     expect(n.signed).toHaveLength(2);
+  });
+
+  test("each of the lines that come once an hour has an hour of its own", async () => {
+    const [one, two, three] = [
+      await bound("ready", 0),
+      await bound("ready", 1),
+      await bound("ready", 2),
+    ];
+    for (let i = 0; i < ACCOUNT_SENDS_PER_ROW_PER_DAY; i += 1) k.dead(k.send(one.id));
+    k.send(three.id, n.node.mined.at(-1)?.count);
+    deps.maxCreatesPerDay = ACCOUNT_SENDS_PER_ROW_PER_DAY + 1;
+    failSends();
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    for (const { id } of [one, two, three]) await settle(id);
+    expect(critical().map(({ opslog, kind }) => [opslog, kind])).toEqual([
+      ["guardian_account_creates_capped", "account"],
+      ["guardian_account_creates_capped", "all"],
+      ["guardian_account_creation_not_sent", undefined],
+    ]);
   });
 
   test("one that is dead was signed all the same: it counts, and it is dead once", async () => {
@@ -757,6 +887,125 @@ describe("the checks of the wallets", () => {
     expect(asked).toEqual([rowOf(id).address.toLowerCase()]);
     expect(h.linesOf("screening_hit")).toHaveLength(1);
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// On its way, and no longer to be paid for
+// ---------------------------------------------------------------------------------------------
+
+/** What stops a creation from being paid for once one is on its way, how it ends, and what a pass
+ *  then answers when nothing is on its way any more. */
+const STOPS: [string, (b: Bound) => () => void, "waiting" | "held"][] = [
+  [
+    "its company's check is revoked",
+    ({ companyId }) => {
+      appendCheck(checks, companyId, "revoked");
+      return () => appendCheck(checks, companyId, "reinstated");
+    },
+    "waiting",
+  ],
+  [
+    "its founder is held, or its owner has no clear verdict",
+    () => {
+      const { screening } = deps;
+      deps.screening = { ...screening, enforce: false };
+      return () => {
+        deps.screening = screening;
+      };
+    },
+    "held",
+  ],
+];
+
+describe.each(STOPS)("a creation on its way when %s", (_, stop, answer) => {
+  test("is looked at every minute, is never sent again, and its account is created once it is there", async () => {
+    const made = await bound();
+    await settle(made.id);
+    stop(made);
+    for (let i = 0; i < 25; i += 1) {
+      h.clock.ms += MINUTE;
+      expect(due(), `${i}`).toEqual([made.id]);
+      await tick();
+      expect(inMs(made.id), `${i}`).toBe(MINUTE);
+    }
+    expect([n.sent.length, n.signed.length]).toEqual([1, 1]);
+    n.create(rowOf(made.id));
+    n.receipts.set(sends()[0]?.tx_hash as `0x${string}`, "success");
+    h.clock.ms += MINUTE;
+    await tick();
+    expect(rowOf(made.id)).toMatchObject({
+      state: "created",
+      createTxHash: sends()[0]?.tx_hash,
+      outOfUseAt: null,
+    });
+  });
+
+  test("is found dead all the same, and nothing new is signed until that is over", async () => {
+    const made = await bound();
+    await settle(made.id);
+    const over = stop(made);
+    n.nextBlock(1);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(made.id)).toBe(answer);
+    expect(sends()).toMatchObject([{ dead_at: h.clock.ms }]);
+    expect(rowOf(made.id)).toMatchObject({ state: "planned", outOfUseAt: null });
+    expect(n.signed).toHaveLength(1);
+    over();
+    h.clock.ms += MINUTE;
+    await tick();
+    expect(n.signed).toHaveLength(2);
+  });
+
+  test("bytes that never left stay where they are until that is over", async () => {
+    const made = await bound();
+    failSends();
+    await settle(made.id);
+    n.before.sendRawDirectCall = undefined;
+    const over = stop(made);
+    for (let i = 0; i < 3; i += 1) {
+      h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+      expect(await settle(made.id)).toBe("waiting");
+    }
+    expect(n.sent).toHaveLength(1);
+    over();
+    h.clock.ms += MINUTE;
+    await tick();
+    expect(n.sent).toHaveLength(2);
+    expect(sends()).toMatchObject([{ last_broadcast_at: h.clock.ms }]);
+  });
+
+  test("while the bytes wait their turn to be sent again: they are not", async () => {
+    const made = await bound();
+    await settle(made.id);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    const release = deferred<void>();
+    const other = withSenderLock(RELAY, () => release.promise);
+    const settling = settle(made.id);
+    // Long enough for everything but the lock.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const last = n.calls().at(-1);
+    stop(made);
+    release.resolve();
+    await other;
+    expect([last, await settling]).toEqual(["platformNonce", "waiting"]);
+    expect(n.sent).toHaveLength(1);
+  });
+});
+
+test("five creations on their way for companies that are no longer cleared leave the next account its turn", async () => {
+  const who = await k.ownWallet();
+  keepKit(who);
+  const stopped = Array.from({ length: 5 }, () => bindNext(who));
+  for (const { id, companyId } of stopped) {
+    k.send(id, n.node.mined.at(-1)?.count);
+    appendCheck(checks, companyId, "revoked");
+  }
+  h.clock.ms += 1;
+  const next = bindNext(who);
+  await tick();
+  expect(n.sent).toEqual([]);
+  await tick();
+  expect(sends().filter((s) => s.guardian_account_id === next.id)).toHaveLength(1);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -977,6 +1226,53 @@ describe.each(ABANDONS)("a company abandoned %s", (_, abandon) => {
     expect(sends()).toMatchObject([{ guardian_account_id: next.id }]);
   });
 
+  test("with an account on chain that is not as planned: looked at once a day, and never put away, by the leg or at its founder's door", async () => {
+    const who = await k.faceId();
+    keepKit(who);
+    const made = bindNext(who);
+    await settle(made.id);
+    const before = n.node.block;
+    n.nextBlock(1);
+    n.create(rowOf(made.id), { kits: [] });
+    abandon(made);
+    h.clock.ms += MINUTE;
+    const seen = h.clock.ms;
+    expect(await settle(made.id)).toBe("not_as_planned");
+    expect(inMs(made.id)).toBe(24 * HOUR);
+    const stays = { state: "planned", outOfUseAt: null, codeSeenAt: seen };
+    expect(rowOf(made.id)).toMatchObject(stays);
+    // A node that is behind shows no account, and the nonce passed: the bytes are dead, no more.
+    const { read } = n.chain;
+    deps.chain = { ...n.chain, read: (account) => read(account, before + 1n) };
+    h.clock.ms += 24 * HOUR;
+    expect(await settle(made.id)).toBe("waiting");
+    expect(sends()).toMatchObject([{ dead_at: h.clock.ms }]);
+    expect(rowOf(made.id)).toMatchObject(stays);
+    expect(inMs(made.id)).toBe(24 * HOUR);
+    // With nothing on its way, the founder plans again: another wallet, another number of the kit.
+    const next = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+    expect(rowOf(made.id)).toMatchObject(stays);
+    expect(next.owner).not.toBe(rowOf(made.id).owner);
+    expect(next.kitIndex).toBe(1);
+    // It reads as planned at last: created and out of use, and its wallet stays its own.
+    deps.chain = n.chain;
+    n.create(rowOf(made.id));
+    h.clock.ms += 24 * HOUR;
+    await tick();
+    expect(rowOf(made.id)).toMatchObject({ state: "created", outOfUseAt: h.clock.ms });
+    expect(h.founder.guardianAccounts.ownerTaken(rowOf(made.id).owner)).toBe(true);
+  });
+
+  test("code read at its address by another request while this pass reads none: it is not put away", async () => {
+    const made = await bound();
+    abandon(made);
+    n.before.read = () => {
+      k.codeSeen(made.id);
+    };
+    expect(await settle(made.id)).toBe("waiting");
+    expect(rowOf(made.id)).toMatchObject({ outOfUseAt: null, codeSeenAt: h.clock.ms });
+  });
+
   test("while its founder is not cleared, or the check is out: it is put away all the same", async () => {
     const made = await bound();
     abandon(made);
@@ -1087,6 +1383,7 @@ describe("the pass over the due rows", () => {
         errorName: "Error",
         rescheduled: true,
       },
+      expect.objectContaining({ opslog: "guardian_account_creation_sent", guardianAccountId: c }),
     ]);
     expect(due()).toEqual([a]);
     // A row is due at its time, not before.
@@ -1138,8 +1435,22 @@ describe("the pass over the due rows", () => {
     h.clock.ms += HOUR;
     await tick();
     const { address, owner, kitAddress, saltNonce } = rowOf(id);
+    // And another one that works.
+    n.before.sendRawDirectCall = undefined;
+    const works = await bound("ready", 1);
+    await settle(works.id);
+    n.create(rowOf(works.id));
+    await settle(works.id);
     const text = JSON.stringify(h.lines).toLowerCase();
-    expect(h.lines).toHaveLength(2);
+    expect(h.lines.map((line) => line.opslog)).toEqual([
+      "guardian_account_send_failed",
+      "guardian_account_not_as_planned",
+      "guardian_account_creation_sent",
+      "guardian_account_created",
+    ]);
+    const { address: a, owner: o, kitAddress: kitOf, saltNonce: salt } = rowOf(works.id);
+    for (const secret of [a, o, kitOf, salt, n.sent[1] ?? "none"])
+      expect(text).not.toContain(secret.toLowerCase());
     for (const secret of [address, owner, kitAddress, saltNonce, n.sent[0] ?? "none"])
       expect(text).not.toContain(secret.toLowerCase());
   });

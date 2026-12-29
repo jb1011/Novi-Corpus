@@ -148,7 +148,8 @@ export function planWith(
 /**
  * The account's one planned row that no company has yet: the one there is while its owner is one
  * this caller can have, its kit the current one and its chain ours, else a new one in its place.
- * First, what an abandoned company held is free again. In one transaction, or within the caller's.
+ * First, what an abandoned company held is free again, unless something is at its account's address
+ * or may still get there. In one transaction, or within the caller's.
  * Refuses as `ownerToPlan` does. The owner is not screened here: that is the door's.
  */
 export function planGuardianAccount(
@@ -275,7 +276,8 @@ export type GuardianAccountReadingView = Omit<
 > & { block: string; threshold: string; nonce: string; kitThreshold: string };
 
 /** The reading door: `rate_limited` first of all, then one of the founder's own accounts read on
- *  chain now, and whether it is as planned. It settles nothing. */
+ *  chain now, and whether it is as planned. It settles nothing: it only keeps that code was seen
+ *  there, so that no other company is given the account's wallet. */
 export async function readingForCaller(
   deps: FounderDeps,
   chain: GuardianAccountChainPort,
@@ -289,6 +291,7 @@ export async function readingForCaller(
   const contracts = accountAddresses(row.chainId);
   if (contracts === null) throw new Error("no contracts are pinned for the account's chain");
   const read = await chain.read(row.address);
+  if (read.codeHash !== null) deps.guardianAccounts.noteCode(row.guardianAccountId, deps.now());
   const plan = { owner: row.owner, kit: row.kitAddress };
   const { block, threshold, nonce, kitThreshold, kits: _, ...rest } = read;
   return {

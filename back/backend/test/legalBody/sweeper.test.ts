@@ -796,8 +796,9 @@ describe("the guardian accounts", () => {
   });
 
   test("without the setting, the table of the accounts is never read", async () => {
+    const sw = sweeper();
     db.exec("ALTER TABLE guardian_accounts RENAME TO guardian_accounts_gone");
-    await sweeper().tick();
+    await sw.tick();
     expect(linesNamed("legal_body_sweep_failed")).toEqual([]);
   });
 });

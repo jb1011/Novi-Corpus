@@ -48,6 +48,7 @@ import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
@@ -60,6 +61,7 @@ import {
   recordIdentity,
   worldFor,
 } from "../helpers/customerCompanyFixtures";
+import { paymentCfg } from "../helpers/formationPayment";
 import { type FounderHarness, founderHarness } from "../helpers/founderFakes";
 import { type TestFounder, founderKits, kit } from "../helpers/founderKits";
 import { legalTextsWithStatus } from "../helpers/legalBodyFixtures";
@@ -457,6 +459,41 @@ test("both near-limit warnings fire while there is still headroom", () => {
     expect(ceiling).not.toHaveProperty("tenantId");
     // …and the quota's does name one, because that one is exactly who it is about.
     expect(quota).toHaveProperty("tenantId");
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("the lines of what was made go to the caller that says when they are written, all of them together", () => {
+  const events: string[] = [];
+  const spy = vi.spyOn(console, "log").mockImplementation((line: string) => {
+    events.push((JSON.parse(line) as { opslog: string }).opslog);
+  });
+  try {
+    const waiting: (() => void)[] = [];
+    const payment = paymentCfg(new SqliteFormationPaymentRepository(db));
+    /** Room for `companies`, so the last of them is near both limits. */
+    const roomFor = (companies: number, over: Partial<CreateCompanyDeps> = {}) =>
+      deps({ dailyCeiling: 1, maxPerTenant: companies, payment, ...over });
+    const later = { afterCommit: (write: () => void) => waiting.push(write) };
+    const caller = legacyCaller(TENANT);
+    expect(createCompany(roomFor(1, later), caller, intake(newParty()))).toHaveProperty("quote");
+    expect([events, waiting.length]).toEqual([[], 1]);
+    waiting[0]?.();
+    const all = [
+      "company_created",
+      "formation_quota_warning",
+      "formation_ceiling_warning",
+      "formation_payment_quoted",
+    ];
+    expect(events).toEqual(all);
+    // With nobody to wait for, at once.
+    events.length = 0;
+    createCompany(roomFor(2), caller, intake(newParty(), { names: SECOND_NAMES }));
+    expect(events).toEqual(all);
+    // A create that is refused leaves nothing to write.
+    expect(createCompany(roomFor(3, later), caller, intake("none"))).toHaveProperty("error");
+    expect(waiting).toHaveLength(1);
   } finally {
     spy.mockRestore();
   }

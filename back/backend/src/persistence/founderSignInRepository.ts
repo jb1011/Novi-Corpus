@@ -155,7 +155,11 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
       holder: db.prepare(
         "SELECT * FROM founder_sign_ins WHERE invite_hash = ? AND released_at IS NULL",
       ),
-      byWallet: db.prepare("SELECT * FROM founder_sign_ins WHERE lower(sign_in_wallet) = ?"),
+      // The second condition is the index's own, which it needs to be used.
+      byWallet: db.prepare(
+        `SELECT * FROM founder_sign_ins
+          WHERE lower(sign_in_wallet) = ? AND sign_in_wallet IS NOT NULL`,
+      ),
       bySubOrganization: db.prepare("SELECT * FROM founder_sign_ins WHERE sub_organization_id = ?"),
       release: db.prepare(
         `UPDATE founder_sign_ins SET released_at = ?

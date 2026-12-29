@@ -81,6 +81,7 @@ const row = (i = 0, change: Record<string, unknown> = {}) => {
     created_at: null,
     created_block: null,
     create_tx_hash: null,
+    code_seen_at: null,
     out_of_use_at: null,
     next_check_at: T0 + 10,
     checks: 0,
@@ -345,6 +346,7 @@ describe("guardian_accounts", () => {
       createdAt: null,
       createdBlock: null,
       createTxHash: null,
+      codeSeenAt: null,
       outOfUseAt: null,
       nextCheckAt: T0 + 10,
       checks: 0,
@@ -379,6 +381,7 @@ describe("guardian_accounts", () => {
       { created_at: T0 + 11 },
       { created_block: 7 },
       { create_tx_hash: hash32("a") },
+      { code_seen_at: T0 + 11 },
       { out_of_use_at: T0 + 11 },
       { checks: 1 },
     ])
@@ -411,6 +414,8 @@ describe("guardian_accounts", () => {
     const id = bound(1);
     for (const wrong of [
       `out_of_use_at = ${T0 / 1000}`,
+      `code_seen_at = ${T0 / 1000}`,
+      "code_seen_at = 'now'",
       "checks = -1",
       `state = 'created', created_at = ${T0 / 1000}, created_block = 7`,
       `state = 'created', created_at = ${T0 + 11}, created_block = -1`,
@@ -508,6 +513,24 @@ describe("guardian_accounts", () => {
         `create_tx_hash = '${hash32("a")}'`,
       ])
         expect(() => change(id, set), set).toThrow(/written once/);
+    });
+
+    test("when code was first read at its address, once, whatever becomes of the row", () => {
+      const id = bound(0);
+      expect(accounts.noteCode(id, T0 + 60)).toBe(true);
+      expect(accounts.noteCode(id, T0 + 61)).toBe(false);
+      expect(accounts.find(id)?.codeSeenAt).toBe(T0 + 60);
+      for (const set of [`code_seen_at = ${T0 + 61}`, "code_seen_at = NULL"])
+        expect(() => change(id, set), set).toThrow(/written once/);
+      s.created(id);
+      expect(() => change(id, "code_seen_at = NULL")).toThrow(/written once/);
+      expect(change(id, `next_check_at = ${T0 + 70}`)).toBe(1);
+      expect(s.account(id).code_seen_at).toBe(T0 + 60);
+      // It is kept of a planned row in use, and of no other.
+      const [gone, there] = [planned(1), bound(2)];
+      s.putAway(gone);
+      s.created(there);
+      for (const other of [gone, there]) expect(accounts.noteCode(other, T0 + 60)).toBe(false);
     });
 
     test("out of use, once", () => {

@@ -395,6 +395,29 @@ describe("a company the founder drops", () => {
     expect(k.account(id).out_of_use_at).toBe(h.clock.ms);
   });
 
+  test("code read at its address, as planned or not: its wallet and its number of the kit stay taken for good", async () => {
+    const who = await k.faceId();
+    await withKit(who);
+    const { id, companyId } = await nextCompany(who, "ready");
+    const hash = k.send(id);
+    k.codeSeen(id);
+    k.dead(hash);
+    k.abandon(companyId);
+    expect(release(who)).toBe(0);
+    expect(ownerToPlan(h.founder, who.caller)).toBe(who.org.keys[2]?.address);
+    // The next company gets another of each.
+    const next = await nextCompany(who);
+    expect(k.account(id)).toMatchObject({ state: "planned", out_of_use_at: null });
+    expect(k.account(next.id)).toMatchObject({ owner: who.org.keys[2]?.address, kit_index: 1 });
+    // Created and out of use, as a dropped company's account ends: as taken as before.
+    k.created(id);
+    k.putAway(id);
+    expect((await k.plan(who)).body.owner).toBe(who.org.keys[3]?.address);
+    expect(k.rows("guardian_accounts").map((r) => r.kit_index)).toEqual(
+      expect.arrayContaining([0, 1, 2]),
+    );
+  });
+
   test("puts away nothing of a company that goes on, of an account on chain, or of another founder", async () => {
     const who = await k.ownWallet();
     await withKit(who);

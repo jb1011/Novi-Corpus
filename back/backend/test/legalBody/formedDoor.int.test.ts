@@ -70,6 +70,7 @@ import {
 } from "../../src/config/env";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { redactPii } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { sandboxStandInFilingNumber } from "../../src/legalBody/companyFields";
 import { expireStaleCustomerCompanies } from "../../src/legalBody/customerCompany";
@@ -313,6 +314,8 @@ function deploy(): Deployment {
     transaction: (fn) => legalBodies.transaction(fn),
     now,
     sleep: async () => {},
+    ordersNotOpen: false,
+    guardianFacts: guardianFactsOf(db),
   };
   const legalBodySweeper = new LegalBodySweeper({
     ...orderDeps,

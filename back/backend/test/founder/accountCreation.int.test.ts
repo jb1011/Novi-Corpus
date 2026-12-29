@@ -137,7 +137,11 @@ describe("a bound row of a ready company", () => {
     expect(rowOf(row.guardianAccountId).createdBlock).toBeGreaterThanOrEqual(
       Number(receipt.blockNumber),
     );
-    expect(h.lines).toEqual([]);
+    const line = { level: "info", guardianAccountId: row.guardianAccountId, txHash: send.txHash };
+    expect(h.lines).toMatchObject([
+      { opslog: "guardian_account_creation_sent", ...line },
+      { opslog: "guardian_account_created", ...line },
+    ]);
   });
 
   test("somebody else sends the same creation first: found and created, with no send of ours", async () => {

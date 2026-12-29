@@ -59,6 +59,7 @@ import {
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
   LEGAL_BODY_FLOW_DEFAULTS,
 } from "../../src/config/env";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { CHARTER_RECORD_NOTES, type CharterRecordDeps } from "../../src/legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../../src/legalBody/customerCompany";
@@ -345,6 +346,8 @@ function deploy(opts: DeployOptions = {}): Deployment {
     transaction: (fn) => legalBodies.transaction(fn),
     now,
     sleep: async () => {},
+    ordersNotOpen: false,
+    guardianFacts: guardianFactsOf(db),
   };
   const customerDeps = sandboxCustomerCompanyDeps(
     { db, companies, declarations, checks, store },

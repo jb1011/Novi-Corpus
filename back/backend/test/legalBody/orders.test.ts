@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { apiOnError } from "../../src/api/errors";
 import { ApiError } from "../../src/errors";
+import { planGuardianAccount } from "../../src/founder/guardianAccounts";
 import { agreementDocNames, readVerifiedAgreement } from "../../src/legalBody/agreement";
 import {
   type LegalBodyOrderDeps,
@@ -48,6 +49,8 @@ import {
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
 import { MemoryDocumentStore } from "../helpers/formationFakes";
+import { type FounderHarness, founderHarness } from "../helpers/founderFakes";
+import { type TestFounder, founderKits, kit } from "../helpers/founderKits";
 import {
   BODY,
   DAY_MS,
@@ -56,6 +59,7 @@ import {
   OTHER_FACTORY,
   REGISTRY,
   TransportFailure,
+  appendCheck,
   customerCompany,
   legalBodyOrderDeps,
   openLegalBodyStores,
@@ -479,12 +483,91 @@ describe("createOrder", () => {
     );
     expect([rowCount(), eventCount(), s.docStore.files.size]).toEqual([0, 0, 0]);
     // Off, the same order passes as ever.
-    for (const ordersNotOpen of [false, undefined])
-      expect(
-        createOrder(orderDeps({ ordersNotOpen }), legacyCaller(tenant), {
-          companyId: company(tenant),
-        }).id,
-      ).toMatch(/^lb_/);
+    expect(
+      createOrder(orderDeps({ ordersNotOpen: false }), legacyCaller(tenant), { companyId }).id,
+    ).toMatch(/^lb_/);
+  });
+});
+
+describe("where the setting was turned off again, no order names a wallet that is not to be a Guardian", () => {
+  let h: FounderHarness;
+  let k: ReturnType<typeof founderKits>;
+  let own: Stack;
+  beforeEach(() => {
+    h = founderHarness({ invitationRequired: false });
+    k = founderKits(h);
+    own = openStack(h.db);
+  });
+  afterEach(() => h.close());
+
+  let humans = 0;
+  /** A founder a new order could be taken from, with a company of theirs. */
+  async function founder<T extends TestFounder>(signedIn: Promise<T>) {
+    const who = await signedIn;
+    humans += 1;
+    recordHuman(own.store, who.accountId, `7${humans}`, Date.now());
+    return { ...who, companyId: customerCompany(own, who.accountId) };
+  }
+  /** The company's guardian account, planned while the setting was on. */
+  function account(who: TestFounder & { companyId: string }): string {
+    const { addresses, hash } = kit(0);
+    const { accountId, caller } = who;
+    h.founder.kits.keep({ accountId, addresses, addressesHash: hash, at: h.clock.ms });
+    const { guardianAccountId } = planGuardianAccount(h.founder, caller, h.clock.ms);
+    k.bind(guardianAccountId, who.companyId);
+    return guardianAccountId;
+  }
+  const off = (over: Partial<LegalBodyOrderDeps> = {}) =>
+    orderDeps({ ordersNotOpen: false, ...over }, own);
+  const closed = (run: () => unknown) => {
+    refused(run, "orders_not_open", 503);
+    const files = own.docStore.files.size;
+    expect([h.count("legal_bodies"), h.count("legal_body_events"), files]).toEqual([0, 0, 0]);
+  };
+
+  test("a company that has a guardian account in use, whoever orders, and only while it is in use", async () => {
+    const who = await founder(k.ownWallet());
+    const id = account(who);
+    closed(() => createOrder(off(), who.caller, who));
+    // It is that company's: another of theirs is taken an order for.
+    const other = customerCompany(own, who.accountId);
+    expect(createOrder(off(), who.caller, { companyId: other }).id).toMatch(/^lb_/);
+    k.putAway(id);
+    expect(createOrder(off(), who.caller, who).id).toMatch(/^lb_/);
+  });
+
+  test("said before the company is looked at, and never of a company that is not theirs", async () => {
+    const [who, other] = [await founder(k.ownWallet()), await founder(k.ownWallet())];
+    account(who);
+    appendCheck(own.checks, who.companyId, "revoked");
+    closed(() => createOrder(off(), who.caller, who));
+    refused(() => createOrder(off(), other.caller, who), "not_found", 404);
+  });
+
+  test("the wallet a founder signs in with by Face ID, in any letter case, before anything else is read", async () => {
+    const who = await founder(k.faceId());
+    const { accountId, wallet } = who.caller;
+    const unread = off({ world: undefined });
+    closed(() => createOrder(unread, who.caller, who));
+    closed(() => createOrder(unread, { accountId, wallet: wallet.toLowerCase() as Address }, who));
+    // The access list first, as ever.
+    refused(
+      () => createOrder({ ...unread, access: listedOnly([]) }, who.caller, who),
+      "access_by_invitation",
+      403,
+    );
+  });
+
+  test("a wallet kept to own a company's account", async () => {
+    const who = await founder(k.faceId());
+    const kept = who.org.keys[1]?.address as Address;
+    closed(() => createOrder(off(), { accountId: who.accountId, wallet: kept }, who));
+  });
+
+  test("a founder with a wallet of their own orders as ever, whoever signs in by Face ID", async () => {
+    await founder(k.faceId());
+    const who = await founder(k.ownWallet());
+    expect(createOrder(off(), who.caller, who).id).toMatch(/^lb_/);
   });
 });
 

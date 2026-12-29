@@ -13,12 +13,14 @@ import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { MatchOutcome } from "../../src/screening/openSanctionsMatch";
 import { listedOnly } from "../helpers/accessFixtures";
 import { type FakeAccountNode, fakeAccountNode } from "../helpers/accountCreationFakes";
 import { recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
+import { paymentCfg } from "../helpers/formationPayment";
 import { type FounderHarness, deferred, founderHarness } from "../helpers/founderFakes";
 import {
   KIT_CHAIN,
@@ -27,6 +29,7 @@ import {
   doorFailed,
   founderKits,
   kit,
+  ruleOfTables,
 } from "../helpers/founderKits";
 import { clearScreening } from "../helpers/screeningFixtures";
 
@@ -39,7 +42,7 @@ let companies: SqliteCompanyRepository;
 let checks: { answer: (address: string) => Promise<MatchOutcome>; asked: string[] };
 const CLEAR: MatchOutcome = { verdict: "clear", matches: [], partial: false };
 
-function start(p: { setting?: boolean; access?: AccessDeps } = {}) {
+function start(p: { setting?: boolean; access?: AccessDeps; payment?: boolean } = {}) {
   n = fakeAccountNode(KIT_CHAIN);
   checks = { answer: async () => CLEAR, asked: [] };
   h = founderHarness({
@@ -63,6 +66,7 @@ function start(p: { setting?: boolean; access?: AccessDeps } = {}) {
       const pin = { provider: "doola", environment: "sandbox" } as const;
       const access = p.access === undefined ? {} : { access: p.access };
       const limits = { maxPerTenant: 9, dailyCeiling: 90, sandboxSyntheticPii: false };
+      const payment = paymentCfg(new SqliteFormationPaymentRepository(db));
       return {
         ...access,
         repo: new SqliteEntityRepository(db),
@@ -87,6 +91,7 @@ function start(p: { setting?: boolean; access?: AccessDeps } = {}) {
             screening: founder.screening,
             now: founder.now,
             ...access,
+            ...(p.payment === true ? { payment, maxPerTenant: 1, dailyCeiling: 1 } : {}),
             ...(p.setting === false
               ? {}
               : { guardianAccounts: { founder, offered: () => gate.offered } }),
@@ -227,6 +232,103 @@ describe("POST /companies", () => {
     expect(checks.asked).toEqual([]);
   });
 
+  /** Refuses each account's binding to a company, as a rule of the table would. */
+  const refuseBinding = () =>
+    h.db.exec(
+      `CREATE TRIGGER t_refused BEFORE UPDATE OF company_id ON guardian_accounts
+       BEGIN SELECT RAISE(ABORT, 'the owner is not one its account may give'); END`,
+    );
+  const FAILED = {
+    status: 500,
+    body: { error: { code: "internal_error", message: "internal error" } },
+  };
+
+  test("a rule of the tables that refuses the account: the answer of before, one critical line, and nothing is written", async () => {
+    const who = await founder();
+    refuseBinding();
+    h.lines.length = 0;
+    expect(await create(who)).toEqual(FAILED);
+    expect(h.lines).toEqual([ruleOfTables("company_create")]);
+    expect([companies.listByTenant(who.accountId), accountsOf(who)]).toEqual([[], []]);
+  });
+
+  test("another failure is that one line, not critical; a refusal writes none; and with no account to bind there is none, as ever", async () => {
+    const who = await founder();
+    const { create: insert } = SqliteCompanyRepository.prototype;
+    companies.create = () => {
+      throw new TypeError(`no such thing as ${who.caller.wallet}`);
+    };
+    const failed = () => h.linesOf("founder_door_failed");
+    expect(await create(who)).toEqual(FAILED);
+    expect(failed()).toEqual([doorFailed("company_create", { errorName: "TypeError" })]);
+    expect((await create(who, { for: undefined })).status).toBe(500);
+    expect(failed()).toHaveLength(1);
+    companies.create = insert;
+    expect((await create(await founder(false))).status).toBe(409);
+    expect((await create(who, { names: ["", "", ""] })).status).toBe(400);
+    expect(failed()).toHaveLength(1);
+    h.close();
+    start({ setting: false });
+    companies.create = () => {
+      throw new TypeError("no");
+    };
+    expect(await create(await founder(false))).toEqual(FAILED);
+    expect(failed()).toEqual([]);
+  });
+
+  /** The lines a create writes of what it made, each with whether a transaction was still open. */
+  const LINES = [
+    "company_created",
+    "formation_quota_warning",
+    "formation_ceiling_warning",
+    "formation_payment_quoted",
+  ];
+  function linesOfCreates(): [string, boolean][] {
+    const said: [string, boolean][] = [];
+    const { push } = h.lines;
+    h.lines.push = (line) => {
+      if (LINES.includes(line.opslog as string))
+        said.push([line.opslog as string, h.db.inTransaction]);
+      return push.call(h.lines, line);
+    };
+    return said;
+  }
+
+  test("what was made is said once it is committed, on both paths", async () => {
+    for (const setting of [true, false]) {
+      h.close();
+      start({ setting, payment: true });
+      const who = await founder();
+      const said = linesOfCreates();
+      const { status, body: answer } = await create(who);
+      expect([status, answer.payment?.amountUsdc !== undefined], `${setting}`).toEqual([201, true]);
+      expect(said, `${setting}`).toEqual(LINES.map((line) => [line, false]));
+      expect(h.linesOf("company_created")).toMatchObject([{ companyId: answer.companyId }]);
+      expect(h.linesOf("formation_payment_quoted")).toMatchObject([
+        { companyId: answer.companyId },
+      ]);
+    }
+  });
+
+  test("a commit that fails: nothing was made, and nothing is said of it, on both paths", async () => {
+    for (const setting of [true, false]) {
+      h.close();
+      start({ setting, payment: true });
+      const who = await founder();
+      // Nothing refuses before the commit itself.
+      h.db.exec(
+        `CREATE TABLE t_there (id INTEGER PRIMARY KEY);
+         CREATE TABLE t_owed (id INTEGER REFERENCES t_there(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER t_owes AFTER INSERT ON companies
+         BEGIN INSERT INTO t_owed (id) VALUES (1); END`,
+      );
+      const said = linesOfCreates();
+      expect(await create(who), `${setting}`).toEqual(FAILED);
+      expect(companies.listByTenant(who.accountId)).toEqual([]);
+      expect(said, `${setting}`).toEqual([]);
+    }
+  });
+
   test("with the setting off, and for a company for agents: as today", async () => {
     const agents = await founder(false);
     h.gate.offered = false;
@@ -276,6 +378,7 @@ describe("GET /founder/guardian-accounts/:id/reading", () => {
         asPlanned: false,
       },
     });
+    expect(h.founder.guardianAccounts.list(who.accountId)[0]).toEqual(row);
     n.create(row);
     const there = await read(who, id);
     expect(there.body).toMatchObject({
@@ -287,8 +390,25 @@ describe("GET /founder/guardian-accounts/:id/reading", () => {
       expect(text).not.toContain(row.kitAddress.toLowerCase());
       expect(text).not.toContain(row.saltNonce);
     }
-    // It is a reading: the row is settled elsewhere.
-    expect(h.founder.guardianAccounts.list(who.accountId)[0]).toEqual(row);
+    // It is a reading: the row is settled elsewhere. Only that code is there is kept, the first
+    // time it is.
+    const seen = { ...row, codeSeenAt: h.clock.ms };
+    expect(h.founder.guardianAccounts.list(who.accountId)[0]).toEqual(seen);
+    h.clock.ms += 1;
+    await read(who, id);
+    expect(h.founder.guardianAccounts.list(who.accountId)[0]).toEqual(seen);
+  });
+
+  test("the wallet and the number of the kit of an account seen there, as planned or not, go to no other company", async () => {
+    const { who, id, row } = await planned();
+    const company = k.company(who.accountId);
+    k.bind(id, company);
+    n.create(row, { kits: [zeroAddress] });
+    await read(who, id);
+    k.abandon(company);
+    const next = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+    expect(k.account(id).out_of_use_at).toBeNull();
+    expect([next.owner !== row.owner, next.kitIndex]).toEqual([true, row.kitIndex + 1]);
   });
 
   test("an account that is not as planned", async () => {

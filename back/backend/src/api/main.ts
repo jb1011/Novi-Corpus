@@ -68,7 +68,12 @@ import { createCompany } from "../formation/company";
 import { newChainHeadCache } from "../formation/payment";
 import { formationSummary } from "../formation/status";
 import { platformAddresses } from "../founder/addressRoles";
-import { founderDepsOf, founderFaceIdOf, reportParentOrigins } from "../founder/wiring";
+import {
+  founderDepsOf,
+  founderFaceIdOf,
+  guardianFactsOf,
+  reportParentOrigins,
+} from "../founder/wiring";
 import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { startAccountGate } from "../guardianAccount/accountGate";
 import { accountAddresses } from "../guardianAccount/safeAccount";
@@ -965,8 +970,10 @@ async function main() {
           // The access list built above: the order's first gate.
           access,
           // An order still names the session's wallet as the Guardian, which is not a company's
-          // guardian account: none is taken where companies have one.
+          // guardian account: none is taken where companies have one. With the setting off again,
+          // none for a company that has one, nor for a founder who signs in with Face ID.
           ordersNotOpen: accountTable !== null,
+          guardianFacts: guardianFactsOf(db),
         }
       : undefined;
 

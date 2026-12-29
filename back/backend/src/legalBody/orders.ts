@@ -138,12 +138,25 @@ export interface LegalBodyOrderDeps {
   screening?: ScreeningDeps;
   /** True where a company's Guardian is an account of its own (GUARDIAN_ACCOUNTS): no new order is
    *  taken, since an order still names the session's wallet, and a legal body keeps the Guardian it
-   *  is born with. Absent or false: orders are taken. */
-  ordersNotOpen?: boolean;
+   *  is born with. */
+  ordersNotOpen: boolean;
+  /** Read for each new order whatever `ordersNotOpen` says: the setting may be off again once
+   *  founders have such accounts, and an order would then name the wrong Guardian. */
+  guardianFacts: GuardianFacts;
   /** The access list (`src/access/access.ts`): where it is required, a new order is refused for an
    *  account not on it, first. Only the order reads it: the later steps of an order never do.
    *  Absent or not required: nothing is read. */
   access?: AccessDeps;
+}
+
+/** What is stored of the founders' guardian accounts and of their sign-ins with Face ID
+ *  (`guardianFactsOf` in `founder/wiring.ts`). */
+export interface GuardianFacts {
+  /** Whether the company has a guardian account in use: that account is its Guardian. */
+  companyHasAccount(companyId: string): boolean;
+  /** Whether the wallet, in any letter case, is one of a Face ID founder: the one that signs them
+   *  in, which is only that, or one kept to own a company's account. Neither is ever a Guardian. */
+  walletOnlySignsIn(wallet: string): boolean;
 }
 
 /** The key of an order's lock: the doors and the sweeper take this one, so each order has one
@@ -421,7 +434,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Every rule below reads the account (`caller.accountId`). In this order:
  *  0. where the access list is required, the account is on it (`assertListed`), before anything
  *     else is read;
- *  0a. orders are taken here (`deps.ordersNotOpen`);
+ *  0a. orders are taken here (`deps.ordersNotOpen`), and the caller's wallet is not one that only
+ *     signs in with Face ID or is kept to own a company's account, whatever the setting says;
  *  1. a real human: a verified credential, never a waiver;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
@@ -431,7 +445,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *     held for an operator;
  *  2. the agreement's wording, the one of the pair this deployment serves (`deps.texts`), can be
  *     served (a production deployment refuses a draft);
- *  3. the company is the tenant's (one 404 for unknown and not-yours) and eligible;
+ *  3. the company is the tenant's (one 404 for unknown and not-yours), has no guardian account of
+ *     its own (`orders_not_open`, as at step 0a), and is eligible;
  *  3a. a customer's own company was declared under the declaration of the pair this deployment
  *     serves: its declaration's wording version is the version of `deps.texts.declaration`, else
  *     `declaration_outdated`. A company filed through formation has no declaration, and none is
@@ -471,7 +486,8 @@ export function createOrder(
   assertListed(deps.access, tenantId);
 
   // 0a.
-  if (deps.ordersNotOpen === true) throw refusal("orders_not_open", 503);
+  if (deps.ordersNotOpen || deps.guardianFacts.walletOnlySignsIn(caller.wallet))
+    throw refusal("orders_not_open", 503);
 
   // 1.
   assertRealHuman(deps.world, tenantId, deps.environment);
@@ -492,6 +508,7 @@ export function createOrder(
   const companyId = typeof input?.companyId === "string" ? input.companyId : undefined;
   const owned = companyId === undefined ? undefined : deps.companies.findOwned(tenantId, companyId);
   if (companyId === undefined || owned === undefined) throw refusal("not_found", 404);
+  if (deps.guardianFacts.companyHasAccount(companyId)) throw refusal("orders_not_open", 503);
   if (!companyEligible(deps, companyId)) throw refusal("company_not_eligible", 409);
 
   // 3a. Read on the company's own provider, as step 4 reads it: only a customer's own company has
