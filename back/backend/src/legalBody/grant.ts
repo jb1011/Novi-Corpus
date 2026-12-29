@@ -111,7 +111,7 @@ const MODES = ["not_allowed", "guardian_signature", "alone"] as const;
 export type GrantHeavyMode = (typeof MODES)[number];
 const COUNTERPARTIES = ["anyone", "active_legal_body"] as const;
 
-const MUST_BE_AN_OBJECT = "must be an object";
+export const MUST_BE_AN_OBJECT = "must be an object";
 const NOT_A_FIELD = "is not a field of a grant";
 const REQUIRED = "is required";
 const TRUE_OR_FALSE = "must be true or false";
@@ -120,7 +120,7 @@ const AMOUNT = "must be a whole number of US dollars from 1 to 1,000,000,000";
 const AT_LEAST_PER_ACT = "must be at least the amount per act";
 const ABOVE_PROBLEM = "must be guardian_signature or not_allowed";
 const ABSENT_WHEN_NOT_ALLOWED = "must be absent when the act is not allowed";
-const INVOICES_NEED_PAYMENT = "must be true when invoices are allowed";
+export const INVOICES_NEED_PAYMENT = "must be true when invoices are allowed";
 const MODE_PROBLEM = "must be not_allowed, guardian_signature or alone";
 const ABSENT_UNLESS_ALONE = "must be absent unless the mode is alone";
 const COUNTERPARTIES_PROBLEM = "must be anyone or active_legal_body";
@@ -129,33 +129,34 @@ const AFTER_TODAY = "must be after today (UTC)";
 const TODAY_OR_LATER = "must be today (UTC) or a later day";
 const MORE_PROBLEMS = `has more problems than the ${GRANT_PROBLEMS_MAX} listed`;
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 /**
  * Reads one value at `field`. Returns it, or returns undefined only after recording at least one
  * problem; it may also return a value after recording one, as the whole is refused then.
  */
-type Reader<T> = (field: string, raw: unknown, problems: FieldProblem[]) => T | undefined;
+export type Reader<T> = (field: string, raw: unknown, problems: FieldProblem[]) => T | undefined;
 
 /** A non-null object that is not an array. */
-const isFields = (v: unknown): v is Fields =>
+export const isFields = (v: unknown): v is Fields =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 /** The value `o` holds as its own under `key`; never an inherited one. */
-const own = (o: Fields, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);
+export const own = (o: Fields, key: string): unknown =>
+  Object.hasOwn(o, key) ? o[key] : undefined;
 /** A key a field may name: a short plain name. Any other key is written `(unnamed)`, so a problem
  *  never echoes a long or strange key back. */
 const NAMEABLE_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
 /** The field of `key` under `path`: the one place a key becomes a segment of a field. */
-const at = (path: string, key: string): string => {
+export const at = (path: string, key: string): string => {
   const segment = NAMEABLE_KEY.test(key) ? key : "(unnamed)";
   return path === "" ? segment : `${path}.${segment}`;
 };
-const refuse = (problems: FieldProblem[], field: string, problem: string): undefined => {
+export const refuse = (problems: FieldProblem[], field: string, problem: string): undefined => {
   problems.push({ field, problem });
   return undefined;
 };
 
 /** Each key of `o` other than `keys` is a problem, and so is each of `required` that `o` lacks. */
-function checkKeys(
+export function checkKeys(
   path: string,
   o: Fields,
   keys: readonly string[],
@@ -169,7 +170,7 @@ function checkKeys(
 }
 
 /** The key `o` holds, through `read`. A missing key returns undefined: `checkKeys` reported it. */
-function member<T>(
+export function member<T>(
   o: Fields,
   path: string,
   key: string,
@@ -180,7 +181,7 @@ function member<T>(
 }
 
 /** A plain object with only the keys a grant has at `field`, every one of them required. */
-function container(
+export function container(
   field: string,
   raw: unknown,
   keys: readonly string[],
@@ -199,7 +200,7 @@ const readAmount: Reader<number> = (field, raw, problems) =>
   isWholeFromOne(raw) && raw <= GRANT_AMOUNT_MAX ? raw : refuse(problems, field, AMOUNT);
 
 /** One of `values`, compared exactly. */
-function readOneOf<T extends string>(
+export function readOneOf<T extends string>(
   field: string,
   raw: unknown,
   values: readonly T[],
@@ -216,7 +217,7 @@ function readOneOf<T extends string>(
  * value it holds and returns false. When `allowed` is not a boolean, the setting means nothing yet:
  * returns undefined, and its other values go unchecked.
  */
-function readAllowed(
+export function readAllowed(
   field: string,
   raw: unknown,
   keys: readonly string[],
@@ -233,7 +234,7 @@ function readAllowed(
   return false;
 }
 
-const readAct: Reader<GrantActSetting> = (field, raw, problems) => {
+export const readAct: Reader<GrantActSetting> = (field, raw, problems) => {
   const o = readAllowed(field, raw, ACT_SETTING_KEYS, problems);
   if (o === undefined) return undefined;
   if (o === false) return { allowed: false };
@@ -256,14 +257,14 @@ const readSpend: Reader<GrantSpendSetting> = (field, raw, problems) => {
   return { allowed: true, perAct, per30Days, above };
 };
 
-const readReceivePayment: Reader<{ allowed: boolean }> = (field, raw, problems) => {
+export const readReceivePayment: Reader<{ allowed: boolean }> = (field, raw, problems) => {
   const o = readAllowed(field, raw, RECEIVE_PAYMENT_KEYS, problems);
   return o === undefined ? undefined : { allowed: o !== false };
 };
 
 /** The `allowed` a kind of act holds, when its setting is a plain object; read for the rule that
  *  ties two kinds together, which applies only when both values are true or false. */
-const allowedOf = (acts: Fields, kind: string): unknown => {
+export const allowedOf = (acts: Fields, kind: string): unknown => {
   const setting = own(acts, kind);
   return isFields(setting) ? own(setting, "allowed") : undefined;
 };
@@ -320,7 +321,7 @@ const readHeavyAct: Reader<GrantHeavySetting> = (field, raw, problems) => {
   return { mode };
 };
 
-const readHeavyActs: Reader<GrantChoices["heavyActs"]> = (field, raw, problems) => {
+export const readHeavyActs: Reader<GrantChoices["heavyActs"]> = (field, raw, problems) => {
   const o = container(field, raw, GRANT_HEAVY_ACTS, problems);
   if (o === undefined) return undefined;
   const employ = member(o, field, "employ", readHeavyAct, problems);
@@ -399,9 +400,15 @@ function readRoot(
   return { acts, heavyActs, counterparties, endsOn };
 }
 
+/** The problems an answer lists: the first `GRANT_PROBLEMS_MAX` found, then one last line when there
+ *  are more. */
+export function listedProblems(problems: FieldProblem[]): FieldProblem[] {
+  if (problems.length <= GRANT_PROBLEMS_MAX) return problems;
+  return [...problems.slice(0, GRANT_PROBLEMS_MAX), { field: "grant", problem: MORE_PROBLEMS }];
+}
+
 /** The one reader behind `checkGrantChoices` and `parseGrantChoices`, so the two never disagree on
- *  the shape. Lists the first `GRANT_PROBLEMS_MAX` problems found, then one last line when there
- *  are more: the one place a list of problems is returned. */
+ *  the shape. */
 function readChoices(
   raw: unknown,
   todayUtc: string | undefined,
@@ -409,13 +416,7 @@ function readChoices(
   const problems: FieldProblem[] = [];
   const choices = readRoot(raw, todayUtc, problems);
   if (choices !== undefined && problems.length === 0) return { choices };
-  if (problems.length <= GRANT_PROBLEMS_MAX) return { problems };
-  return {
-    problems: [
-      ...problems.slice(0, GRANT_PROBLEMS_MAX),
-      { field: "grant", problem: MORE_PROBLEMS },
-    ],
-  };
+  return { problems: listedProblems(problems) };
 }
 
 /** The canonical shape, with no clock: every rule of a grant's choices but "after today". Never
@@ -508,7 +509,7 @@ export interface Grant {
 const VALUE_KEYS = ["schema", "number", "version", "choices"] as const;
 
 /** Freezes `o` and every object under it, and returns it. */
-function deepFreeze<T>(o: T): T {
+export function deepFreeze<T>(o: T): T {
   if (typeof o === "object" && o !== null) {
     for (const v of Object.values(o)) deepFreeze(v);
     Object.freeze(o);
@@ -547,7 +548,7 @@ export function buildGrant(
 }
 
 /** `JSON.parse`, or undefined when the text is not JSON. */
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
@@ -682,7 +683,7 @@ const MONTHS = [
  * given has been checked; it still throws unless `n` is a whole number of at least 1, so a Schedule
  * A never holds a wrong figure.
  */
-function groupDigits(n: number): string {
+export function groupDigits(n: number): string {
   if (!isWholeFromOne(n))
     throw new Error("grant: an amount must be a whole number of US dollars of at least 1");
   const digits = String(n);
@@ -739,7 +740,7 @@ function namesAnAmount(choices: GrantChoices): boolean {
 }
 
 /** The items of a list: each ends with a semicolon, the last with a full stop. */
-const listItems = (items: string[]): string[] =>
+export const listItems = (items: string[]): string[] =>
   items.map((item, i) => `${item}${i === items.length - 1 ? "." : ";"}`);
 
 /** The Schedule A of a checked value whose fingerprint is `digest`, in the wording
