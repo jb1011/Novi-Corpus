@@ -252,6 +252,15 @@ const sqlIsAccountId = (column: string) =>
 const sqlIsHash = (column: string) =>
   `typeof(${column}) = 'text' AND length(CAST(${column} AS BLOB)) = 66 AND length(${column}) = 66
       AND substr(${column}, 1, 2) = '0x' AND substr(${column}, 3) NOT GLOB '*[^0-9a-f]*'`;
+/** An address that is not the zero one. */
+const sqlIsWallet = (column: string) =>
+  `${sqlIsAddress(column)}
+      AND lower(${column}) <> '0x0000000000000000000000000000000000000000'`;
+/** One of our own ids: `prefix` and 32 lower-case hex digits. */
+const sqlIsNamed = (column: string, prefix: string) =>
+  `typeof(${column}) = 'text' AND length(CAST(${column} AS BLOB)) = ${prefix.length + 32}
+      AND length(${column}) = ${prefix.length + 32} AND substr(${column}, 1, ${prefix.length}) = '${prefix}'
+      AND substr(${column}, ${prefix.length + 1}) NOT GLOB '*[^0-9a-f]*'`;
 /** Unix SECONDS. The upper bound is far in the future and refuses a value in milliseconds. */
 const sqlIsSeconds = (column: string) =>
   `typeof(${column}) = 'integer' AND ${column} BETWEEN 1 AND 99999999999`;
@@ -3877,6 +3886,307 @@ const FOUNDER_SIGN_INS_DDL = `
 `;
 
 /**
+ * A FOUNDER'S RECOVERY KIT AND THE GUARDIAN ACCOUNTS OF THEIR COMPANIES, in four tables
+ * (`src/founder/recoveryKit.ts`, `src/founder/guardianAccounts.ts`):
+ *
+ *  - `recovery_kits`: one row per kit an account kept, one `current` at most. A row changes once,
+ *    from `current` to `replaced`. `addresses_hash` is the keccak256 of its addresses, 20 bytes
+ *    each, in order. We never see the words a kit is.
+ *  - `recovery_kit_addresses`: the hundred addresses the kit makes, by number. An address is in one
+ *    kit, of any account, for good, and has no other role: no wallet an account holds or held, no
+ *    owner wallet, no guardian account and no owner of one.
+ *  - `guardian_accounts`: one row per account planned for a company. It is `planned` with all that
+ *    gives its address (owner, kit address, salt), is bound to a company of its account once, and
+ *    is `created` once the chain shows it. `next_check_at` and `checks` are the schedule of whoever
+ *    looks. A row COUNTS while it is in use (`out_of_use_at` null) or `created`: one that counts
+ *    holds its kit address, and its owner where that is an `owner_wallet`, so a planned row that is
+ *    put away frees both and one on chain never does. A company has one row in use, and an account
+ *    one that no company has yet.
+ *  - `guardian_account_sends`: one row per signed creation, stored before it is sent. While its
+ *    `dead_at` is null it can still land: its account is then in use, and nothing else is signed for
+ *    it. It is written for a planned account in use, of a company that is not abandoned.
+ *
+ * Addresses are stored checksummed and compared in lower case; no two of an account's own, its
+ * owner's and its kit's are one. No insert or update lands on a stored row, a REPLACE included, as
+ * in the tables above. A company's account is compared in lower case, as a legacy id may be spelled
+ * there. Times are unix MILLISECONDS.
+ */
+const GUARDIAN_ACCOUNTS_DDL = `
+  CREATE TABLE IF NOT EXISTS recovery_kits (
+    kit_id         TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsNamed("kit_id", "kit_")}),
+    account_id     TEXT NOT NULL REFERENCES accounts(account_id)
+      CHECK (${sqlIsAccountId("account_id")}),
+    state          TEXT NOT NULL CHECK (state IN ('current', 'replaced')),
+    addresses_hash TEXT NOT NULL CHECK (${sqlIsHash("addresses_hash")}),
+    kept_at        INTEGER NOT NULL CHECK (${sqlIsMillis("kept_at")}),
+    replaced_at    INTEGER CHECK (replaced_at IS NULL OR (${sqlIsMillis("replaced_at")})),
+    CHECK ((state = 'replaced') = (replaced_at IS NOT NULL))
+  ) WITHOUT ROWID;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_recovery_kits_current
+    ON recovery_kits(account_id) WHERE state = 'current';
+
+  CREATE TABLE IF NOT EXISTS recovery_kit_addresses (
+    kit_id    TEXT NOT NULL REFERENCES recovery_kits(kit_id),
+    kit_index INTEGER NOT NULL CHECK (typeof(kit_index) = 'integer' AND kit_index BETWEEN 0 AND 99),
+    address   TEXT NOT NULL CHECK (${sqlIsWallet("address")}),
+    PRIMARY KEY (kit_id, kit_index)
+  ) WITHOUT ROWID;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_recovery_kit_addresses_address
+    ON recovery_kit_addresses(lower(address));
+
+  CREATE TABLE IF NOT EXISTS guardian_accounts (
+    guardian_account_id TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsNamed("guardian_account_id", "ga_")}),
+    account_id     TEXT NOT NULL REFERENCES accounts(account_id)
+      CHECK (${sqlIsAccountId("account_id")}),
+    company_id     TEXT REFERENCES companies(company_id),
+    chain_id       INTEGER NOT NULL CHECK (typeof(chain_id) = 'integer' AND chain_id > 0),
+    address        TEXT NOT NULL CHECK (${sqlIsWallet("address")}),
+    owner          TEXT NOT NULL CHECK (${sqlIsWallet("owner")}),
+    owner_kind     TEXT NOT NULL CHECK (owner_kind IN ('sign_in_wallet', 'owner_wallet')),
+    kit_id         TEXT NOT NULL,
+    kit_index      INTEGER NOT NULL,
+    kit_address    TEXT NOT NULL,
+    -- Decimal, below 2^128.
+    salt_nonce     TEXT NOT NULL CHECK (typeof(salt_nonce) = 'text'
+      AND length(CAST(salt_nonce AS BLOB)) = length(salt_nonce)
+      AND length(salt_nonce) BETWEEN 1 AND 39 AND salt_nonce NOT GLOB '*[^0-9]*'
+      AND (salt_nonce = '0' OR salt_nonce NOT GLOB '0*')
+      AND (length(salt_nonce) < 39 OR salt_nonce < '340282366920938463463374607431768211456')),
+    state          TEXT NOT NULL CHECK (state IN ('planned', 'created')),
+    planned_at     INTEGER NOT NULL CHECK (${sqlIsMillis("planned_at")}),
+    bound_at       INTEGER CHECK (bound_at IS NULL OR (${sqlIsMillis("bound_at")})),
+    created_at     INTEGER CHECK (created_at IS NULL OR (${sqlIsMillis("created_at")})),
+    created_block  INTEGER CHECK (created_block IS NULL
+      OR (typeof(created_block) = 'integer' AND created_block >= 0)),
+    create_tx_hash TEXT CHECK (create_tx_hash IS NULL OR (${sqlIsHash("create_tx_hash")})),
+    out_of_use_at  INTEGER CHECK (out_of_use_at IS NULL OR (${sqlIsMillis("out_of_use_at")})),
+    next_check_at  INTEGER NOT NULL CHECK (${sqlIsMillis("next_check_at")}),
+    checks         INTEGER NOT NULL DEFAULT 0 CHECK (typeof(checks) = 'integer' AND checks >= 0),
+    FOREIGN KEY (kit_id, kit_index) REFERENCES recovery_kit_addresses(kit_id, kit_index),
+    CHECK (lower(address) <> lower(owner) AND lower(address) <> lower(kit_address)
+       AND lower(owner) <> lower(kit_address)),
+    CHECK ((company_id IS NULL) = (bound_at IS NULL)),
+    CHECK ((state = 'created') = (created_at IS NOT NULL AND created_block IS NOT NULL)),
+    CHECK (state = 'planned' OR company_id IS NOT NULL)
+  ) WITHOUT ROWID;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_accounts_address
+    ON guardian_accounts(lower(address));
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_accounts_kit_address
+    ON guardian_accounts(lower(kit_address)) WHERE state = 'created' OR out_of_use_at IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_accounts_company_in_use
+    ON guardian_accounts(company_id) WHERE company_id IS NOT NULL AND out_of_use_at IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_accounts_unbound
+    ON guardian_accounts(account_id) WHERE company_id IS NULL AND out_of_use_at IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_accounts_owner_wallet
+    ON guardian_accounts(lower(owner))
+    WHERE owner_kind = 'owner_wallet' AND (state = 'created' OR out_of_use_at IS NULL);
+
+  CREATE TABLE IF NOT EXISTS guardian_account_sends (
+    tx_hash             TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsHash("tx_hash")}),
+    guardian_account_id TEXT NOT NULL REFERENCES guardian_accounts(guardian_account_id),
+    nonce               INTEGER NOT NULL CHECK (typeof(nonce) = 'integer' AND nonce >= 0),
+    raw_tx              TEXT NOT NULL CHECK (raw_tx GLOB '0x?*'),
+    gas                 INTEGER NOT NULL CHECK (typeof(gas) = 'integer' AND gas > 0),
+    signed_at           INTEGER NOT NULL CHECK (${sqlIsMillis("signed_at")}),
+    last_broadcast_at   INTEGER
+      CHECK (last_broadcast_at IS NULL OR (${sqlIsMillis("last_broadcast_at")})),
+    -- Its nonce passed and no account came of it.
+    dead_at             INTEGER CHECK (dead_at IS NULL OR (${sqlIsMillis("dead_at")}))
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_guardian_account_sends_account
+    ON guardian_account_sends(guardian_account_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kits_no_replace
+  BEFORE INSERT ON recovery_kits FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM recovery_kits
+                WHERE kit_id = NEW.kit_id
+                   OR (account_id = NEW.account_id AND state = 'current'
+                       AND NEW.state = 'current'))
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kits: a kit is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kits_replaced_once
+  BEFORE UPDATE ON recovery_kits FOR EACH ROW
+  WHEN NOT (OLD.state = 'current' AND NEW.state = 'replaced'
+        AND NEW.kit_id IS OLD.kit_id AND NEW.account_id IS OLD.account_id
+        AND NEW.addresses_hash IS OLD.addresses_hash AND NEW.kept_at IS OLD.kept_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kits: a kit is only replaced, once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kits_no_delete
+  BEFORE DELETE ON recovery_kits
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kits: a kit is never deleted');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kit_addresses_no_replace
+  BEFORE INSERT ON recovery_kit_addresses FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM recovery_kit_addresses
+                WHERE (kit_id = NEW.kit_id AND kit_index = NEW.kit_index)
+                   OR lower(address) = lower(NEW.address))
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kit_addresses: an address is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kit_addresses_one_role
+  BEFORE INSERT ON recovery_kit_addresses FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets WHERE lower(wallet) = lower(NEW.address))
+    OR EXISTS (SELECT 1 FROM reserved_owner_wallets WHERE lower(wallet) = lower(NEW.address))
+    OR EXISTS (SELECT 1 FROM guardian_accounts
+                WHERE lower(NEW.address) IN (lower(address), lower(owner)))
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kit_addresses: the address has another role');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kit_addresses_no_update
+  BEFORE UPDATE ON recovery_kit_addresses
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kit_addresses: an address is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_recovery_kit_addresses_no_delete
+  BEFORE DELETE ON recovery_kit_addresses
+  BEGIN
+    SELECT RAISE(ABORT, 'recovery_kit_addresses: an address is never deleted');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_company
+  BEFORE INSERT ON guardian_accounts FOR EACH ROW
+  WHEN NEW.company_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM companies
+                     WHERE company_id = NEW.company_id
+                       AND lower(tenant_id) = lower(NEW.account_id))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a company is one of its own account');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_kit
+  BEFORE INSERT ON guardian_accounts FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM recovery_kit_addresses a JOIN recovery_kits k USING (kit_id)
+                    WHERE a.kit_id = NEW.kit_id AND a.kit_index = NEW.kit_index
+                      AND lower(a.address) = lower(NEW.kit_address)
+                      AND k.account_id = NEW.account_id AND k.state = 'current')
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: the kit address is that of its number in its account''s current kit');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_one_role
+  BEFORE INSERT ON guardian_accounts FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets
+                WHERE lower(wallet) IN (lower(NEW.address), lower(NEW.kit_address)))
+    OR EXISTS (SELECT 1 FROM reserved_owner_wallets
+                WHERE lower(wallet) IN (lower(NEW.address), lower(NEW.kit_address)))
+    OR EXISTS (SELECT 1 FROM recovery_kit_addresses WHERE lower(address) = lower(NEW.owner))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: an address has another role');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_no_replace
+  BEFORE INSERT ON guardian_accounts FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_accounts
+                WHERE guardian_account_id = NEW.guardian_account_id
+                   OR lower(address) = lower(NEW.address)
+                   OR (out_of_use_at IS NULL AND company_id = NEW.company_id)
+                   OR (out_of_use_at IS NULL AND company_id IS NULL AND NEW.company_id IS NULL
+                       AND account_id = NEW.account_id)
+                   OR ((state = 'created' OR out_of_use_at IS NULL)
+                     AND (lower(kit_address) = lower(NEW.kit_address)
+                       OR (owner_kind = 'owner_wallet' AND NEW.owner_kind = 'owner_wallet'
+                           AND lower(owner) = lower(NEW.owner)))))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a row is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_born_planned
+  BEFORE INSERT ON guardian_accounts FOR EACH ROW
+  WHEN NEW.state IS NOT 'planned' OR NEW.created_at IS NOT NULL OR NEW.created_block IS NOT NULL
+    OR NEW.create_tx_hash IS NOT NULL OR NEW.out_of_use_at IS NOT NULL OR NEW.checks IS NOT 0
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a row is born planned');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_no_replace_by_update
+  BEFORE UPDATE ON guardian_accounts FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_accounts
+                WHERE guardian_account_id <> OLD.guardian_account_id
+                  AND ((out_of_use_at IS NULL AND NEW.out_of_use_at IS NULL
+                        AND company_id = NEW.company_id)
+                    OR ((state = 'created' OR out_of_use_at IS NULL)
+                      AND (NEW.state = 'created' OR NEW.out_of_use_at IS NULL)
+                      AND (lower(kit_address) = lower(NEW.kit_address)
+                        OR (owner_kind = 'owner_wallet' AND NEW.owner_kind = 'owner_wallet'
+                            AND lower(owner) = lower(NEW.owner))))))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a row is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_company_bound
+  BEFORE UPDATE ON guardian_accounts FOR EACH ROW
+  WHEN NEW.company_id IS NOT NULL AND NEW.company_id IS NOT OLD.company_id
+    AND NOT EXISTS (SELECT 1 FROM companies
+                     WHERE company_id = NEW.company_id
+                       AND lower(tenant_id) = lower(NEW.account_id))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a company is one of its own account');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_live_send
+  BEFORE UPDATE ON guardian_accounts FOR EACH ROW
+  WHEN NEW.state = 'planned' AND NEW.out_of_use_at IS NOT NULL
+    AND EXISTS (SELECT 1 FROM guardian_account_sends
+                 WHERE guardian_account_id = OLD.guardian_account_id AND dead_at IS NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: what was sent for it can still land');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_written_once
+  BEFORE UPDATE ON guardian_accounts FOR EACH ROW
+  WHEN NOT (NEW.guardian_account_id IS OLD.guardian_account_id
+        AND NEW.account_id IS OLD.account_id AND NEW.chain_id IS OLD.chain_id
+        AND NEW.address IS OLD.address AND NEW.owner IS OLD.owner
+        AND NEW.owner_kind IS OLD.owner_kind AND NEW.kit_id IS OLD.kit_id
+        AND NEW.kit_index IS OLD.kit_index AND NEW.kit_address IS OLD.kit_address
+        AND NEW.salt_nonce IS OLD.salt_nonce AND NEW.planned_at IS OLD.planned_at
+        AND ((NEW.company_id IS OLD.company_id AND NEW.bound_at IS OLD.bound_at)
+          OR (OLD.company_id IS NULL AND NEW.company_id IS NOT NULL AND OLD.state = 'planned'
+            AND OLD.out_of_use_at IS NULL AND NEW.out_of_use_at IS NULL))
+        AND ((NEW.state IS OLD.state AND NEW.created_at IS OLD.created_at
+            AND NEW.created_block IS OLD.created_block
+            AND NEW.create_tx_hash IS OLD.create_tx_hash)
+          OR (OLD.state = 'planned' AND NEW.state = 'created'))
+        AND (OLD.out_of_use_at IS NULL OR NEW.out_of_use_at IS OLD.out_of_use_at))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a column is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_no_delete
+  BEFORE DELETE ON guardian_accounts
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: a row is never deleted');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_account_sends_of_a_planned_account
+  BEFORE INSERT ON guardian_account_sends FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM guardian_accounts g JOIN companies c USING (company_id)
+                    WHERE g.guardian_account_id = NEW.guardian_account_id
+                      AND g.state = 'planned' AND g.out_of_use_at IS NULL
+                      AND c.status <> 'abandoned')
+    OR EXISTS (SELECT 1 FROM guardian_account_sends
+                WHERE guardian_account_id = NEW.guardian_account_id AND dead_at IS NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_account_sends: an account is planned, in use, of a company that goes on, and nothing sent for it can still land');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_account_sends_no_replace
+  BEFORE INSERT ON guardian_account_sends FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_account_sends WHERE tx_hash = NEW.tx_hash)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_account_sends: a row is never written over');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_account_sends_written_once
+  BEFORE UPDATE ON guardian_account_sends FOR EACH ROW
+  WHEN NOT (NEW.tx_hash IS OLD.tx_hash AND NEW.guardian_account_id IS OLD.guardian_account_id
+        AND NEW.nonce IS OLD.nonce AND NEW.raw_tx IS OLD.raw_tx AND NEW.gas IS OLD.gas
+        AND NEW.signed_at IS OLD.signed_at
+        AND (OLD.dead_at IS NULL OR NEW.dead_at IS OLD.dead_at))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_account_sends: a column is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_account_sends_no_delete
+  BEFORE DELETE ON guardian_account_sends
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_account_sends: a row is never deleted');
+  END;
+`;
+
+/**
  * ONE TABLE OF AN EARLIER SHAPE, REBUILT TO ITS DEFINITION (`rebuildTable`), in the house form: a
  * look first, `needed`, which takes no write lock, so a start that finds the table in its shape
  * never waits for another process's write; then one IMMEDIATE transaction that looks again under
@@ -5041,6 +5351,8 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     db.exec(ACCOUNTS_DDL);
     // A founder's Face ID sign-in, whose rows name accounts and read their wallets.
     db.exec(FOUNDER_SIGN_INS_DDL);
+    // Their recovery kit and guardian accounts, whose rows read those wallets and the companies.
+    db.exec(GUARDIAN_ACCOUNTS_DDL);
     for (const [table, column] of ACCOUNT_WALLET_COLUMNS) {
       const names = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
         (c) => c.name,

@@ -62,6 +62,8 @@ const ANSWERING_MODULES = [
   "founder/signInCheck.ts",
   "founder/finishSignIn.ts",
   "founder/turnkeyLimits.ts",
+  "founder/recoveryKit.ts",
+  "founder/guardianAccounts.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not
@@ -200,6 +202,13 @@ const NAMED_CODES = [
   "sign_in_provider_changed",
   "sign_in_check_unavailable",
   "owner_wallet_does_not_sign_in",
+  "kit_address_does_not_sign_in",
+  "guardian_accounts_closed",
+  "recovery_kit_required",
+  "kit_approval_not_valid",
+  "kit_not_accepted",
+  "kit_in_use",
+  "owner_wallet_needed",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -330,6 +339,25 @@ describe("what the sentences say", () => {
         "This wallet is kept for one of your companies and does not sign in. Sign in with Face ID.",
     };
     for (const [code, sentence] of Object.entries(nine))
+      expect(LEGAL_BODY_SENTENCES[code], code).toBe(sentence);
+  });
+
+  test("the seven sentences a founder reads of their recovery kit and their accounts, word for word", () => {
+    const seven = {
+      kit_address_does_not_sign_in:
+        "This address belongs to a recovery kit. A recovery kit is not a wallet and does not sign in.",
+      guardian_accounts_closed:
+        "Your account cannot be prepared just now. Try again in a few minutes.",
+      recovery_kit_required: "Save your recovery kit before you pay.",
+      kit_approval_not_valid:
+        "The approval of your recovery kit is not valid. Approve it again with the wallet you signed in with.",
+      kit_not_accepted: "This recovery kit cannot be used. Make a new one and try again.",
+      kit_in_use:
+        "Your recovery kit already protects a company. It is replaced from your security page.",
+      owner_wallet_needed:
+        "This sign-in has no wallet left for one more company. Write to support@novicorpus.com.",
+    };
+    for (const [code, sentence] of Object.entries(seven))
       expect(LEGAL_BODY_SENTENCES[code], code).toBe(sentence);
   });
 

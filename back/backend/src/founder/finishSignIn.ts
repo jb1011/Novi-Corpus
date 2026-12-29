@@ -13,7 +13,10 @@ import type {
   FounderSignIn,
   FounderSignInRepository,
 } from "../persistence/founderSignInRepository";
+import type { GuardianAccountRepository } from "../persistence/guardianAccountRepository";
+import type { RecoveryKitRepository } from "../persistence/recoveryKitRepository";
 import type { ReservedOwnerWalletRepository } from "../persistence/reservedOwnerWalletRepository";
+import type { ScreeningDeps } from "../screening/wiring";
 import type { AddressRoles } from "./addressRoles";
 import { nameOf } from "./turnkeyLimits";
 
@@ -36,9 +39,13 @@ export interface FounderFaceId {
 /** What the founder doors and the check at a sign-in work with. */
 export interface FounderDeps {
   db: Database.Database;
+  /** The chain the guardian accounts are planned on. */
+  chainId: number;
   signIns: FounderSignInRepository;
   invites: AccessInviteRepository;
   reserved: ReservedOwnerWalletRepository;
+  kits: RecoveryKitRepository;
+  guardianAccounts: GuardianAccountRepository;
   roles: AddressRoles;
   accounts: AccountRepository;
   accessList: Pick<AccessListRepository, "add" | "find">;
@@ -50,6 +57,10 @@ export interface FounderDeps {
   challengeBucket: (caller: string) => Pick<TokenBucket, "take">;
   /** Asked when a wallet an account holds signs in with an organization our rows do not name. */
   signInBucket: (caller: string) => Pick<TokenBucket, "take">;
+  /** Asked for each recovery kit an account posts, before any signature of it is checked. */
+  kitBucket: (accountId: string) => Pick<TokenBucket, "take">;
+  /** The checks of the wallets that will own an account. */
+  screening: ScreeningDeps;
   /** Absent, Face ID is not offered, and a founder who signs in with it cannot be checked. */
   faceId?: FounderFaceId;
   now: () => number;

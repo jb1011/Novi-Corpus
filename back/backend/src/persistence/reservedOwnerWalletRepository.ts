@@ -29,6 +29,11 @@ export interface ReservedOwnerWalletRepository {
     at: number;
   }): void;
   find(wallet: string): ReservedOwnerWallet | undefined;
+  /** The wallets kept with one sign-in of the account, by their place on the path. */
+  ofSignIn(subOrganizationId: string, accountId: AccountId): ReservedOwnerWallet[];
+  /** Every wallet kept for `from` is kept for `to`. How many. Throws, by the table's own rule,
+   *  unless `from` is closed and `to` is open. */
+  moveAccount(from: AccountId, to: AccountId): number;
 }
 
 interface Row {
@@ -38,6 +43,14 @@ interface Row {
   wallet: string;
   reserved_at: number;
 }
+
+const toReserved = (r: Row): ReservedOwnerWallet => ({
+  subOrganizationId: r.sub_organization_id,
+  keyIndex: r.key_index,
+  accountId: r.account_id as AccountId,
+  wallet: r.wallet as Address,
+  reservedAt: r.reserved_at,
+});
 
 export class SqliteReservedOwnerWalletRepository implements ReservedOwnerWalletRepository {
   private readonly stmts;
@@ -50,6 +63,13 @@ export class SqliteReservedOwnerWalletRepository implements ReservedOwnerWalletR
          VALUES (@subOrganizationId, @keyIndex, @accountId, @wallet, @at)`,
       ),
       find: db.prepare("SELECT * FROM reserved_owner_wallets WHERE lower(wallet) = ?"),
+      ofSignIn: db.prepare(
+        `SELECT * FROM reserved_owner_wallets WHERE sub_organization_id = ? AND account_id = ?
+          ORDER BY key_index`,
+      ),
+      moveAccount: db.prepare(
+        "UPDATE reserved_owner_wallets SET account_id = @to WHERE account_id = @from",
+      ),
     };
   }
 
@@ -65,14 +85,14 @@ export class SqliteReservedOwnerWalletRepository implements ReservedOwnerWalletR
 
   find(wallet: string): ReservedOwnerWallet | undefined {
     const r = this.stmts.find.get(wallet.toLowerCase()) as Row | undefined;
-    return r === undefined
-      ? undefined
-      : {
-          subOrganizationId: r.sub_organization_id,
-          keyIndex: r.key_index,
-          accountId: r.account_id as AccountId,
-          wallet: r.wallet as Address,
-          reservedAt: r.reserved_at,
-        };
+    return r && toReserved(r);
+  }
+
+  ofSignIn(subOrganizationId: string, accountId: AccountId): ReservedOwnerWallet[] {
+    return (this.stmts.ofSignIn.all(subOrganizationId, accountId) as Row[]).map(toReserved);
+  }
+
+  moveAccount(from: AccountId, to: AccountId): number {
+    return this.stmts.moveAccount.run({ from, to }).changes;
   }
 }

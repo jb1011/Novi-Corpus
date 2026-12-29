@@ -887,8 +887,8 @@ export function buildApiApp(deps: ApiDeps) {
   }
   mountAuthRoutes(app, deps);
   mountPasskeyRoutes(app, deps);
-  // A founder's sign-up with Face ID, open as the sign-in is, and only where guardian accounts are
-  // on.
+  // A founder's sign-up with Face ID, open as the sign-in is, and their recovery kit and guardian
+  // accounts, each behind its own session: only where guardian accounts are on.
   if (deps.founder && deps.founderDoors)
     mountFounderRoutes(app, deps, deps.founder, deps.founderDoors);
   /**

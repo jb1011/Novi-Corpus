@@ -1110,6 +1110,8 @@ async function main() {
     newAccountLimiter: limitNewAccounts,
     platform: platformAddresses(cfg),
     faceId: founderFaceId,
+    chainId: cfg.chainId,
+    screening,
   });
 
   /**

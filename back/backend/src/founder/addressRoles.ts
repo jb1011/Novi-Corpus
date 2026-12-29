@@ -7,15 +7,16 @@ import { potAddresses } from "../legalBody/safePot";
 
 /**
  * ONE ROLE PER ADDRESS. What an address already is to us, read from our own tables, so that one
- * that is something else is not opened as an account's wallet, and later not taken into a kit or
- * planned as an owner. The first role found, in the order of `AddressRole`, is the answer.
+ * that is something else is not opened as an account's wallet, and not taken into a recovery kit.
+ * The first role found, in the order of `AddressRole`, is the answer.
  */
 
 /**
  * - `account_wallet`: an account holds it, or once did. First, so an owner wallet that joined its
  *   account's list signs in like any of its wallets.
  * - `owner_wallet`: kept for one of a founder's companies (`reserved_owner_wallets`).
- * - `kit_address`, `guardian_account`: no table holds one yet, so neither is answered yet.
+ * - `kit_address`: one of a recovery kit, of any account, one that was replaced included.
+ * - `guardian_account`: planned for a founder's company or on chain, one put out of use included.
  * - `agent_wallet`: an agent signs or is paid with it.
  * - `platform`: ours, or a contract we are built on.
  */
@@ -54,6 +55,8 @@ export function addressRolesOf(db: Database.Database, platform: readonly Address
   const inOrder: readonly (readonly [AddressRole, (address: string) => boolean])[] = [
     ["account_wallet", names("account_wallets", "wallet")],
     ["owner_wallet", names("reserved_owner_wallets", "wallet")],
+    ["kit_address", names("recovery_kit_addresses", "address")],
+    ["guardian_account", names("guardian_accounts", "address")],
     ["agent_wallet", (address) => agentWallets.some((named) => named(address))],
     ["platform", (address) => ours.has(address)],
   ];

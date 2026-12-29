@@ -15,8 +15,9 @@ import type { AuthVars } from "../auth/middleware";
  * `GET /world-id/context`, `POST /world-id/verify`, `POST /world-id/waiver`, in `worldId.ts`) and
  * on the five that create a credential: `POST /api-keys` (`apiKeys.ts`), `GET /passkey/challenge`
  * and `POST /passkey` (`passkey.ts`), `POST /connection-package` and `POST /bootstrap-connection`
- * (`connection.ts`). Listing and revoking API keys and passkeys stay open, and those already made
- * keep working.
+ * (`connection.ts`), and on the five of a founder's recovery kit and guardian accounts
+ * (`founder.ts`). Listing and revoking API keys and passkeys stay open, and those already made keep
+ * working.
  */
 export function requireListed(
   access: AccessDeps | undefined,

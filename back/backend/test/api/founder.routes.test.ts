@@ -1,6 +1,7 @@
 /**
- * The founder doors as the page calls them: what the configuration says, what a body must be, and
- * where the doors are not there at all. What the doors decide is `faceIdDoors.test.ts`.
+ * The founder doors as the page calls them: what the configuration says, what a body must be, who
+ * may ask, and where the doors are not there at all. What the doors decide is `faceIdDoors.test.ts`,
+ * `recoveryKit.test.ts` and `guardianAccounts.test.ts`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -12,6 +13,7 @@ import {
   founderHarness,
   passkeyFor,
 } from "../helpers/founderFakes";
+import { approval, founderKits, kit } from "../helpers/founderKits";
 
 let h: FounderHarness;
 beforeEach(() => {
@@ -142,13 +144,179 @@ describe("the sign-up through its doors", () => {
   });
 });
 
+describe("the doors of the kit and the accounts", () => {
+  const WRITING = [
+    ["/founder/kit/message", { addressesHash: `0x${"a".repeat(64)}` }],
+    ["/founder/kit", {}],
+    ["/founder/guardian-accounts/plan", {}],
+  ] as const;
+  const READING = ["/founder/kit", "/founder/guardian-accounts"] as const;
+  const codeOf = (reply: { status: number; body: { error?: { code: string } } }) => [
+    reply.status,
+    reply.body.error?.code,
+  ];
+  /** The harness with no invitation asked for, and the kit's helpers over it. */
+  function open(p: Parameters<typeof founderHarness>[0] = {}) {
+    h.close();
+    h = founderHarness({ invitationRequired: false, ...p });
+    return founderKits(h);
+  }
+
+  test("ask for a session, and for a place on the access list", async () => {
+    const k = founderKits(h);
+    // The list is required here, and this wallet is not on it.
+    const who = await k.ownWallet();
+    for (const [token, answer] of [
+      ["none", [401, "unauthorized"]],
+      [who.token, [403, "access_by_invitation"]],
+    ] as const) {
+      for (const [path, body] of WRITING)
+        expect(codeOf(await k.post({ token }, path, body)), path).toEqual(answer);
+      for (const path of READING) expect(codeOf(await h.get(path, token)), path).toEqual(answer);
+    }
+  });
+
+  test("the kit: none, then when it was kept, its list's hash, and how many are used", async () => {
+    const k = open();
+    const who = await k.ownWallet();
+    const read = () => h.get("/founder/kit", who.token);
+    expect(await read()).toEqual({ status: 200, body: { kept: false } });
+    const keptAt = h.clock.ms;
+    const { planned } = (await k.keep(who, kit(0))).body;
+    const kept = { kept: true, keptAt, addressesHash: kit(0).hash, used: 1, size: 100 };
+    expect(await read()).toEqual({ status: 200, body: kept });
+    k.bind(planned.id, k.company(who.accountId));
+    await k.plan(who);
+    expect((await read()).body).toEqual({ ...kept, used: 2 });
+    // Another founder has none.
+    const other = await k.ownWallet();
+    expect((await h.get("/founder/kit", other.token)).body).toEqual({ kept: false });
+  });
+
+  test("the message says what will be signed, in a form a wallet takes, and keeps nothing", async () => {
+    const k = open();
+    const who = await k.ownWallet();
+    const issuedAt = k.nowSec();
+    const addressesHash = kit(0).hash;
+    expect(await k.post(who, "/founder/kit/message", { addressesHash })).toEqual({
+      status: 200,
+      body: {
+        issuedAt,
+        typedData: {
+          domain: { name: "Novi Corpus", version: "1", chainId: 5042002 },
+          types: {
+            EIP712Domain: [
+              { name: "name", type: "string" },
+              { name: "version", type: "string" },
+              { name: "chainId", type: "uint256" },
+            ],
+            RecoveryKit: [
+              { name: "statement", type: "string" },
+              { name: "account", type: "string" },
+              { name: "addresses", type: "bytes32" },
+              { name: "issuedAt", type: "uint256" },
+            ],
+          },
+          primaryType: "RecoveryKit",
+          message: {
+            statement:
+              "I keep this recovery kit for my account with Novi Corpus. It can bring my account back if I lose my sign-in.",
+            account: who.accountId,
+            addresses: addressesHash,
+            issuedAt: String(issuedAt),
+          },
+        },
+      },
+    });
+    expect(h.count("recovery_kits")).toBe(0);
+  });
+
+  test.each([
+    ["with Face ID", true],
+    ["without Face ID", false],
+  ])(
+    "%s: closed, the three that write or prepare a write say so before anything is read, and the two that read answer",
+    async (_, faceId) => {
+      const k = open({ faceId });
+      const who = await k.ownWallet();
+      expect((await k.keep(who, kit(0))).status).toBe(201);
+      const plan = await k.plan(who);
+      expect(plan.status).toBe(200);
+      h.gate.offered = false;
+      const closed = {
+        status: 503,
+        body: {
+          error: {
+            code: "guardian_accounts_closed",
+            message: LEGAL_BODY_SENTENCES.guardian_accounts_closed,
+          },
+        },
+      };
+      // Nor is a body of another form looked at.
+      for (const [path] of WRITING)
+        for (const body of ["{", {}]) expect(await k.post(who, path, body), path).toEqual(closed);
+      expect(await k.keep(who, kit(1))).toEqual(closed);
+      expect((await h.get("/founder/kit", who.token)).body).toMatchObject({ kept: true });
+      expect((await h.get("/founder/guardian-accounts", who.token)).body).toEqual({
+        accounts: [plan.body],
+      });
+      h.gate.offered = true;
+      expect((await k.keep(who, kit(1))).status).toBe(201);
+    },
+  );
+
+  test("a body of another form is refused before a token is taken or anything is kept", async () => {
+    const k = open();
+    const who = await k.ownWallet();
+    const good = await approval(who, kit(0), k.nowSec());
+    const malformed: [string, unknown][] = [
+      ["/founder/kit/message", {}],
+      ["/founder/kit/message", { addressesHash: "0x12" }],
+      ["/founder/kit/message", { addressesHash: `0x${"g".repeat(64)}` }],
+      ["/founder/kit", "{"],
+      ["/founder/kit", {}],
+      ["/founder/kit", { ...good, addresses: "all" }],
+      ["/founder/kit", { ...good, addresses: [7, ...good.addresses.slice(1)] }],
+      ["/founder/kit", { ...good, signatures: undefined }],
+      ["/founder/kit", { ...good, signatures: ["signed", ...good.signatures.slice(1)] }],
+      ["/founder/kit", { ...good, issuedAt: "now" }],
+      ["/founder/kit", { ...good, issuedAt: good.issuedAt + 0.5 }],
+      ["/founder/kit", { ...good, signature: undefined }],
+    ];
+    for (const [path, body] of malformed)
+      expect(codeOf(await k.post(who, path, body)), JSON.stringify(body).slice(0, 60)).toEqual([
+        400,
+        "validation_error",
+      ]);
+    expect(h.count("recovery_kits")).toBe(0);
+    expect((await k.post(who, "/founder/kit", good)).status).toBe(201);
+  });
+
+  test("a body past 32 KiB is refused, and a whole kit is well under it", async () => {
+    const k = open();
+    const who = await k.ownWallet();
+    const good = await approval(who, kit(0), k.nowSec());
+    expect(JSON.stringify(good).length).toBeLessThan(24 * 1024);
+    const large = { ...good, more: "x".repeat(32 * 1024) };
+    expect(codeOf(await k.post(who, "/founder/kit", large))).toEqual([413, "payload_too_large"]);
+    expect(h.count("recovery_kits")).toBe(0);
+  });
+});
+
 test("where the doors are not mounted each is a 404, and a sign-in is checked all the same", async () => {
   h.close();
-  h = founderHarness({ doors: false });
+  h = founderHarness({ doors: false, invitationRequired: false });
+  const k = founderKits(h);
+  const who = await k.ownWallet();
   for (const reply of [
     await h.get("/founder/config"),
     await h.askChallenge(),
     await h.register(passkeyFor("c")),
+    await h.get("/founder/kit", who.token),
+    await h.get("/founder/guardian-accounts", who.token),
+    await k.post(who, "/founder/kit/message"),
+    await k.post(who, "/founder/kit"),
+    await k.plan(who),
   ])
     expect(reply.status).toBe(404);
   const org = h.turnkey.hold();

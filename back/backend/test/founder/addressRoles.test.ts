@@ -7,12 +7,15 @@ import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { beforeEach, describe, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { loadConfig } from "../../src/config/env";
 import { addressRolesOf, platformAddresses } from "../../src/founder/addressRoles";
 import { accountAddresses } from "../../src/guardianAccount/safeAccount";
 import { potAddresses } from "../../src/legalBody/safePot";
 import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteGuardianAccountRepository } from "../../src/persistence/guardianAccountRepository";
+import { SqliteRecoveryKitRepository } from "../../src/persistence/recoveryKitRepository";
 
 const T0 = 1_800_000_000_000;
 const address = (n: number): Address =>
@@ -81,6 +84,39 @@ describe("the role of an address", () => {
        VALUES (?, ?, 'statement', ?)`,
     ).run(accountId, address(2), T0 + 1);
     expect(roleOf(2)).toBe("account_wallet");
+  });
+
+  test("an address of a recovery kit, current or replaced, and a guardian account, in use or not", () => {
+    const kits = new SqliteRecoveryKitRepository(db);
+    const accountId = accountOf(1) as AccountId;
+    const keep = (n: number, at: number) =>
+      kits.keep({ accountId, addressesHash: `0x${"a".repeat(64)}`, addresses: [address(n)], at });
+    const first = keep(20, T0);
+    // Written in lower case, as nothing of ours does: the compare is still in one.
+    db.prepare(
+      "INSERT INTO recovery_kit_addresses (kit_id, kit_index, address) VALUES (?, 7, ?)",
+    ).run(first.kitId, address(21).toLowerCase());
+    const accounts = new SqliteGuardianAccountRepository(db);
+    const { guardianAccountId } = accounts.plan({
+      accountId,
+      companyId: null,
+      chainId: 5042002,
+      address: address(22),
+      owner: address(1),
+      ownerKind: "sign_in_wallet",
+      kitId: first.kitId,
+      kitIndex: 0,
+      kitAddress: address(20),
+      saltNonce: "7",
+      plannedAt: T0,
+    });
+    const roles = () => [20, 21, 22].map(roleOf);
+    expect(roles()).toEqual(["kit_address", "kit_address", "guardian_account"]);
+    accounts.putOutOfUse(guardianAccountId, T0 + 1);
+    kits.replace(first.kitId, T0 + 1);
+    keep(23, T0 + 1);
+    expect(roles()).toEqual(["kit_address", "kit_address", "guardian_account"]);
+    expect(roleOf(23)).toBe("kit_address");
   });
 
   test("an agent's wallet, by each column that names one, in any letter case", () => {

@@ -24,7 +24,9 @@ import { inviteCodeHash } from "../../src/persistence/accessInviteRepository";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
+import type { ScreeningDeps } from "../../src/screening/wiring";
 import { JWT_SECRET, sessionDepsOf } from "./accounts";
+import { clearScreening } from "./screeningFixtures";
 
 export const FOUNDER_PARENT = "0f0f0f0f-0000-4000-8000-00000000000a";
 export const FOUNDER_RP_ID = "app.example.com";
@@ -274,7 +276,8 @@ type From = string | Record<string, string>;
 
 /**
  * The founder doors and the sign-in over an in-memory database. Unless told otherwise, the access
- * list is required, Face ID is configured with five keys, and every network may open accounts.
+ * list is required, Face ID is configured with five keys, every network may open accounts, and
+ * the wallets are checked as in production by a screener that answers clear.
  * `clock.ms` is the server's time; `ip` in a call says who it comes from (`From`), read as an API
  * with no secret reads it unless `callerAddress` is given.
  *
@@ -289,6 +292,8 @@ export function founderHarness(
     platform?: Address[];
     newAccountLimiter?: (caller: string) => boolean;
     callerAddress?: ApiDeps["callerAddress"];
+    /** The checks at the doors; by default every answer is clear. */
+    screening?: (db: Database.Database, now: () => number) => ScreeningDeps;
     after?: { db: Database.Database; clock: { ms: number }; turnkey: FakeFounderTurnkey };
   } = {},
 ) {
@@ -306,6 +311,8 @@ export function founderHarness(
     invitationRequired: p.invitationRequired ?? true,
     newAccountLimiter,
     platform: p.platform ?? [],
+    chainId: CHAIN,
+    screening: (p.screening ?? clearScreening)(db, () => clock.ms),
     now: () => clock.ms,
     ...(p.faceId === false
       ? {}

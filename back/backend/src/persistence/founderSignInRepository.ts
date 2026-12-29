@@ -88,6 +88,9 @@ export interface FounderSignInRepository {
   markReady(credentialId: string, facts: ReadyFacts): boolean;
   /** Keeps the last look at a ready row's login. */
   recordLogin(subOrganizationId: string, check: { at: number; clean: boolean }): boolean;
+  /** Every sign-in of `from` signs in to `to`. How many. Throws, by the table's own rule, unless
+   *  `from` is closed and `to` is open. */
+  moveAccount(from: AccountId, to: AccountId): number;
 }
 
 interface Row {
@@ -181,6 +184,9 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
         `UPDATE founder_sign_ins SET login_checked_at = ?, login_clean = ?
           WHERE sub_organization_id = ? AND state = 'ready'`,
       ),
+      moveAccount: db.prepare(
+        "UPDATE founder_sign_ins SET account_id = @to WHERE account_id = @from",
+      ),
     };
   }
 
@@ -242,6 +248,10 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
 
   recordLogin(subOrganizationId: string, check: { at: number; clean: boolean }): boolean {
     return this.stmts.login.run(check.at, check.clean ? 1 : 0, subOrganizationId).changes === 1;
+  }
+
+  moveAccount(from: AccountId, to: AccountId): number {
+    return this.stmts.moveAccount.run({ from, to }).changes;
   }
 
   private one(row: unknown): FounderSignIn | undefined {

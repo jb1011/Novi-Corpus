@@ -23,9 +23,10 @@ import {
 
 /**
  * WHAT IS ASKED OF A FOUNDER'S WALLET AT EVERY SIGN-IN, once its signature was checked and before
- * its session is opened (`routes/auth.ts`). Three things: a wallet kept to own a company does not
- * sign in; the first wallet of a Turnkey account whose sign-up broke off finishes it, and is never
- * taken for a plain wallet; and the founder's passkey is still the only way into their account.
+ * its session is opened (`routes/auth.ts`). Three things: a wallet kept to own a company and an
+ * address of a recovery kit do not sign in; the first wallet of a Turnkey account whose sign-up
+ * broke off finishes it, and is never taken for a plain wallet; and the founder's passkey is still
+ * the only way into their account.
  *
  * "We could not tell" is never a pass: no session, and nothing changes. A wallet of the founder's
  * own costs no call to Turnkey once an account holds it, unless the page says it signed in with Face
@@ -63,17 +64,17 @@ function providerChanged(named: Named, reasons: readonly (Mismatch | LoginReason
 
 /**
  * Refuses, by our own rows, a wallet no account may be opened for: one kept for a founder's company,
- * and the first wallet of a sign-in whose account was closed, which would else open a second one.
- * While an account holds it, either signs in like any other. One retired from its account is left
- * to the sign-in door, which has its own answer.
+ * an address of a recovery kit (only whoever holds that kit hears so), and the first wallet of a
+ * sign-in whose account was closed, which would else open a second one. While an account holds it,
+ * the first and the last sign in like any other. One retired from its account is left to the
+ * sign-in door, which has its own answer.
  */
 function refuseByOurRows(deps: FounderDeps, address: Address): void {
   const held = deps.accounts.findByCurrentWallet(address) !== undefined;
-  if (
-    deps.roles.roleOf(address) === "owner_wallet" ||
-    (!held && deps.reserved.find(address) !== undefined)
-  )
+  const role = deps.roles.roleOf(address);
+  if (role === "owner_wallet" || (!held && deps.reserved.find(address) !== undefined))
     throw refusal("owner_wallet_does_not_sign_in", 403);
+  if (role === "kit_address") throw refusal("kit_address_does_not_sign_in", 403);
   const own = deps.signIns.findByWallet(address);
   if (!held && own !== undefined && !deps.accounts.isRetired(address))
     throw providerChanged({ subOrganizationId: own.subOrganizationId as string }, [
@@ -126,7 +127,7 @@ export async function founderSignInCheck<T>(
 
 /** The ready sign-in this wallet belongs to, as its first key or as an owner wallet; undefined for a
  *  wallet of the founder's own. */
-function signInBehind(deps: FounderDeps, address: Address): FounderSignIn | undefined {
+export function signInBehind(deps: FounderDeps, address: Address): FounderSignIn | undefined {
   const own = deps.signIns.findByWallet(address);
   if (own !== undefined) return own;
   const reserved = deps.reserved.find(address);

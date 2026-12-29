@@ -28,6 +28,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFounderSignInRepository } from "../../src/persistence/founderSignInRepository";
 import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
+import { SqliteGuardianAccountRepository } from "../../src/persistence/guardianAccountRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
@@ -35,6 +36,7 @@ import { SqliteIdentitySessionRepository } from "../../src/persistence/identityS
 import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../../src/persistence/paymentIdempotencyStore";
+import { SqliteRecoveryKitRepository } from "../../src/persistence/recoveryKitRepository";
 import { SqliteReservedOwnerWalletRepository } from "../../src/persistence/reservedOwnerWalletRepository";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
@@ -121,8 +123,8 @@ describe("the lists against the schema", () => {
     expect(new Set(wallets).size).toBe(wallets.length);
     for (const name of accounts) expect(wallets.includes(name), name).toBe(false);
     for (const e of ACCOUNT_TABLES) expect(["session", "lower"], nameOf(e)).toContain(e.spelling);
-    expect(accounts).toHaveLength(30);
-    expect(wallets).toHaveLength(19);
+    expect(accounts).toHaveLength(32);
+    expect(wallets).toHaveLength(23);
   });
 });
 
@@ -194,6 +196,18 @@ function legalBody(tenantId: Address) {
     factory: FACTORY,
     amendmentDelay: 172_800,
   });
+}
+
+const KIT_ADDRESS: Address = "0x0000000000000000000000000000000000001c17";
+/** The recovery kit of the account `id`, of one address. Its id. */
+function recoveryKit(id: Address): string {
+  seedLegacyAccount(db, id, MS);
+  return new SqliteRecoveryKitRepository(db).keep({
+    accountId: acct(id),
+    addressesHash: hex32("d"),
+    addresses: [KIT_ADDRESS],
+    at: MS,
+  }).kitId;
 }
 
 /** A Face ID sign-in of the account `id`, whose sign-in wallet is that address. */
@@ -473,6 +487,27 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
       at: MS,
     });
     return stored("reserved_owner_wallets", "account_id");
+  },
+  "recovery_kits.account_id": (id) => {
+    recoveryKit(id);
+    return stored("recovery_kits", "account_id");
+  },
+  "guardian_accounts.account_id": (id) => {
+    const kitId = recoveryKit(id);
+    new SqliteGuardianAccountRepository(db).plan({
+      accountId: acct(id),
+      companyId: null,
+      chainId: CHAIN_ID,
+      address: "0x000000000000000000000000000000000000acc7",
+      owner: id,
+      ownerKind: "sign_in_wallet",
+      kitId,
+      kitIndex: 0,
+      kitAddress: KIT_ADDRESS,
+      saltNonce: "7",
+      plannedAt: MS,
+    });
+    return stored("guardian_accounts", "account_id");
   },
 };
 

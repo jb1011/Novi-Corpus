@@ -429,6 +429,25 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …and a wallet kept to own what one of their companies is given.
   owner_wallet_does_not_sign_in:
     "This wallet is kept for one of your companies and does not sign in. Sign in with Face ID.",
+  // An address of a recovery kit that signs in, there too…
+  kit_address_does_not_sign_in:
+    "This address belongs to a recovery kit. A recovery kit is not a wallet and does not sign in.",
+  // …and the kit and the guardian accounts (`founder/recoveryKit.ts`, `founder/guardianAccounts.ts`):
+  // the contracts an account is built from are not verified by this process yet, or any more…
+  guardian_accounts_closed: "Your account cannot be prepared just now. Try again in a few minutes.",
+  // …no kit to protect the account with…
+  recovery_kit_required: "Save your recovery kit before you pay.",
+  // …one the sign-in wallet or one of its own addresses did not approve, or not just now…
+  kit_approval_not_valid:
+    "The approval of your recovery kit is not valid. Approve it again with the wallet you signed in with.",
+  // …a list that is not a hundred new addresses…
+  kit_not_accepted: "This recovery kit cannot be used. Make a new one and try again.",
+  // …another one while an account of the first is on chain or may still get there…
+  kit_in_use:
+    "Your recovery kit already protects a company. It is replaced from your security page.",
+  // …and every wallet kept with a Face ID sign-in owns an account.
+  owner_wallet_needed:
+    "This sign-in has no wallet left for one more company. Write to support@novicorpus.com.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

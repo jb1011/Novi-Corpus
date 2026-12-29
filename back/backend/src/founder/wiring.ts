@@ -6,25 +6,36 @@ import type { Config } from "../config/env";
 import { opsLog } from "../observability/opsLog";
 import { SqliteAccessInviteRepository } from "../persistence/accessInviteRepository";
 import { SqliteFounderSignInRepository } from "../persistence/founderSignInRepository";
+import { SqliteGuardianAccountRepository } from "../persistence/guardianAccountRepository";
+import { SqliteRecoveryKitRepository } from "../persistence/recoveryKitRepository";
 import { SqliteReservedOwnerWalletRepository } from "../persistence/reservedOwnerWalletRepository";
 import { addressRolesOf } from "./addressRoles";
 import type { FounderDeps, FounderFaceId } from "./finishSignIn";
 import { READ_LIMIT_MS, toldOf, withinLimit } from "./turnkeyLimits";
 
 /**
- * What the composition root builds and starts for the founders' sign-in. The deps are built on
- * every deployment: where Face ID is not configured, a wallet kept for a company still does not
- * sign in, and a founder who signed up with Face ID before is not let in unchecked.
+ * What the composition root builds and starts for the founders' sign-in, their recovery kit and
+ * their guardian accounts. The deps are built on every deployment: where Face ID is not configured,
+ * a wallet kept for a company and an address of a kit still do not sign in, and a founder who signed
+ * up with Face ID before is not let in unchecked.
  */
 
 /** What one client address may ask of each of the two buckets: ten at once, ten a minute. */
 const BURST = 10;
+/** How many recovery kits one account may post at once, and a minute. */
+const KIT_BURST = 6;
 
 export function founderDepsOf(
   db: Database.Database,
   p: Pick<
     FounderDeps,
-    "accounts" | "accessList" | "invitationRequired" | "newAccountLimiter" | "faceId"
+    | "accounts"
+    | "accessList"
+    | "invitationRequired"
+    | "newAccountLimiter"
+    | "faceId"
+    | "chainId"
+    | "screening"
   > & {
     /** Our own addresses (`platformAddresses`). */
     platform: readonly Address[];
@@ -38,9 +49,12 @@ export function founderDepsOf(
     signIns: new SqliteFounderSignInRepository(db),
     invites: new SqliteAccessInviteRepository(db),
     reserved: new SqliteReservedOwnerWalletRepository(db),
+    kits: new SqliteRecoveryKitRepository(db),
+    guardianAccounts: new SqliteGuardianAccountRepository(db),
     roles: addressRolesOf(db, platform),
     challengeBucket: bucketsByKey(BURST, BURST / 60),
     signInBucket: bucketsByKey(BURST, BURST / 60),
+    kitBucket: bucketsByKey(KIT_BURST, KIT_BURST / 60),
     now,
   };
 }
