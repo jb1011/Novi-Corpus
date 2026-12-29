@@ -195,7 +195,7 @@ const sameAddress = (a: unknown, b: unknown): boolean =>
 
 /** The pot's address is predicted from the pinned init code hash, which holds the pinned
  *  singleton, and from the pinned factory: with any other, the prediction would be wrong. */
-function assertPinnedSafe(a: PotAddresses): void {
+function assertPinnedSafe(a: Pick<PotAddresses, "safeSingleton" | "proxyFactory">): void {
   if (!sameAddress(a.safeSingleton, ARC_POT_ADDRESSES.safeSingleton))
     throw new PotBuildError("other_singleton");
   if (!sameAddress(a.proxyFactory, ARC_POT_ADDRESSES.proxyFactory))
@@ -279,7 +279,11 @@ export function potInitializer(a: PotAddresses, p: PotSetup): Hex {
 /** CREATE2 of the factory: salt = keccak256(keccak256(initializer) ++ saltNonce as 32 bytes), with
  *  SAFE_PROXY_INIT_CODE_HASH. No chain read: the init code hash is pinned. Checksummed. Throws
  *  `PotBuildError` unless `a` names the pinned singleton and factory. */
-export function predictPotAddress(a: PotAddresses, initializer: Hex, saltNonce: bigint): Address {
+export function predictPotAddress(
+  a: Pick<PotAddresses, "safeSingleton" | "proxyFactory">,
+  initializer: Hex,
+  saltNonce: bigint,
+): Address {
   assertPinnedSafe(a);
   const salt = keccak256(encodePacked(["bytes32", "uint256"], [keccak256(initializer), saltNonce]));
   return getContractAddress({
