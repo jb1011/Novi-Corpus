@@ -4,17 +4,40 @@ import { useState, type ReactNode } from "react";
 import { filedNameOf } from "@/lib/journey/company";
 import { lockOf } from "@/lib/journey/locks";
 import { placeInStep, previousScreen, stepOf } from "@/lib/journey/steps";
-import type { JourneyState } from "@/lib/journey/state";
-import { NAV, PATH, QUESTIONS } from "@/lib/journey/words";
+import { ownsCompany, type JourneyState } from "@/lib/journey/state";
+import { BACK, NAV, PATH, QUESTIONS, type Names } from "@/lib/journey/words";
 import { LockIcon } from "./icons";
 import type { JourneyActions } from "./useJourney";
 
-/** The names a question can say. */
-export function namesIn(state: JourneyState): { agent: string; company: string } {
+function companyIn(state: JourneyState): string {
+  if (state.filedName !== null) return state.filedName;
+  if (ownsCompany(state)) return state.ownCompany.name.trim();
+  const first = state.companyNames[0].trim() || (state.refusedNames[0] ?? "");
+  return first === "" ? "" : filedNameOf(first);
+}
+
+/** What a question can say. */
+export function namesIn(state: JourneyState): Names {
   return {
     agent: state.agentName,
-    company: state.filedName ?? filedNameOf(state.companyNames[0]),
+    company: companyIn(state),
+    way: state.way,
+    own: ownsCompany(state),
+    refused: state.filing === "refused",
   };
+}
+
+/** What the founder is making, by its name: the agent, or the company that comes before it. */
+export const subjectOf = (state: JourneyState): string =>
+  state.way === "companyFirst" ? companyIn(state) : state.agentName;
+
+/** What the button says where it only goes on. */
+function goesTo(state: JourneyState): string {
+  const { screen, agentName, way, refusedFor } = state;
+  if (screen === "receipt" && ownsCompany(state)) return NAV.toConnect(agentName);
+  if (screen === "wait" && way === "companyFirst") return NAV.toCompany;
+  if (screen === "ownCompany" && refusedFor !== null) return NAV.toReview;
+  return NAV.nextOn[screen] ?? NAV.next;
 }
 
 /** What the button does while the question is being answered, where that is more than going on. */
@@ -53,8 +76,9 @@ export function Question({
   const names = namesIn(state);
   const lock = act ? (act.lock ?? null) : lockOf(state);
   const busy = act?.busy === true;
-  const step = stepOf(state.screen);
-  const place = placeInStep(state.screen);
+  const step = stepOf(state);
+  const place = placeInStep(state);
+  const lead = says ?? line?.(names) ?? "";
   const back = previousScreen(state);
 
   return (
@@ -71,6 +95,7 @@ export function Question({
         }
       }}
     >
+      <Landed journey={journey} />
       <div className="j-ask-head">
         {step !== null && (
           <p className="j-where" data-part>
@@ -90,9 +115,9 @@ export function Question({
         <h1 id="j-question-title" data-part tabIndex={-1}>
           {title(names)}
         </h1>
-        {(says !== undefined || line) && (
+        {lead !== "" && (
           <p className="j-lead" data-part>
-            {says ?? line?.(names)}
+            {lead}
           </p>
         )}
       </div>
@@ -118,7 +143,7 @@ export function Question({
           aria-busy={busy || undefined}
           aria-describedby={lock === null ? undefined : "j-reason"}
         >
-          <span>{act?.label ?? NAV.nextOn[state.screen] ?? NAV.next}</span>
+          <span>{act?.label ?? goesTo(state)}</span>
           {busy ? (
             <span className="j-spin" aria-hidden="true" />
           ) : (
@@ -135,5 +160,27 @@ export function Question({
         </p>
       </div>
     </form>
+  );
+}
+
+/** Over the question a founder comes back to: that it is theirs, as they left it. What only this
+ *  browser has can be cleared, for someone else who uses it. */
+function Landed({ journey }: { journey: JourneyActions }) {
+  const [sure, setSure] = useState(false);
+  const { landed, state } = journey;
+  if (landed === null) return null;
+  return (
+    <div className="j-landed" role="status">
+      <p>{BACK[landed]}</p>
+      {landed === "found" && state.account === null && (
+        <button
+          type="button"
+          className="j-quiet"
+          onClick={() => (sure ? journey.startOver() : setSure(true))}
+        >
+          {sure ? NAV.startOverSure : NAV.startOver}
+        </button>
+      )}
+    </div>
   );
 }

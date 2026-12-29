@@ -5,23 +5,40 @@ import { mayInShort } from "@/lib/journey/card";
 import { filedNameOf } from "@/lib/journey/company";
 import { NO_ANSWER, socialSecurityProblem } from "@/lib/journey/contact";
 import { draftOf } from "@/lib/journey/server";
-import { PAY_METHODS, type Screen } from "@/lib/journey/state";
+import { PAY_METHODS } from "@/lib/journey/state";
 import { charterIsRead } from "@/lib/journey/steps";
-import { ARRIVE, BUILT, LOCKS, NAV, PRICE, REVIEW, TAX_NUMBER } from "@/lib/journey/words";
+import { ARRIVE, BUILT, LOCKS, NAV, PATH, PRICE, REVIEW, TAX_NUMBER } from "@/lib/journey/words";
 import { placeInWords } from "@/lib/legalBody/residence";
-import { BankCardIcon, RecordIcon, TickIcon, WalletIcon } from "../icons";
+import { BankCardIcon, TickIcon, WalletIcon } from "../icons";
 import { Question, type Act } from "../Question";
-import { Reader } from "../Reader";
+import { Recap, type RecapLine } from "../Recap";
 import { SocialSecurity } from "../SocialSecurity";
+import { ToRead } from "../ToRead";
 import { useFounder } from "../useAnswer";
 import type { JourneyActions } from "../useJourney";
 
 const METHOD_ICONS = { card: BankCardIcon, usdc: WalletIcon };
 
+/** The founder's own line of a review: what we know of them, said back. */
+export function useFounderLine({ server }: JourneyActions): RecapLine {
+  const founder = useFounder(server);
+  return {
+    label: REVIEW.lines.you,
+    says: founder?.name ?? REVIEW.person,
+    more: [
+      founder?.place ? REVIEW.place(placeInWords(founder.place.country, founder.place.region)) : "",
+      founder?.email ? REVIEW.email(founder.email) : "",
+      REVIEW.kit,
+    ],
+    opens: "person",
+  };
+}
+
 /** Everything the founder said, the one long text, the price and how they pay. Nothing moves here. */
 export function ReviewScreen({ journey }: { journey: JourneyActions }) {
   const { state, server } = journey;
-  const founder = useFounder(server);
+  const founder = useFounderLine(journey);
+  const alone = state.way === "companyFirst";
   const [first, second, third] = state.companyNames.map((name) => filedNameOf(name));
   const read = charterIsRead(state);
   /** The number is here and nowhere else, until the button sends it. */
@@ -57,81 +74,42 @@ export function ReviewScreen({ journey }: { journey: JourneyActions }) {
                 : null,
           run: goOn,
         };
-  const lines: { line: keyof typeof REVIEW.lines; says: string; more: string[]; opens: Screen }[] = [
-    {
-      line: "agent",
-      says: state.agentName.trim(),
-      more: [`${state.agentDoes.trim()}.`, `${mayInShort(state.permissions)}.`],
-      opens: "name",
-    },
-    {
-      line: "company",
-      says: first,
-      more: [`${BUILT.backups(second, third)}.`, `${state.companyPurpose.trim()}. ${state.companyIndustry}.`],
-      opens: "companyName",
-    },
-    {
-      line: "you",
-      says: founder?.name ?? REVIEW.person,
-      more: [
-        founder?.place ? REVIEW.place(placeInWords(founder.place.country, founder.place.region)) : "",
-        founder?.email ? REVIEW.email(founder.email) : "",
-        REVIEW.kit,
-      ],
-      opens: "person",
-    },
-  ];
+  const agent: RecapLine = {
+    label: REVIEW.lines.agent,
+    says: state.agentName.trim(),
+    more: [`${state.agentDoes.trim()}.`, `${mayInShort(state.permissions)}.`],
+    opens: "name",
+  };
+  const company: RecapLine = {
+    label: alone ? PATH.steps.yourCompany : REVIEW.lines.company,
+    says: first,
+    more: [
+      `${BUILT.backups(second, third)}.`,
+      `${state.companyPurpose.trim()}. ${state.companyIndustry}.`,
+    ],
+    opens: "companyName",
+  };
 
   return (
     <Question journey={journey} act={act}>
-      <ul className="j-recap">
-        {lines.map(({ line, says, more, opens }) => (
-          <li key={line}>
-            <span className="j-dot">
-              <TickIcon size={14} />
-            </span>
-            <span className="j-label">{REVIEW.lines[line]}</span>
-            <span className="j-recap-says">
-              {says}
-              {more.filter(Boolean).map((text) => (
-                <span key={text} className="j-hint">
-                  {text}
-                </span>
-              ))}
-            </span>
-            <button
-              type="button"
-              className="j-quiet"
-              aria-label={BUILT.change(REVIEW.lines[line])}
-              onClick={() => journey.go(opens)}
-            >
-              {BUILT.changeShort}
-            </button>
-          </li>
-        ))}
-      </ul>
+      <Recap journey={journey} lines={alone ? [company, founder] : [agent, company, founder]} />
+      {alone && <p className="j-note">{REVIEW.noAgent}</p>}
 
-      <section className="j-charter" data-read={read}>
-        <span className="j-charter-icon">{read ? <TickIcon size={22} /> : <RecordIcon size={26} />}</span>
-        <div>
-          <h2>{REVIEW.charter}</h2>
-          <p className="j-hint">{REVIEW.charterNote}</p>
-          {state.charterReadOf !== null && !read && <p>{REVIEW.charterChanged}</p>}
-          {read && (
-            <p>
-              <strong>{REVIEW.read}</strong>
-            </p>
-          )}
-          <Reader
-            label={read ? REVIEW.readAgain : REVIEW.open}
-            title={REVIEW.charter}
-            first={!read}
-            read={() => server.readCharterPreview(draftOf(state))}
-            confirm={REVIEW.confirm}
-            onConfirm={() => journey.send({ type: "charterRead" })}
-          />
-        </div>
-      </section>
+      <ToRead
+        title={REVIEW.charter}
+        note={REVIEW.charterNote}
+        read={read}
+        says={REVIEW.read}
+        open={REVIEW.open}
+        again={REVIEW.readAgain}
+        confirm={REVIEW.confirm}
+        first={!read}
+        serve={() => server.readCharterPreview(draftOf(state))}
+        onRead={() => journey.send({ type: "charterRead" })}
+      >
+        {alone && <p className="j-hint">{REVIEW.charterNoAgent}</p>}
+        {state.charterReadOf !== null && !read && <p>{REVIEW.charterChanged}</p>}
+      </ToRead>
 
       {(asked || state.taxNumber === "given" || state.taxNumber === "declined") && (
         <section className="j-tax" aria-label={TAX_NUMBER.title}>

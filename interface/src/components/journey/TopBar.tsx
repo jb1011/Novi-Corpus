@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
-import { SCREENS, isFiled, type Screen } from "@/lib/journey/state";
+import { WAYS_THROUGH, wayThrough } from "@/lib/journey/samples";
+import { REFUSED_FOR, agentMayConnect, isFiled, ownsCompany } from "@/lib/journey/state";
 import {
   PAYMENTS,
+  RETURNS,
   SIGN_INS,
   type SamplePayment,
   type SampleSignIn,
 } from "@/lib/journey/sampleServer";
-import { isDone } from "@/lib/journey/steps";
+import { isDone, screensOf } from "@/lib/journey/steps";
 import { PAGE, PREVIEW } from "@/lib/journey/words";
 import { MoonIcon, SunIcon } from "./icons";
 import type { JourneyActions } from "./useJourney";
@@ -102,6 +104,21 @@ function Choice<T extends string | boolean>({
   );
 }
 
+type Chip = { says: string; open: boolean; run: () => void };
+/** Things that happen when they are pressed. */
+function Chips({ label, chips }: { label: string; chips: readonly Chip[] }) {
+  return (
+    <div className="j-preview-row" role="group" aria-label={label}>
+      <span>{label}</span>
+      {chips.map(({ says, open, run }) => (
+        <button key={says} type="button" className="j-chip" disabled={!open} onClick={run}>
+          {says}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** What stands in for Stripe, Wyoming and the agent, and a way to any screen. */
 function PreviewControls({ journey }: { journey: JourneyActions }) {
   const { state, controls } = journey;
@@ -111,22 +128,41 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
   const [addresses, setAddresses] = useState(true);
   const [approval, setApproval] = useState(true);
   const paid = state.paymentReference !== null && !state.live;
-  const waitsForAgent = paid && state.agentWallet === null;
-  const world = [
+  const connects = agentMayConnect(state) && !state.live;
+  const waitsForAgent = connects && state.agentWallet === null;
+  const files = paid && !ownsCompany(state) && !isFiled(state) && state.filing !== "refused";
+  const world: Chip[] = [
     { says: PREVIEW.agentAnswers, open: waitsForAgent, run: () => controls.agentAnswers() },
     { says: PREVIEW.agentBrings, open: waitsForAgent, run: () => controls.agentAnswers("own") },
     {
       says: PREVIEW.proofRunsOut,
-      open: paid && state.agentWallet !== null && !state.walletWritten,
+      open: connects && state.agentWallet !== null && !state.walletWritten,
       run: controls.proofRunsOut,
     },
-    { says: PREVIEW.wyomingFiles, open: paid && !isFiled(state), run: controls.wyomingFiles },
     {
       says: PREVIEW.documentsAreIn,
-      open: paid && state.filing === "filed",
+      open: paid && !ownsCompany(state) && state.filing === "filed",
       run: controls.documentsAreIn,
     },
   ];
+  const wyoming: Chip[] = [
+    ...PREVIEW.files.map((says, i) => ({
+      says,
+      open: files,
+      run: () => controls.wyomingFiles(i),
+    })),
+    { says: PREVIEW.refusesAll, open: files, run: controls.wyomingRefuses },
+  ];
+  const waitsForUs = state.ourCheck === "sent";
+  const ourCheck: Chip[] = [
+    { says: PREVIEW.accepts, open: waitsForUs, run: () => controls.weAnswer() },
+    ...REFUSED_FOR.map((why) => ({
+      says: PREVIEW.refusals[why],
+      open: waitsForUs,
+      run: () => controls.weAnswer(why),
+    })),
+  ];
+  const signsIn = state.screen === "comeBack" && state.account === null;
   return (
     <section id="j-preview" popover="auto" className="j-preview" aria-label={PREVIEW.heading}>
       <h2>{PREVIEW.heading}</h2>
@@ -134,14 +170,23 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
       <button
         type="button"
         className="j-ghost"
-        disabled={journey.busy || isDone(state, state.screen)}
-        onClick={journey.giveSample}
+        aria-busy={journey.busy}
+        disabled={journey.busy || (!signsIn && isDone(state, state.screen))}
+        onClick={() =>
+          void (signsIn ? journey.signBackIn({ way: "faceId" }) : journey.giveSample())
+        }
       >
         {PREVIEW.fill}
       </button>
+      <Choice
+        label={PREVIEW.way}
+        options={WAYS_THROUGH.map((way) => [way, PREVIEW.ways[way]])}
+        value={wayThrough(state)}
+        onChoose={journey.takeWay}
+      />
       <p className="j-label">{PREVIEW.jump}</p>
       <div className="j-chips">
-        {SCREENS.map((screen: Screen) => (
+        {screensOf(state).map((screen) => (
           <button
             key={screen}
             type="button"
@@ -153,6 +198,14 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
           </button>
         ))}
       </div>
+      <Chips
+        label={PREVIEW.back}
+        chips={RETURNS.map((what) => ({
+          says: PREVIEW.returns[what],
+          open: true,
+          run: () => journey.comeBackTo(what),
+        }))}
+      />
       <Choice
         label={PREVIEW.signIn}
         options={SIGN_INS.map((how) => [how, PREVIEW.signIns[how]])}
@@ -207,14 +260,9 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
           controls.setNextApproval(goesThrough);
         }}
       />
-      <div className="j-preview-row">
-        <span>{PREVIEW.world}</span>
-        {world.map(({ says, open, run }) => (
-          <button key={says} type="button" className="j-chip" disabled={!open} onClick={run}>
-            {says}
-          </button>
-        ))}
-      </div>
+      <Chips label={PREVIEW.world} chips={world} />
+      <Chips label={PREVIEW.wyoming} chips={wyoming} />
+      <Chips label={PREVIEW.weAnswer} chips={ourCheck} />
       <button type="button" className="j-ghost" onClick={journey.startOver}>
         {PREVIEW.startOver}
       </button>

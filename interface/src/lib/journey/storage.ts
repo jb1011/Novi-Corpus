@@ -16,9 +16,12 @@ import { emptyPermissions, type Permissions } from "./permissions";
 import {
   CHECKS,
   FILING_STAGES,
+  OUR_CHECK,
   PAY_METHODS,
+  REFUSED_FOR,
   SCREENS,
   TAX_NUMBER,
+  WAYS,
   newJourney,
   type CheckState,
   type JourneyState,
@@ -26,10 +29,12 @@ import {
 import { landing } from "./steps";
 
 export const STORAGE_NAME = "novi-journey-preview";
-const VERSION = 5;
+const VERSION = 6;
 
 export const KEPT = [
   "screen",
+  "way",
+  "known",
   "agentName",
   "agentDoes",
   "permissions",
@@ -39,6 +44,13 @@ export const KEPT = [
   "companyNames",
   "companyPurpose",
   "companyIndustry",
+  "refusedNames",
+  "ownCompany",
+  "proofGiven",
+  "declarationReadOf",
+  "ourCheck",
+  "refusedFor",
+  "otherAgents",
   "checks",
   "taxNumber",
   "kitKept",
@@ -68,6 +80,7 @@ const isFields = (v: unknown): v is Fields =>
 const isText = (v: unknown): v is string => typeof v === "string";
 const isTextOrNull = (v: unknown): v is string | null => v === null || isText(v);
 const isFlag = (v: unknown): v is boolean => typeof v === "boolean";
+const areTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
 const oneOf = <T extends string>(values: readonly T[], v: unknown): v is T =>
   values.some((value) => value === v);
 
@@ -125,25 +138,36 @@ export function fromKept(saved: string | null): JourneyState | null {
     checks[check] = state;
   }
   const names = k.companyNames;
+  const own = k.ownCompany;
   if (
     permissions === null ||
     account === undefined ||
     !oneOf(SCREENS, k.screen) ||
+    !oneOf(WAYS, k.way) ||
+    !isFlag(k.known) ||
     !isText(k.agentName) ||
     !isText(k.agentDoes) ||
     !isFlag(k.saveLater) ||
     !oneOf(["", "new", "existing"], k.companyKind) ||
-    !Array.isArray(names) ||
+    !areTexts(names) ||
     names.length !== 3 ||
-    !names.every(isText) ||
     !isText(k.companyPurpose) ||
     !isText(k.companyIndustry) ||
+    !areTexts(k.refusedNames) ||
+    !isFields(own) ||
+    !isText(own.name) ||
+    !isText(own.number) ||
+    !isFlag(k.proofGiven) ||
+    !isTextOrNull(k.declarationReadOf) ||
+    !oneOf(OUR_CHECK, k.ourCheck) ||
+    (k.refusedFor !== null && !oneOf(REFUSED_FOR, k.refusedFor)) ||
+    !areTexts(k.otherAgents) ||
     !oneOf(TAX_NUMBER, k.taxNumber) ||
     !isFlag(k.kitKept) ||
     !isTextOrNull(k.charterReadOf) ||
     (k.payMethod !== null && !oneOf(PAY_METHODS, k.payMethod)) ||
     !isTextOrNull(k.paymentReference) ||
-    !oneOf(FILING_STAGES, k.filing) ||
+    !oneOf([...FILING_STAGES, "refused"], k.filing) ||
     !isTextOrNull(k.filedName) ||
     !isTextOrNull(k.filingNumber) ||
     !isTextOrNull(k.agentWallet) ||
@@ -157,6 +181,8 @@ export function fromKept(saved: string | null): JourneyState | null {
     return null;
   return landing({
     screen: k.screen,
+    way: k.way,
+    known: k.known,
     agentName: k.agentName,
     agentDoes: k.agentDoes,
     permissions,
@@ -166,6 +192,13 @@ export function fromKept(saved: string | null): JourneyState | null {
     companyNames: [names[0], names[1], names[2]],
     companyPurpose: k.companyPurpose,
     companyIndustry: k.companyIndustry,
+    refusedNames: k.refusedNames,
+    ownCompany: { name: own.name, number: own.number },
+    proofGiven: k.proofGiven,
+    declarationReadOf: k.declarationReadOf,
+    ourCheck: k.ourCheck,
+    refusedFor: k.refusedFor,
+    otherAgents: k.otherAgents,
     checks,
     taxNumber: k.taxNumber,
     kitKept: k.kitKept,

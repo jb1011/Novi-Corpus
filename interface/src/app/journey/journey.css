@@ -421,6 +421,13 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-step[data-kind="waiting"] .j-step-note {
   color: var(--amber-ink);
 }
+/* A step that is to do again says why. */
+.journey .j-step[data-again]:not([data-current="true"]) .j-node {
+  border-color: var(--red);
+}
+.journey .j-step[data-again] .j-step-note {
+  color: var(--red);
+}
 .journey .j-folded {
   display: none;
 }
@@ -456,6 +463,18 @@ html[data-theme="dark"] .journey .j-brand img {
 }
 .journey .j-ask-head {
   padding: var(--pad) var(--pad) 0;
+}
+/* Over a question that the founder comes back to */
+.journey .j-landed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 20px;
+  padding: 11px var(--pad);
+  border-bottom: 1px solid var(--line);
+  background: var(--wash);
+  font-size: 15px;
 }
 .journey .j-where {
   display: flex;
@@ -1463,6 +1482,83 @@ html[data-theme="dark"] .journey .j-brand img {
   opacity: 0.35;
 }
 
+/* What Wyoming refused */
+.journey .j-refused {
+  display: grid;
+  gap: 6px;
+  padding: 16px 20px;
+  border-left: 2px solid var(--red);
+  border-radius: 0 12px 12px 0;
+  background: color-mix(in srgb, var(--red) 7%, transparent);
+}
+.journey .j-ask-body > .j-refused {
+  margin-bottom: 14px;
+}
+.journey .j-refused ul {
+  display: grid;
+  gap: 2px;
+}
+.journey .j-refused s {
+  color: var(--muted);
+  text-decoration-color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+/* The company the founder already has */
+.journey .j-ask-body > .j-note + .j-own {
+  margin-top: 18px;
+}
+.journey .j-own .j-write {
+  max-width: 620px;
+}
+.journey .j-own .j-write input {
+  font-size: clamp(26px, 3.2vw, 42px);
+}
+.journey .j-own + .j-long-field {
+  margin-top: 14px;
+}
+.journey .j-proof {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.journey .j-proof > p {
+  max-width: 62ch;
+  color: var(--muted);
+}
+.journey .j-drop {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  width: 100%;
+  margin: 6px 0 4px;
+  padding: 18px;
+  border: 1.5px dashed var(--dim);
+  border-radius: 20px;
+  background: var(--panel-2);
+}
+.journey .j-drop[data-over="true"] {
+  border-color: var(--blue);
+  background: var(--wash);
+}
+.journey .j-drop[data-given="true"] {
+  border: 1px solid var(--line-2);
+}
+.journey .j-drop[data-given="true"] .j-charter-icon {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--panel);
+}
+.journey .j-drop .j-ink {
+  min-height: 46px;
+  padding: 0 20px;
+  font-size: 15px;
+}
+.journey .j-file {
+  overflow-wrap: anywhere;
+}
+
 /* The industry */
 .journey .j-industry {
   display: grid;
@@ -1716,6 +1812,17 @@ html[data-theme="dark"] .journey .j-brand img {
 }
 .journey .j-sample:hover {
   border-color: var(--ink);
+}
+.journey .j-sample-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  color: var(--muted);
+}
+.journey .j-sample-choice > span {
+  margin-right: 6px;
 }
 .journey .j-passed {
   display: flex;
@@ -2069,6 +2176,9 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-ask-body > section {
   margin-top: 22px;
 }
+.journey .j-ask-body > .j-quiet {
+  justify-self: start;
+}
 .journey .j-charter {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr);
@@ -2352,6 +2462,9 @@ html[data-theme="dark"] .journey .j-brand img {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.journey .j-track[data-stops="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .journey .j-track-line {
   position: relative;
   display: flex;
@@ -2375,6 +2488,11 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-track [data-kind="now"] .j-track-node {
   border-color: var(--gold);
   background: radial-gradient(circle, var(--gold) 0 5px, transparent 5.6px);
+}
+.journey .j-track [data-kind="stopped"] .j-track-node {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--panel);
 }
 .journey .j-track li:not(:last-child, [data-kind="now"]) .j-track-line::after {
   content: "";
@@ -2421,6 +2539,11 @@ html[data-theme="dark"] .journey .j-brand img {
   border-color: transparent;
   background: color-mix(in srgb, var(--gold) 18%, transparent);
   color: var(--amber-ink);
+}
+
+.journey .j-track [data-kind="stopped"] .j-status {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
 }
 
 /* The one form */
@@ -2891,13 +3014,41 @@ html[data-theme="dark"] .journey .j-brand img {
   gap: 18px;
   margin: 0 0 26px 20px;
 }
-/* A place that is still empty. */
-.journey .j-plot-more .j-not-yet {
+.journey .j-plot-places {
   display: grid;
-  gap: 10px;
-  max-width: none;
+  gap: 14px;
 }
-.journey .j-plot-more .j-not-yet button {
+.journey .j-plot-others {
+  display: grid;
+  gap: 8px;
+}
+.journey .j-plot-others li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 14px 8px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 18px;
+  background: var(--panel);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.journey .j-plot-others li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.journey :is(.j-plot-others, .j-mine-agents) .j-small-mark {
+  flex: none;
+  width: 38px;
+  height: 38px;
+}
+.journey :is(.j-plot-others, .j-mine-agents) .j-small-mark .j-letter {
+  font-size: 46px;
+}
+/* A place that is still empty. */
+.journey .j-open-place {
   display: grid;
   place-items: center;
   align-content: center;
@@ -2910,9 +3061,8 @@ html[data-theme="dark"] .journey .j-brand img {
   font-size: 15px;
   font-weight: 500;
   color: var(--ink);
-  text-decoration: none;
 }
-.journey .j-plot-more .j-not-yet button::before {
+.journey .j-open-place::before {
   content: "";
   width: 40px;
   height: 40px;
@@ -2922,10 +3072,42 @@ html[data-theme="dark"] .journey .j-brand img {
     linear-gradient(currentColor 0 0) center / 1.8px 14px no-repeat;
   box-shadow: inset 0 0 0 1.5px var(--dim);
 }
-.journey .j-plot-more .j-not-yet button:hover {
+.journey .j-open-place:hover {
   border-color: var(--ink);
   background: color-mix(in srgb, var(--panel) 60%, transparent);
 }
+
+/* A company that is filed, with no agent on its ground */
+.journey .j-filed {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  gap: 36px;
+  align-items: center;
+}
+.journey .j-filed-ground {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--line-2);
+  border-radius: 30px;
+  background: color-mix(in srgb, var(--panel-3) 74%, transparent);
+}
+.journey .j-filed-ground .j-label {
+  overflow-wrap: anywhere;
+}
+.journey .j-filed-ground .j-open-place {
+  min-height: 190px;
+  border-radius: 20px;
+}
+.journey .j-filed > div:last-child {
+  display: grid;
+  gap: 8px;
+}
+.journey .j-ask-body .j-filed h2 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
 /* What goes wrong, and what waits */
 .journey .j-problem {
   font-size: 15px;
@@ -3056,6 +3238,77 @@ html[data-theme="dark"] .journey .j-brand img {
   margin-top: 28px;
 }
 
+/* Signing in again, and what a founder has already */
+.journey .j-back-in h1 {
+  max-width: 14ch;
+  font-size: clamp(40px, 5.2vw, 72px);
+}
+.journey .j-back-in .j-signin {
+  margin-top: 36px;
+}
+.journey .j-mine {
+  display: grid;
+  gap: 14px;
+  max-width: 660px;
+  margin-top: 34px;
+}
+.journey .j-mine article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 20px;
+  padding: 22px 24px 24px;
+  border: 1px solid var(--line-2);
+  border-radius: 28px;
+  background: color-mix(in srgb, var(--panel-3) 74%, transparent);
+}
+.journey .j-mine h2 {
+  font-size: 23px;
+  line-height: 1.15;
+  letter-spacing: -0.028em;
+  overflow-wrap: anywhere;
+}
+.journey .j-mine-agents {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.journey .j-mine-agents > * {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: auto;
+  min-height: 56px;
+  padding: 8px 18px 8px 8px;
+  border-radius: 18px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.journey .j-mine-agents > span {
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+}
+.journey .j-mine .j-open-place::before {
+  width: 38px;
+  height: 38px;
+}
+.journey .j-one-more {
+  grid-template-columns: 38px minmax(0, 1fr);
+  place-items: center start;
+  gap: 16px;
+  min-height: 92px;
+  padding: 16px 24px;
+  border-radius: 28px;
+  font-size: 17px;
+  text-align: left;
+}
+.journey .j-one-more .j-hint {
+  display: block;
+  font-weight: 400;
+}
+
 /* The card */
 .journey .j-side-in {
   perspective: 1200px;
@@ -3100,14 +3353,14 @@ html[data-theme="dark"] .journey .j-brand img {
   font-weight: 500;
   color: var(--muted);
 }
-.journey [data-status="filing"] .j-status,
-.journey .j-status[data-status="filing"] {
+.journey :is([data-status="filing"], [data-status="checking"]) .j-status,
+.journey .j-status:is([data-status="filing"], [data-status="checking"]) {
   border-color: transparent;
   background: color-mix(in srgb, var(--gold) 18%, transparent);
   color: var(--amber-ink);
 }
-.journey [data-status="filed"] .j-status,
-.journey .j-status[data-status="filed"] {
+.journey :is([data-status="filed"], [data-status="accepted"]) .j-status,
+.journey .j-status:is([data-status="filed"], [data-status="accepted"]) {
   border-color: transparent;
   background: var(--wash);
   color: var(--blue);
@@ -3123,6 +3376,26 @@ html[data-theme="dark"] .journey .j-brand img {
   width: 100%;
   height: auto;
   margin: 2px 0 -2px;
+}
+/* A company with no agent: the engraving's place, open. */
+.journey .j-card-place {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 2px;
+  min-height: 148px;
+  margin: 14px 14px 10px;
+  padding: 16px;
+  border: 1.5px dashed var(--dim);
+  border-radius: 14px;
+  background: repeating-linear-gradient(-45deg, transparent 0 9px, var(--line) 9px 10px);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: center;
+}
+.journey .j-card-place span {
+  padding: 0 8px;
+  background: var(--panel);
 }
 .journey .j-foil {
   opacity: 0;
@@ -3551,7 +3824,10 @@ html[data-theme="dark"] .journey .j-brand img {
     grid-area: 5 / 2 / auto / -2;
     margin: 0 0 26px;
   }
-  .journey .j-plot-more .j-not-yet button {
+  .journey .j-plot-places {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  }
+  .journey .j-plot-more .j-open-place {
     grid-template-columns: 40px auto;
     justify-content: center;
     min-height: 84px;
@@ -3773,8 +4049,31 @@ html[data-theme="dark"] .journey .j-brand img {
     gap: 14px;
     padding: 20px;
   }
+  .journey .j-drop {
+    grid-template-columns: 52px minmax(0, 1fr);
+    gap: 14px 16px;
+    padding: 16px;
+  }
+  .journey .j-drop > :is(.j-ink, .j-quiet) {
+    grid-column: 1 / -1;
+  }
+  .journey .j-filed {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  .journey .j-filed-ground .j-open-place {
+    min-height: 140px;
+  }
+  .journey .j-back-in :is(.j-signin, .j-mine) {
+    margin-top: 0;
+  }
+  .journey .j-mine article {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 20px;
+  }
   /* The wait: the stages stand under each other. */
-  .journey .j-track {
+  .journey .j-track,
+  .journey .j-track[data-stops="3"] {
     grid-template-columns: minmax(0, 1fr);
   }
   .journey .j-track li {
@@ -4073,6 +4372,7 @@ html[data-theme="dark"] .journey .j-brand img {
       transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
       background-color 140ms ease-out;
   }
+  .journey .j-open-place:active,
   .journey .j-ink:active,
   .journey .j-prefer:active,
   .journey .j-wallets button:active {
@@ -4245,6 +4545,19 @@ html[data-theme="dark"] .journey .j-brand img {
   }
   .journey .j-square[data-ready="true"] .j-square-code {
     animation: j-fade 260ms ease-out;
+  }
+  .journey .j-landed,
+  .journey .j-card-place {
+    animation: j-fade 260ms ease-out;
+  }
+  .journey .j-drop {
+    transition:
+      background-color 140ms ease-out,
+      border-color 140ms ease-out;
+  }
+  /* The document is in: its place is stamped, like a check. */
+  .journey .j-drop[data-given="true"] .j-charter-icon {
+    animation: j-stamp 420ms cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .journey .j-stops .j-dot {
     transition:

@@ -7,7 +7,7 @@ import { promptsOf, runApproval, type Approver } from "./approval";
 import { sampleAnswer, SAMPLE } from "./samples";
 import type { SampleControls } from "./sampleServer";
 import { agentSays, draftOf, type JourneyServer } from "./server";
-import { isFiled, type JourneyEvent, type JourneyState } from "./state";
+import { isFiled, ownsCompany, type JourneyEvent, type JourneyState } from "./state";
 
 export async function* sampleWalk(
   state: JourneyState,
@@ -16,11 +16,39 @@ export async function* sampleWalk(
   approver: Approver,
 ): AsyncGenerator<JourneyEvent> {
   const screen = state.screen;
+  /** The agent answers, and its wallet is written on its identity. False where the founder closed
+   *  the approval. */
+  async function* connect(): AsyncGenerator<JourneyEvent, boolean> {
+    if (state.agentWallet === null) {
+      controls.agentAnswers();
+      const answer = await server.readAgentAnswer();
+      if (answer) yield { type: "agentAnswered", ...agentSays(answer) };
+    }
+    if (state.walletWritten) return true;
+    const approval = await approver.approve({ of: "agentWallet", by: "you" });
+    if (approval === null) return false;
+    await server.writeAgentWallet(approval);
+    yield { type: "walletWritten" };
+    return true;
+  }
   switch (screen) {
     case "save":
     case "built": {
       const result = await server.signIn({ way: "faceId", invitation: SAMPLE.invitation });
-      if (result.kind === "signedIn") yield { type: "signedIn", account: result.account };
+      if (result.kind === "signedIn")
+        yield { type: "signedIn", account: result.account, known: result.known };
+      return;
+    }
+    case "ownCompany":
+      for (const answer of sampleAnswer(screen)) {
+        if (answer.type === "proof") await server.keepProof(new Blob());
+        yield answer;
+      }
+      return;
+    case "ourCheck": {
+      controls.weAnswer();
+      const { kind } = await server.readOurCheck();
+      if (kind === "accepted") yield { type: "ourCheck", result: "accepted" };
       return;
     }
     case "person":
@@ -63,6 +91,15 @@ export async function* sampleWalk(
       return;
     }
     case "review":
+      if (ownsCompany(state)) {
+        yield { type: "charterRead" };
+        yield { type: "declarationRead" };
+        const signature = await approver.approve({ of: "declaration", by: "you" });
+        if (signature === null) return;
+        await server.sendDeclaration(signature);
+        yield { type: "declared" };
+        return;
+      }
       // The sample founder prefers not to give a number.
       if (state.taxNumber === "asked") yield { type: "taxNumber", value: "declined" };
       for (const answer of sampleAnswer(screen)) yield answer;
@@ -74,18 +111,11 @@ export async function* sampleWalk(
       if (reading.kind === "paid") yield { type: "paid", reference: reading.reference };
       return;
     }
+    case "connect":
+      yield* connect();
+      return;
     case "wait": {
-      if (state.agentWallet === null) {
-        controls.agentAnswers();
-        const answer = await server.readAgentAnswer();
-        if (answer) yield { type: "agentAnswered", ...agentSays(answer) };
-      }
-      if (!state.walletWritten) {
-        const approval = await approver.approve({ of: "agentWallet", by: "you" });
-        if (approval === null) return;
-        await server.writeAgentWallet(approval);
-        yield { type: "walletWritten" };
-      }
+      if (state.way !== "companyFirst" && !(yield* connect())) return;
       if (!isFiled(state)) {
         controls.wyomingFiles();
         yield { type: "filing", ...(await server.readFiling()) };

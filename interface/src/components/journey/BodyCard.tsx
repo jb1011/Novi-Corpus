@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, type PointerEvent, type ReactNode } from "react";
-import { LINE_OPENS, cardOf, type Card, type CardLine, type CardMay } from "@/lib/journey/card";
+import { cardOf, opensFrom, type Card, type CardLine, type CardMay } from "@/lib/journey/card";
 import { initialOf } from "@/lib/journey/mark";
-import type { JourneyState, Screen } from "@/lib/journey/state";
+import { ownsCompany, type JourneyState, type Screen } from "@/lib/journey/state";
 import { canOpen } from "@/lib/journey/steps";
 import { CARD } from "@/lib/journey/words";
 import { Engraving, Seal, SmallMark } from "./Engraving";
 import { CheckIcon, Courthouse, PenIcon, ShieldIcon, TickIcon } from "./icons";
+import { isOpening } from "./Stage";
 
 /** The mark on the arrival, before there is a name: any weave, with no letter in it. */
 const UNNAMED = "legal body";
@@ -56,11 +57,12 @@ export function BodyCard({
   onOpen: (screen: Screen) => void;
 }) {
   const card = cardOf(state);
-  const engraved = card.name ?? (state.screen === "arrive" ? UNNAMED : "");
+  const opening = isOpening(state.screen);
+  const engraved = card.name ?? (opening ? UNNAMED : "");
   const line = (key: CardLine, filled: boolean, children: ReactNode, className = "") => {
-    const screen = LINE_OPENS[key];
+    const screen = opensFrom(state, key);
     const goes =
-      filled && state.screen !== "arrive" && card.writing !== key && canOpen(state, screen);
+      filled && !opening && card.writing !== key && canOpen(state, screen);
     // The line is the same element whether it can be opened or not: made anew, it would land again.
     // The button is under its words, and a press on them is a press on the line.
     return (
@@ -93,59 +95,83 @@ export function BodyCard({
       data-still={card.still}
       data-status={card.status}
       aria-label={CARD.heading}
-      onPointerMove={card.still || state.screen === "arrive" ? undefined : leanTowards}
+      onPointerMove={card.still || opening ? undefined : leanTowards}
       onPointerLeave={settle}
     >
       <div className="j-card-frame">
         <header className="j-card-top">
           <span className="j-card-kind">
             <Courthouse width="17" height="16" />
-            {CARD.title}
+            {CARD.title[card.of]}
           </span>
           <span key={card.status} className="j-status">
             {CARD.status[card.status]}
           </span>
         </header>
 
-        <Engraving name={engraved} letter={initialOf(card.name ?? "")} filled={card.filled} />
-
-        <div className="j-card-who">
-          {line(
-            "name",
-            card.name !== null,
-            <span className="j-card-name">{card.name ?? CARD.noName}</span>,
-          )}
-          {line(
-            "does",
-            card.does !== null,
-            <span className="j-card-does">{card.does ?? CARD.blank.does}</span>,
-          )}
-        </div>
+        {card.of === "agent" ? (
+          <>
+            <Engraving name={engraved} letter={initialOf(card.name ?? "")} filled={card.filled} />
+            <div className="j-card-who">
+              {line(
+                "name",
+                card.name !== null,
+                <span className="j-card-name">{card.name ?? CARD.noName}</span>,
+              )}
+              {line(
+                "does",
+                card.does !== null,
+                <span className="j-card-does">{card.does ?? CARD.blank.does}</span>,
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="j-card-place">
+              <span>{CARD.noAgent}</span>
+              <span className="j-hint">{CARD.noAgentNote}</span>
+            </div>
+            <div className="j-card-who">
+              {line(
+                "company",
+                card.company !== null,
+                <>
+                  <span className="j-card-name">{card.company?.name ?? CARD.noCompanyName}</span>
+                  {card.company?.number && (
+                    <span className="j-card-does">{CARD.filingNumber(card.company.number)}</span>
+                  )}
+                </>,
+              )}
+            </div>
+          </>
+        )}
 
         <div className="j-card-lines">
-          {line(
-            "may",
-            card.may !== null,
-            card.may === null ? (
+          {card.of === "agent" &&
+            line(
+              "may",
+              card.may !== null,
+              card.may === null ? (
+                <>
+                  <span className="j-label">{CARD.lines.may}</span>
+                  <span className="j-value">{CARD.blank.may}</span>
+                </>
+              ) : (
+                <MayTable may={card.may} />
+              ),
+            )}
+          {card.of === "agent" &&
+            line(
+              "company",
+              card.company !== null,
               <>
-                <span className="j-label">{CARD.lines.may}</span>
-                <span className="j-value">{CARD.blank.may}</span>
-              </>
-            ) : (
-              <MayTable may={card.may} />
-            ),
-          )}
-          {line(
-            "company",
-            card.company !== null,
-            <>
-              <span className="j-label">{CARD.lines.company}</span>
-              <span className="j-value">{card.company?.name ?? CARD.blank.company}</span>
-              {card.company?.number && (
-                <span className="j-value-note">{CARD.filingNumber(card.company.number)}</span>
-              )}
-            </>,
-          )}
+                <span className="j-label">{CARD.lines.company}</span>
+                <span className="j-value">{card.company?.name ?? CARD.blank.company}</span>
+                {card.company?.number && (
+                  <span className="j-value-note">{CARD.filingNumber(card.company.number)}</span>
+                )}
+              </>,
+            )}
           {line(
             "guardian",
             card.checks.some(({ passed }) => passed),
@@ -171,7 +197,7 @@ export function BodyCard({
         </div>
 
         <footer className="j-card-foot">
-          <span>{CARD.foot[card.status]}</span>
+          <span>{CARD.foot[card.foot]}</span>
           <Seal
             name={engraved}
             closed={card.sealed}
@@ -254,11 +280,12 @@ function Stamps({ checks }: { checks: Card["checks"] }) {
 }
 
 /** What anyone will be able to read, under the card. */
-export function WhatIsPublic() {
+export function WhatIsPublic({ state }: { state: JourneyState }) {
   const [open, setOpen] = useState(false);
+  const price = state.way === "agentOnly" ? "agent" : ownsCompany(state) ? "own" : "new";
   return (
     <div className="j-public">
-      <p className="j-hint">{CARD.price}</p>
+      <p className="j-hint">{CARD.price[price]}</p>
       <button type="button" className="j-quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? CARD.publicClose : CARD.publicOpen}
       </button>
@@ -279,12 +306,16 @@ export function WhatIsPublic() {
 /** The card folded into a strip, for a phone. */
 export function CardStrip({ state }: { state: JourneyState }) {
   const card = cardOf(state);
+  const [name, under] =
+    card.of === "company"
+      ? [card.company?.name ?? CARD.noCompanyName, CARD.noAgent]
+      : [card.name ?? CARD.noName, card.company?.name ?? CARD.foot[card.foot]];
   return (
     <>
       <SmallMark name={card.name ?? ""} filled={card.filled} />
       <span className="j-strip-text">
-        <span className="j-strip-name">{card.name ?? CARD.noName}</span>
-        <span className="j-hint">{card.company?.name ?? CARD.foot[card.status]}</span>
+        <span className="j-strip-name">{name}</span>
+        <span className="j-hint">{under}</span>
       </span>
       <span key={card.status} className="j-status" data-status={card.status}>
         {CARD.status[card.status]}

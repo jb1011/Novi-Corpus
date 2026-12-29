@@ -1,5 +1,6 @@
 "use client";
 
+import { ownsCompany } from "@/lib/journey/state";
 import { CHECKOUT, PRICE, RECEIPT } from "@/lib/journey/words";
 import { Courthouse } from "../icons";
 import { Question } from "../Question";
@@ -10,8 +11,14 @@ import type { JourneyActions } from "../useJourney";
 export function ReceiptScreen({ journey }: { journey: JourneyActions }) {
   const { state, server } = journey;
   const founder = useFounder(server);
+  const own = ownsCompany(state);
+  const steps = own
+    ? RECEIPT.stepsOwn(state.agentName)
+    : state.way === "companyFirst"
+      ? RECEIPT.stepsAlone
+      : RECEIPT.steps(state.agentName);
   const lines = [
-    [RECEIPT.item, CHECKOUT.item],
+    [RECEIPT.item, own ? CHECKOUT.itemOwn : CHECKOUT.item],
     [RECEIPT.method, state.payMethod === null ? null : RECEIPT.methods[state.payMethod]],
     [RECEIPT.reference, state.paymentReference],
   ] as const;
@@ -40,7 +47,7 @@ export function ReceiptScreen({ journey }: { journey: JourneyActions }) {
       <section className="j-after" aria-label={RECEIPT.next}>
         <h2>{RECEIPT.next}</h2>
         <ol>
-          {RECEIPT.steps(state.agentName).map(({ lead, text }, i) => (
+          {steps.map(({ lead, text }, i) => (
             <li key={lead}>
               <span className="j-dot">{i + 1}</span>
               <div>

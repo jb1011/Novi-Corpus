@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
-import { newJourney, type JourneyState, type Screen } from "@/lib/journey/state";
-import { isStill, screenIndex } from "@/lib/journey/steps";
+import { newJourney, ownsCompany, type JourneyState, type Screen } from "@/lib/journey/state";
+import { isStill, placeOf, screensOf } from "@/lib/journey/steps";
 import { readSaved } from "@/lib/journey/storage";
 import { CARD, LIVE, PATH } from "@/lib/journey/words";
 import { BodyCard, CardStrip, WhatIsPublic, leanTowards } from "./BodyCard";
@@ -12,15 +12,21 @@ import { FoldedPath, Path } from "./Path";
 import { ArriveScreen } from "./screens/ArriveScreen";
 import { BuiltScreen } from "./screens/BuiltScreen";
 import { CheckoutScreen } from "./screens/CheckoutScreen";
+import { ComeBackScreen } from "./screens/ComeBackScreen";
 import { CompanyDoesScreen } from "./screens/CompanyDoesScreen";
 import { CompanyNameScreen } from "./screens/CompanyNameScreen";
+import { ConnectScreen } from "./screens/ConnectScreen";
+import { DeclareScreen } from "./screens/DeclareScreen";
 import { DoesScreen } from "./screens/DoesScreen";
+import { FiledScreen } from "./screens/FiledScreen";
 import { HasCompanyScreen } from "./screens/HasCompanyScreen";
 import { IdentityScreen } from "./screens/IdentityScreen";
 import { KitScreen } from "./screens/KitScreen";
 import { LiveScreen } from "./screens/LiveScreen";
 import { MayScreen } from "./screens/MayScreen";
 import { NameScreen } from "./screens/NameScreen";
+import { OurCheckScreen } from "./screens/OurCheckScreen";
+import { OwnCompanyScreen } from "./screens/OwnCompanyScreen";
 import { PersonScreen } from "./screens/PersonScreen";
 import { ReachScreen } from "./screens/ReachScreen";
 import { ReceiptScreen } from "./screens/ReceiptScreen";
@@ -30,7 +36,7 @@ import { SaveScreen } from "./screens/SaveScreen";
 import { SignScreen } from "./screens/SignScreen";
 import { WaitScreen } from "./screens/WaitScreen";
 import { Sheet } from "./Sheet";
-import { Mover, Stage } from "./Stage";
+import { Mover, Stage, isOpening } from "./Stage";
 import { TopBar } from "./TopBar";
 import { useJourney, type JourneyActions } from "./useJourney";
 
@@ -49,6 +55,8 @@ function ScreenOf({ journey }: { journey: JourneyActions }) {
   switch (journey.state.screen) {
     case "arrive":
       return <ArriveScreen journey={journey} />;
+    case "comeBack":
+      return <ComeBackScreen journey={journey} />;
     case "name":
       return <NameScreen journey={journey} />;
     case "does":
@@ -59,6 +67,8 @@ function ScreenOf({ journey }: { journey: JourneyActions }) {
       return <SaveScreen journey={journey} />;
     case "hasCompany":
       return <HasCompanyScreen journey={journey} />;
+    case "ownCompany":
+      return <OwnCompanyScreen journey={journey} />;
     case "companyName":
       return <CompanyNameScreen journey={journey} />;
     case "companyDoes":
@@ -76,13 +86,23 @@ function ScreenOf({ journey }: { journey: JourneyActions }) {
     case "kit":
       return <KitScreen journey={journey} />;
     case "review":
-      return <ReviewScreen journey={journey} />;
+      return ownsCompany(journey.state) ? (
+        <DeclareScreen journey={journey} />
+      ) : (
+        <ReviewScreen journey={journey} />
+      );
+    case "ourCheck":
+      return <OurCheckScreen journey={journey} />;
     case "checkout":
       return <CheckoutScreen journey={journey} />;
     case "receipt":
       return <ReceiptScreen journey={journey} />;
     case "wait":
       return <WaitScreen journey={journey} />;
+    case "filed":
+      return <FiledScreen journey={journey} />;
+    case "connect":
+      return <ConnectScreen journey={journey} />;
     case "sign":
       return <SignScreen journey={journey} />;
     case "live":
@@ -90,15 +110,24 @@ function ScreenOf({ journey }: { journey: JourneyActions }) {
   }
 }
 
-/** The first and the last screen have a page of their own; in between stand the path, the question
+/** The first screens and the last have a page of their own; in between stand the path, the question
  *  and the card. */
-const layoutOf = (screen: Screen) => (screen === "arrive" || screen === "live" ? screen : "flow");
+const layoutOf = (screen: Screen) =>
+  isOpening(screen) ? "arrive" : screen === "live" ? "live" : "flow";
+
+type Start = { state: JourneyState; found: boolean };
+/** What this browser kept, or a new journey. */
+function startHere(): Start {
+  const saved = readSaved();
+  if (saved === null) return { state: newJourney(), found: false };
+  return { state: saved, found: layoutOf(saved.screen) === "flow" };
+}
 
 /** The page. The card is the one thing that is on it from start to end: it moves from the arrival to
  *  its place beside the questions, and from there onto the map. */
 export function JourneyRoom({ initial }: { initial?: JourneyState }) {
-  const [start] = useState(() => initial ?? readSaved() ?? newJourney());
-  const journey = useJourney(start);
+  const [start] = useState((): Start => (initial ? { state: initial, found: false } : startHere()));
+  const journey = useJourney(start.state, start.found);
   const { state } = journey;
   const layout = layoutOf(state.screen);
   const still = isStill(state.screen);
@@ -124,17 +153,17 @@ export function JourneyRoom({ initial }: { initial?: JourneyState }) {
             <FoldedPath state={state} onOpen={journey.go} />
           </>
         )}
-        <Stage screen={state.screen}>
+        <Stage screen={state.screen} order={screensOf(state)}>
           <ScreenOf journey={journey} />
         </Stage>
         <aside className="j-side" aria-label={layout === "live" ? LIVE.map : CARD.heading}>
-          <Backdrop notch={screenIndex(state.screen)} />
+          <Backdrop notch={placeOf(state)} />
           {layout === "live" && <MapAbove state={state} />}
           <Mover at={layout} hold={layout === "live"} className="j-side-in">
             <BodyCard state={state} onOpen={journey.go} />
           </Mover>
-          {layout === "live" && <MapBeside />}
-          {layout === "flow" && <WhatIsPublic />}
+          {layout === "live" && <MapBeside journey={journey} />}
+          {layout === "flow" && <WhatIsPublic state={state} />}
         </aside>
       </main>
       {layout === "flow" && (
@@ -147,7 +176,7 @@ export function JourneyRoom({ initial }: { initial?: JourneyState }) {
           trigger={<CardStrip state={state} />}
         >
           <BodyCard state={state} onOpen={journey.go} />
-          <WhatIsPublic />
+          <WhatIsPublic state={state} />
         </Sheet>
       )}
     </div>

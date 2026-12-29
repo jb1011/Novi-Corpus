@@ -1,20 +1,21 @@
 import type { CSSProperties } from "react";
 import type { JourneyState, Screen } from "@/lib/journey/state";
-import { CHAPTERS, chapterOf, pathOf, type PathStep } from "@/lib/journey/steps";
+import { chapterOf, pathOf, type PathStep } from "@/lib/journey/steps";
 import { PATH } from "@/lib/journey/words";
 import { ChevronIcon, TickIcon } from "./icons";
 import { Sheet } from "./Sheet";
 
 function noteOf({ step, state, current }: PathStep, saved: boolean): string {
   if (state.kind === "waiting") return PATH.waiting[state.on];
+  if (state.kind === "todo" && state.because) return PATH.because[state.because];
   if (current) return PATH.now;
-  if (state.kind === "done") return step === "agent" && !saved ? PATH.notSaved : PATH.done;
+  if (state.kind === "done") return (step === "agent" || step === "yourCompany") && !saved ? PATH.notSaved : PATH.done;
   if (state.kind === "notYet") return PATH.after[state.after];
   return PATH.todo;
 }
 
-/** The three chapters and their seven steps. The line between two steps fills by the questions
- *  that are answered. */
+/** The chapters of the way the founder is on, and their steps. The line between two steps fills by
+ *  the questions that are answered. */
 export function Path({ state, onOpen }: { state: JourneyState; onOpen: (screen: Screen) => void }) {
   return (
     <ol className="j-path">
@@ -32,6 +33,7 @@ export function Path({ state, onOpen }: { state: JourneyState; onOpen: (screen: 
                 key={step.step}
                 className="j-step"
                 data-kind={step.state.kind}
+                data-again={(step.state.kind === "todo" && step.state.because) || undefined}
                 data-current={step.current}
                 style={{ "--share": step.share } as CSSProperties}
               >
@@ -68,7 +70,8 @@ export function FoldedPath({
   onOpen: (screen: Screen) => void;
 }) {
   const path = pathOf(state);
-  const chapter = chapterOf(state.screen);
+  const chapter = chapterOf(state);
+  const at = path.findIndex((each) => each.chapter === chapter);
   return (
     <Sheet
       side="top"
@@ -79,7 +82,7 @@ export function FoldedPath({
       trigger={
         <>
           <span className="j-folded-text">
-            {PATH.folded(CHAPTERS.indexOf(chapter) + 1, CHAPTERS.length, PATH.chapters[chapter])}
+            {PATH.folded(at + 1, path.length, PATH.chapters[chapter])}
           </span>
           <span className="j-folded-bars" aria-hidden="true">
             {path.flatMap(({ steps }) =>

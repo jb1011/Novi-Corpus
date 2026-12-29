@@ -1,5 +1,4 @@
 import { NAME } from "@/lib/journey/words";
-import { NotYet } from "../NotYet";
 import { Question } from "../Question";
 import type { JourneyActions } from "../useJourney";
 
@@ -24,7 +23,15 @@ export function NameScreen({ journey }: { journey: JourneyActions }) {
       </div>
       <p className="j-hint">{NAME.hint}</p>
       <p className="j-hint">{NAME.record}</p>
-      <NotYet door="agentLater" />
+      {journey.state.way === "agentFirst" && (
+        <button
+          type="button"
+          className="j-quiet"
+          onClick={() => journey.send({ type: "way", value: "companyFirst" })}
+        >
+          {NAME.later}
+        </button>
+      )}
     </Question>
   );
 }

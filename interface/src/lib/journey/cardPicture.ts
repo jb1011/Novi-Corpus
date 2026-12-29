@@ -67,7 +67,7 @@ export async function cardPicture(card: Card, page: Element): Promise<Blob | nul
   draw.stroke();
 
   font(34, 600);
-  write(CARD.title, 142, "ink");
+  write(CARD.title[card.of], 142, "ink");
   write(CARD.status[card.status], 142, "ink", "right");
 
   // The engraving, as at the head of the card.

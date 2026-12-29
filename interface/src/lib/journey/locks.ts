@@ -1,9 +1,9 @@
 /** Why the way forward is locked, as a sentence, or null when it is open. One reason at a time:
  *  the first thing the founder can do about it. */
-import { nameProblems, purposeProblem } from "./company";
+import { nameProblems, ownCompanyProblem, purposeProblem } from "./company";
 import { permissionsProblem } from "./permissions";
-import { isFiled, type JourneyState, type Screen } from "./state";
-import { charterIsRead, isDone } from "./steps";
+import { isFiled, ownsCompany, type JourneyState, type Screen } from "./state";
+import { charterIsRead, declarationIsRead, isDone, mayWaitToSave } from "./steps";
 import { LOCKS, MAY } from "./words";
 
 export function lockOf(state: JourneyState, screen: Screen = state.screen): string | null {
@@ -20,11 +20,15 @@ export function lockOf(state: JourneyState, screen: Screen = state.screen): stri
       return found.line === null ? says : LOCKS.onLine(MAY.names[found.line], says);
     }
     case "save":
-      return LOCKS.save;
+      return mayWaitToSave(state) ? LOCKS.save : LOCKS.built;
     case "hasCompany":
-      return state.companyKind === "existing" ? LOCKS.existing : LOCKS.hasCompany;
+      return ownsCompany(state) ? LOCKS.built : LOCKS.hasCompany;
+    case "ownCompany": {
+      const problem = ownCompanyProblem(state.ownCompany);
+      return problem === null ? LOCKS.proof : LOCKS.ownCompany[problem];
+    }
     case "companyName": {
-      const problems = nameProblems(state.companyNames);
+      const problems = nameProblems(state.companyNames, state.refusedNames);
       const at = problems.findIndex((problem) => problem !== null);
       const problem = problems[at];
       return problem ? LOCKS.companyName[problem](at) : null;
@@ -36,7 +40,8 @@ export function lockOf(state: JourneyState, screen: Screen = state.screen): stri
     case "built":
       return LOCKS.built;
     case "residence":
-      return state.checks.residence === "failed" ? LOCKS.notServed : LOCKS.check.residence;
+      if (state.checks.residence !== "failed") return LOCKS.check.residence;
+      return ownsCompany(state) ? LOCKS.notServedOwn : LOCKS.notServed;
     case "person":
     case "identity":
     case "reach":
@@ -46,12 +51,19 @@ export function lockOf(state: JourneyState, screen: Screen = state.screen): stri
     case "review":
       if (state.charterReadOf === null) return LOCKS.charter;
       if (!charterIsRead(state)) return LOCKS.charterChanged;
+      if (ownsCompany(state)) return declarationIsRead(state) ? LOCKS.toSign : LOCKS.declaration;
       return state.taxNumber === "asked" ? LOCKS.number.gives : LOCKS.payMethod;
+    case "ourCheck":
+      return LOCKS.ourCheck;
     case "checkout":
       return LOCKS.checkout;
     case "wait":
-      if (state.agentWallet === null) return LOCKS.agent(state.agentName);
-      if (!state.walletWritten) return LOCKS.walletApproval;
+    case "connect":
+      if (state.way !== "companyFirst") {
+        if (state.agentWallet === null) return LOCKS.agent(state.agentName);
+        if (!state.walletWritten) return LOCKS.walletApproval;
+      }
+      if (state.filing === "refused") return LOCKS.names;
       return isFiled(state) ? null : LOCKS.wyoming;
     case "sign":
       if (!state.finalCharterRead) return LOCKS.finalCharter;

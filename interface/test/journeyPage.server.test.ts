@@ -5,11 +5,11 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import JourneyPage, { dynamic, generateMetadata } from "@/app/journey/page";
 import { Journey, JourneyRoom } from "@/components/journey/Journey";
 import { journeyAt } from "@/lib/journey/samples";
-import { SCREENS, newJourney, type Screen } from "@/lib/journey/state";
+import { SCREENS, type Screen } from "@/lib/journey/state";
 import { CARD, PRICE, PREVIEW } from "@/lib/journey/words";
 
 const drawn = (screen: Screen): string =>
-  renderToString(createElement(JourneyRoom, { initial: journeyAt(screen, newJourney()) }));
+  renderToString(createElement(JourneyRoom, { initial: journeyAt(screen) }));
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -41,10 +41,11 @@ describe("every screen", () => {
   test.each(SCREENS)("%s is drawn, with the card and the preview's line", (screen) => {
     const html = drawn(screen);
     expect(html).toContain("<h1");
-    expect(html).toContain(CARD.title);
+    // A company whose agent comes later has the card to itself.
+    expect(html).toContain(CARD.title[screen === "filed" ? "company" : "agent"]);
     expect(html).toContain(PREVIEW.pill);
-    // At the end there is nothing left to pay.
-    expect(html.includes(PRICE)).toBe(screen !== "live");
+    // A founder who signs in has a price of their own way, and at the end nothing is left to pay.
+    expect(html.includes(PRICE)).toBe(screen !== "live" && screen !== "comeBack");
   });
 
   test("a line of the card is the same element whether it can be opened or not", () => {
@@ -56,9 +57,9 @@ describe("every screen", () => {
     }
   });
 
-  test("the path stands beside every screen but the arrival and the end", () => {
+  test("the path stands beside every screen but the two that open the page and the end", () => {
     for (const screen of SCREENS) {
-      const between = screen !== "arrive" && screen !== "live";
+      const between = !["arrive", "comeBack", "live"].includes(screen);
       expect(drawn(screen).includes("j-rail"), screen).toBe(between);
     }
   });

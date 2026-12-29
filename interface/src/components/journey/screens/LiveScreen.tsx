@@ -49,6 +49,9 @@ export function LiveScreen({ journey }: { journey: JourneyActions }) {
             {LIVE.image}
           </button>
           <NotYet door="publicRecord" />
+          <button type="button" className="j-quiet" onClick={journey.addCompany}>
+            {LIVE.addCompany}
+          </button>
         </div>
       </div>
     </div>

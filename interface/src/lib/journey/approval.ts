@@ -10,7 +10,7 @@ import type { JourneyState } from "./state";
 
 /** Who is asked. The identity of an agent may belong to a wallet that is not the founder's. */
 export type Approving = "you" | "identityOwner";
-export type ApprovalOf = "kit" | "agentWallet" | "paidTo" | SignedStage;
+export type ApprovalOf = "kit" | "declaration" | "agentWallet" | "paidTo" | SignedStage;
 
 export interface Approver {
   /** The signature, or null when the window was closed. */

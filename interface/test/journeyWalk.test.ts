@@ -1,10 +1,10 @@
 /** The whole journey on sample data, through the server's door: what the preview's button does. */
 import { describe, expect, test } from "vitest";
-import { journeyAt } from "@/lib/journey/samples";
+import { WAYS_THROUGH, journeyAt, startOf } from "@/lib/journey/samples";
 import { createSampleServer } from "@/lib/journey/sampleServer";
 import { sampleWalk } from "@/lib/journey/sampleWalk";
-import { SCREENS, isFiled, newJourney, type JourneyState, type Screen } from "@/lib/journey/state";
-import { advance, goNext } from "@/lib/journey/steps";
+import { isFiled, newJourney, type JourneyState, type Screen } from "@/lib/journey/state";
+import { advance, goNext, screensOf } from "@/lib/journey/steps";
 
 const quick = { wait: async () => {}, now: () => 0 };
 
@@ -18,19 +18,21 @@ async function answer(
 }
 
 describe("the sample walk", () => {
-  test("goes from the arrival to a live legal body, through every screen", async () => {
-    let state = newJourney();
+  test.each(WAYS_THROUGH)("goes to the end of the way %s, through every screen of it", async (way) => {
+    let state = startOf(way);
     const sample = createSampleServer(state, quick);
-    const seen: Screen[] = [state.screen];
-    for (let i = 0; i < SCREENS.length * 2 && state.screen !== "live"; i++) {
+    const [first, last] = [state.screen, way === "agentLater" ? "filed" : "live"];
+    const seen: Screen[] = [first];
+    for (let i = 0; i < 50 && state.screen !== last; i++) {
       const before = state.screen;
       state = await answer(state, sample);
       if (state.screen === before) state = goNext(state);
       expect(state.screen, `stuck on ${before}`).not.toBe(before);
       seen.push(state.screen);
     }
-    expect(seen).toEqual(SCREENS);
-    expect(state.live).toBe(true);
+    const order = screensOf(state);
+    expect(seen).toEqual(order.slice(order.indexOf(first)));
+    expect(state.live).toBe(last === "live");
   });
 
   test("a check that fails stamps nothing and stays on its question, then can be passed", async () => {

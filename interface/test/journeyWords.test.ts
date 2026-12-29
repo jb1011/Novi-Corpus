@@ -1,5 +1,6 @@
 /** Every word of the journey, read against the rules of the handover, section 9. */
 import { describe, expect, test } from "vitest";
+import { WAYS } from "@/lib/journey/state";
 import * as words from "@/lib/journey/words";
 
 /** Every sentence in a value: a function is called with sample answers. */
@@ -18,17 +19,23 @@ function called(value: unknown, agent: string | null = null): unknown {
   return value;
 }
 
-const names = { agent: "Atlas", company: "Atlas Freight DAO LLC" };
-const { BUILT, CARD, COMPANY, DIRECTORY, DOES, IDENTITY, KIT, LOCKS, MAY, PATH, PREVIEW } = words;
-const { LIVE, QUESTIONS, REACH, RECEIPT, RESIDENCE, REVIEW, SAVE, SIGN, WAIT } = words;
+const { BACK, BUILT, CARD, COMPANY, DIRECTORY, DOES, IDENTITY, KIT, LOCKS, MAY, NAV, OWN } = words;
+const { LIVE, PATH, PREVIEW, QUESTIONS, REACH, RECEIPT, RESIDENCE, REVIEW, SAVE, SIGN, WAIT } = words;
+/** Every way a question can be asked. */
+const EVERY_NAMES: words.Names[] = WAYS.flatMap((way) =>
+  ["Atlas", ""].flatMap((agent) =>
+    [true, false].flatMap((own) =>
+      [true, false].map((refused) => ({ agent, company: "Atlas Freight DAO LLC", way, own, refused })),
+    ),
+  ),
+);
 /** Said by the design, word for word: it says that nothing holds the agent to its limits. */
 const DECLARED = MAY.declared;
+/** The name of a company the founder may have already: a plain LLC, as many are. */
+const OWN_NAME = OWN.namePlaceholder;
 const FROM_FUNCTIONS = [
   ...Object.values(QUESTIONS).flatMap(({ title, line }) => [
-    title(names),
-    title({ ...names, agent: "" }),
-    line?.(names) ?? "",
-    line?.({ ...names, agent: "" }) ?? "",
+    ...EVERY_NAMES.flatMap((names) => [title(names), line?.(names) ?? ""]),
   ]),
   CARD.change("Company"),
   DOES.left(3),
@@ -43,13 +50,25 @@ const FROM_FUNCTIONS = [
     SAVE.notInvited.faceId.rest(agent),
     SAVE.notInvited.wallet.rest(agent),
     COMPANY.purposeFrom(agent),
+    NAV.toConnect(agent),
+    ...sentencesOf(RECEIPT.stepsOwn(agent)),
   ]),
+  BACK.addAgentTo("Atlas Freight DAO LLC"),
+  BUILT.ownLine("1"),
+  IDENTITY.passedNameOwn("Sam Sample"),
+  WAIT.otherName(1),
+  WAIT.otherName(2),
   COMPANY.prefer("Atlas Freight"),
   COMPANY.prefer(""),
   COMPANY.purposeCount(3, 50),
   DIRECTORY.count(1),
   DIRECTORY.found(1),
-  ...[null, "Spain"].flatMap((place) => [RESIDENCE.served(place), RESIDENCE.notServed(place)]),
+  ...[null, "Spain"].flatMap((place) => [
+    RESIDENCE.served(place),
+    RESIDENCE.notServed(place),
+    RESIDENCE.servedOwn(place),
+    RESIDENCE.notServedOwn(place),
+  ]),
   IDENTITY.passedName("Sam Sample"),
   REACH.sent("sam@example.com"),
   KIT.word(7),
@@ -91,7 +110,8 @@ describe("the words of the journey", () => {
 
   test("speak of an agent with no name yet as your agent", () => {
     const { prompt: _counts, ...sign } = SIGN;
-    const said = sentencesOf(called({ WAIT, sign, LIVE }, ""));
+    const { otherName: _which, ...wait } = WAIT;
+    const said = sentencesOf(called({ wait, sign, LIVE }, ""));
     expect(said).toContain("Connect your agent");
     expect(said.filter((sentence) => /undefined|null| {2}| [.,]/.test(sentence))).toEqual([]);
   });
@@ -111,11 +131,14 @@ describe("the words of the journey", () => {
     ["no other fee", /no other fee/i],
     ["a number for the price", /[$€]\s?\d/],
   ])("never say %s", (_what, pattern) => {
-    expect(ALL.filter((said) => said !== DECLARED && pattern.test(said))).toEqual([]);
+    expect(ALL.filter((said) => said !== DECLARED && said !== OWN_NAME && pattern.test(said))).toEqual([]);
   });
 
   test("say LLC alone only of a company the founder already has", () => {
-    expect(ALL.filter((said) => /Wyoming LLC/.test(said))).toEqual([COMPANY.kinds.existing.line]);
+    expect(ALL.filter((said) => /(?<!DAO )LLC/.test(said))).toEqual([
+      COMPANY.kinds.existing.line,
+      OWN_NAME,
+    ]);
   });
 
   test("say that the limits are declared", () => {

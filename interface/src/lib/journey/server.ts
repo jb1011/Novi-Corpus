@@ -13,25 +13,40 @@ import type { ResidencePlace } from "@/lib/legalBody/residence";
 import type { SignedStage } from "./approval";
 import type { AddressSuggestion, CodeWay, PostalAddress } from "./contact";
 import type { Permissions } from "./permissions";
-import type { Account, FilingStage, JourneyState, PayMethod } from "./state";
+import type {
+  Account,
+  FilingStage,
+  JourneyState,
+  OurCheck,
+  PayMethod,
+  RefusedFor,
+  Way,
+} from "./state";
+import { ownsCompany } from "./state";
+import type { FounderCompany } from "./ways";
 
 /** What the founder prepared before paying. */
 export type Draft = {
+  way: Way;
   agentName: string;
   agentDoes: string;
   permissions: Permissions;
   companyNames: readonly string[];
   companyPurpose: string;
   companyIndustry: string;
+  /** The company they already have, in the place of the three names. */
+  ownCompany: { name: string; number: string } | null;
 };
 
 export const draftOf = (state: JourneyState): Draft => ({
+  way: state.way,
   agentName: state.agentName,
   agentDoes: state.agentDoes,
   permissions: state.permissions,
   companyNames: state.companyNames,
   companyPurpose: state.companyPurpose,
   companyIndustry: state.companyIndustry,
+  ownCompany: ownsCompany(state) ? state.ownCompany : null,
 });
 
 /** A Face ID founder types an invitation code. A founder's own wallet types none: its address is
@@ -39,12 +54,28 @@ export const draftOf = (state: JourneyState): Draft => ({
 export type SignInRequest =
   | { way: "faceId"; invitation: string }
   | { way: "wallet"; address: string };
+/** `known`: this account has been through the checks and the kit, for a company it made before. */
 export type SignInResult =
-  | { kind: "signedIn"; account: Account }
+  | { kind: "signedIn"; account: Account; known: boolean }
   /** The beta opens by invitation. What the founder made stays. */
   | { kind: "notInvited" }
   /** The founder closed the device's or the wallet's own window. */
   | { kind: "cancelled" };
+
+/** The same founder, again: no invitation, and no new account. */
+export type SignBackIn = { way: "faceId" } | { way: "wallet"; address: string };
+export type SignBackInResult =
+  | { kind: "signedIn"; account: Account }
+  | { kind: "noAccount" }
+  | { kind: "cancelled" };
+/** What an account has: a journey that is not finished, if there is one, and its companies. */
+export type Mine = { open: JourneyState | null; companies: readonly FounderCompany[] };
+
+/** Our own check of a company the founder already has. */
+export type OurCheckReading = {
+  kind: Exclude<OurCheck, "none">;
+  why: RefusedFor | null;
+};
 
 /** The checks that somebody else makes: the World App, for one person at the start and for the
  *  founder's presence before the last approval, and Stripe. */
@@ -62,7 +93,13 @@ export type PaymentReading =
   | { kind: "running" }
   | { kind: "paid"; reference: string }
   | { kind: "failed"; why: PaymentProblem };
-export type FilingReading = { stage: FilingStage; name: string | null; number: string | null };
+/** `refusedNames`: every name Wyoming has refused for this company so far. */
+export type FilingReading = {
+  stage: FilingStage;
+  name: string | null;
+  number: string | null;
+  refusedNames: readonly string[];
+};
 /** `line` is what the founder gives to their agent. `expiresAt` is in milliseconds since 1970: the
  *  clock on the page is this one. */
 export type AgentCode = { code: string; line: string; expiresAt: number };
@@ -82,6 +119,8 @@ export type ReadBack = { account: boolean; legalBody: boolean; identity: boolean
 
 export interface JourneyServer {
   signIn(request: SignInRequest): Promise<SignInResult>;
+  signBackIn(request: SignBackIn): Promise<SignBackInResult>;
+  readMine(): Promise<Mine>;
   saveDraft(draft: Draft): Promise<void>;
   /** The industries a company can be filed under, as the filing service names them. */
   readIndustries(): Promise<readonly string[]>;
@@ -110,6 +149,14 @@ export interface JourneyServer {
   /** The addresses made from the kit's words, with the founder's approval of them. */
   keepKitAddresses(addresses: readonly string[], approval: string): Promise<void>;
 
+  /** The document that shows a company is the founder's. It goes through once. */
+  keepProof(document: Blob): Promise<void>;
+  /** The declaration that the founder may act for the company they already have. */
+  readDeclaration(draft: Draft): Promise<LegalTextReading>;
+  /** The declaration signed. Our check of the company starts with it. */
+  sendDeclaration(signature: string): Promise<void>;
+  readOurCheck(): Promise<OurCheckReading>;
+
   /** The Charter as it stands before the filing: complete but for the filed name and number. */
   readCharterPreview(draft: Draft): Promise<LegalTextReading>;
   /** The Social Security number of a founder in the United States. It goes through once. */
@@ -118,6 +165,8 @@ export interface JourneyServer {
   readPayment(checkout: string): Promise<PaymentReading>;
 
   readFiling(): Promise<FilingReading>;
+  /** Three other names, after a refusal. There is no second payment. */
+  fileAgain(names: readonly string[]): Promise<void>;
   /** Whether the form for the company's tax number is signed. */
   readTaxForm(): Promise<"notYet" | "signed">;
   issueAgentCode(): Promise<AgentCode>;

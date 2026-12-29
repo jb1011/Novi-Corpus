@@ -15,7 +15,7 @@ import {
   type ContactStop,
   type PostalAddress,
 } from "@/lib/journey/contact";
-import { CHECKS } from "@/lib/journey/state";
+import { CHECKS, ownsCompany } from "@/lib/journey/state";
 import { CARD, LOCKS, NAV, PREVIEW, REACH } from "@/lib/journey/words";
 import { SAMPLE } from "@/lib/journey/samples";
 import type { JourneyServer } from "@/lib/journey/server";
@@ -165,7 +165,7 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
 
   return (
     <Question journey={journey} act={actOn()}>
-      <Facts check="reach" />
+      <Facts check="reach" byUsOnly={ownsCompany(journey.state)} />
       <ol className="j-stops">
         {CONTACT_STOPS.map((stop, i) => {
           const kind =

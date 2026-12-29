@@ -121,6 +121,7 @@ describe("the card", () => {
       stage: "filed",
       name: "Atlas Shipping Desk DAO LLC",
       number: "N-1",
+      refusedNames: [],
     });
     expect(cardOf(filed).company).toEqual({ name: "Atlas Shipping Desk DAO LLC", number: "N-1" });
     expect(cardOf(filed).status).toBe("filed");

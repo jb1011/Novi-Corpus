@@ -8,7 +8,7 @@ import { emptyPermissions } from "@/lib/journey/permissions";
 import { SAMPLE, SAMPLE_INDUSTRIES, samplePermissions } from "@/lib/journey/samples";
 import { newJourney, type Account } from "@/lib/journey/state";
 import { CHAPTERS } from "@/lib/journey/steps";
-import { BUILT, COMPANY, DOES, LOCKS, MAY, NAV, PATH, SAVE } from "@/lib/journey/words";
+import { BUILT, COMPANY, DOES, LOCKS, MAY, NAV, OWN, PATH, SAVE } from "@/lib/journey/words";
 import { count, drawn, locked } from "./journeyDrawn";
 
 describe("the arrival", () => {
@@ -176,10 +176,13 @@ describe("saving", () => {
 });
 
 describe("the company", () => {
-  test("the way that is not drawn yet can be chosen, and stays closed", () => {
-    const html = drawn("hasCompany", { companyKind: "existing" });
-    expect(html).toContain(LOCKS.existing);
-    expect(locked(html)).toBe(true);
+  test("one the founder has needs the account first: what shows it is theirs is sent to us", () => {
+    const later = drawn("hasCompany", { companyKind: "existing", account: null, saveLater: true });
+    expect(later).toContain(OWN.saveLead);
+    expect(locked(later)).toBe(true);
+    const saved = drawn("hasCompany", { companyKind: "existing" });
+    expect(saved).not.toContain(OWN.saveLead);
+    expect(locked(saved)).toBe(false);
   });
 
   test("a wrong name says why under it, and one that is only missing does not", () => {

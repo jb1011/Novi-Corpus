@@ -3,20 +3,22 @@
 import { filedNameOf } from "./company";
 import { emptyPermissions, type Permissions } from "./permissions";
 import type { Kit } from "./kit";
-import type { Founder } from "./server";
+import type { Founder, Mine } from "./server";
+import type { SampleReturn } from "./sampleServer";
 import type { FounderWallet } from "./wallets";
 import {
   CHECKS,
-  SCREENS,
   applyEvent,
   newJourney,
+  ownsCompany,
   prefilled,
   type Account,
   type JourneyEvent,
   type JourneyState,
   type Screen,
 } from "./state";
-import { isDone } from "./steps";
+import { isDone, screensOf } from "./steps";
+import { oneMoreAgent, oneMoreCompany, type FounderCompany } from "./ways";
 
 export const SAMPLE = {
   agentName: "Atlas",
@@ -24,6 +26,10 @@ export const SAMPLE = {
   companyNames: ["Atlas Freight", "Atlas Shipping Desk", "Northline Freight"],
   companyPurpose: "Books freight for small shippers",
   companyIndustry: "Freight transportation",
+  /** The agent that comes after the first. */
+  secondAgent: { name: "Juno", does: "Answers support tickets" },
+  secondCompanyNames: ["Juno Support", "Juno Help Desk", "Northline Support"],
+  ownCompany: { name: "Atlas Freight LLC", number: "SAMPLE-2024-000000" },
   invitation: "SAMPLE-CODE",
   account: { way: "faceId", keptOn: "passwordManager", address: null },
   /** Said back to the founder as what the server knows of them. */
@@ -48,6 +54,7 @@ export const SAMPLE = {
 } as const satisfies {
   account: Account;
   companyNames: readonly [string, string, string];
+  secondCompanyNames: readonly [string, string, string];
   founder: Founder;
   kit: Kit;
   [key: string]: unknown;
@@ -144,18 +151,22 @@ export const SAMPLE_WALLETS: readonly (FounderWallet & { address: string; invite
   },
 ];
 
-/** What answers each screen, in order. */
+/** What answers each screen. */
 const ANSWERS: Partial<Record<Screen, readonly JourneyEvent[]>> = {
   name: [{ type: "agentName", value: SAMPLE.agentName }],
   does: [{ type: "agentDoes", value: SAMPLE.agentDoes }],
   may: [{ type: "permissions", value: samplePermissions() }],
-  save: [{ type: "signedIn", account: SAMPLE.account }],
+  save: [{ type: "signedIn", account: SAMPLE.account, known: false }],
   hasCompany: [{ type: "companyKind", value: "new" }],
+  ownCompany: [
+    { type: "ownCompany", ...SAMPLE.ownCompany },
+    { type: "proof", given: true },
+  ],
   companyName: [{ type: "companyNames", value: SAMPLE.companyNames }],
   companyDoes: [
     { type: "companyDoes", purpose: SAMPLE.companyPurpose, industry: SAMPLE.companyIndustry },
   ],
-  built: [{ type: "signedIn", account: SAMPLE.account }],
+  built: [{ type: "signedIn", account: SAMPLE.account, known: false }],
   ...Object.fromEntries(
     CHECKS.map((check) => [check, [{ type: "check", check, result: "passed" }]]),
   ),
@@ -165,34 +176,134 @@ const ANSWERS: Partial<Record<Screen, readonly JourneyEvent[]>> = {
   ],
   kit: [{ type: "kitKept" }],
   review: [{ type: "charterRead" }, { type: "payMethod", value: "card" }],
+  ourCheck: [{ type: "ourCheck", result: "accepted" }],
   checkout: [{ type: "paid", reference: SAMPLE.reference }],
-  wait: [
+  connect: [
     { type: "agentAnswered", wallet: SAMPLE.wallet, identityOwner: null, written: false },
     { type: "walletWritten" },
-    {
-      type: "filing",
-      stage: "filed",
-      name: filedNameOf(SAMPLE.companyNames[0]),
-      number: SAMPLE.filingNumber,
-    },
   ],
   sign: [{ type: "finalCharterRead" }, { type: "presenceConfirmed" }, { type: "live" }],
 };
 
-/** The answers a screen takes from the founder alone, with no server in between. */
-export function sampleAnswer(screen: Screen): readonly JourneyEvent[] {
-  return ANSWERS[screen] ?? [];
+/** The company a founder who has been here before already has. */
+export const SAMPLE_COMPANY: FounderCompany = {
+  name: filedNameOf(SAMPLE.companyNames[0]),
+  number: SAMPLE.filingNumber,
+  agents: [SAMPLE.agentName],
+};
+
+const FILED: JourneyEvent = {
+  type: "filing",
+  stage: "filed",
+  name: SAMPLE_COMPANY.name,
+  number: SAMPLE.filingNumber,
+  refusedNames: [],
+};
+const DECLARED: readonly JourneyEvent[] = [
+  { type: "charterRead" },
+  { type: "declarationRead" },
+  { type: "declared" },
+];
+/** The answers of a founder who has an agent and a company already. */
+const AGAIN: Partial<Record<Screen, readonly JourneyEvent[]>> = {
+  name: [{ type: "agentName", value: SAMPLE.secondAgent.name }],
+  does: [{ type: "agentDoes", value: SAMPLE.secondAgent.does }],
+  companyName: [{ type: "companyNames", value: SAMPLE.secondCompanyNames }],
+  companyDoes: [{ type: "companyDoes", purpose: SAMPLE.secondAgent.does, industry: "Call center" }],
+};
+
+/** The answers a screen takes from the founder alone, with no server in between. On the wait, what
+ *  the agent and Wyoming do as well. */
+export function sampleAnswer(screen: Screen, state?: JourneyState): readonly JourneyEvent[] {
+  if (screen === "wait")
+    return state?.way === "companyFirst" ? [FILED] : [...ANSWERS.connect!, FILED];
+  if (screen === "review" && state && ownsCompany(state)) return DECLARED;
+  return (state?.known ? AGAIN[screen] : undefined) ?? ANSWERS[screen] ?? [];
 }
+
+/** The five ways through that the preview opens. */
+export const WAYS_THROUGH = ["first", "agentLater", "own", "moreCompany", "moreAgent"] as const;
+export type WayThrough = (typeof WAYS_THROUGH)[number];
+
+export function wayThrough(state: JourneyState): WayThrough {
+  if (state.way === "agentOnly") return "moreAgent";
+  if (state.way === "companyFirst") return "agentLater";
+  if (ownsCompany(state)) return "own";
+  return state.known ? "moreCompany" : "first";
+}
+
+/** Where each of them begins. */
+export function startOf(way: WayThrough): JourneyState {
+  const founder = { account: SAMPLE.account, taxNumber: "form" } as const;
+  switch (way) {
+    case "first":
+      return newJourney();
+    case "agentLater":
+      return { ...newJourney(), way: "companyFirst", screen: "companyName" };
+    case "own":
+      return { ...newJourney(), companyKind: "existing" };
+    case "moreCompany":
+      return oneMoreCompany(founder);
+    case "moreAgent":
+      return oneMoreAgent(founder, SAMPLE_COMPANY);
+  }
+}
+
+/** The way that has a screen the main line has not. */
+const ONLY_ON: Partial<Record<Screen, WayThrough>> = {
+  ownCompany: "own",
+  ourCheck: "own",
+  filed: "agentLater",
+  connect: "moreAgent",
+};
 
 /** A journey opened on `screen`, with a sample answer to everything before it that `from` leaves
  *  open. */
-export function journeyAt(screen: Screen, from: JourneyState = newJourney()): JourneyState {
-  const state = SCREENS.slice(0, SCREENS.indexOf(screen)).reduce(
-    (soFar, earlier) =>
-      isDone(soFar, earlier) ? soFar : sampleAnswer(earlier).reduce(applyEvent, soFar),
-    from,
-  );
+export function journeyAt(
+  screen: Screen,
+  from: JourneyState = startOf(ONLY_ON[screen] ?? "first"),
+): JourneyState {
+  const screens = screensOf(from);
+  const state = screens
+    .slice(0, Math.max(0, screens.indexOf(screen)))
+    .reduce(
+      (soFar, earlier) =>
+        isDone(soFar, earlier) ? soFar : sampleAnswer(earlier, soFar).reduce(applyEvent, soFar),
+      from,
+    );
   return prefilled({ ...state, screen });
+}
+
+/** What the server holds for a founder who signs in again. */
+export function sampleReturn(what: SampleReturn): Mine {
+  const open = (state: JourneyState, ...events: JourneyEvent[]): Mine => ({
+    open: events.reduce(applyEvent, state),
+    companies: [],
+  });
+  switch (what) {
+    case "draft":
+      return open(journeyAt("person"));
+    case "names":
+      return open(journeyAt("wait"), {
+        type: "filing",
+        stage: "refused",
+        name: null,
+        number: null,
+        refusedNames: SAMPLE.companyNames,
+      });
+    case "filed":
+      return open(journeyAt("sign"));
+    case "accepted":
+      return open(journeyAt("checkout", startOf("own")));
+    case "refused":
+      return open(journeyAt("ourCheck"), {
+        type: "ourCheck",
+        result: "refused",
+        why: "control_not_shown",
+      });
+    case "done":
+      return { open: null, companies: [SAMPLE_COMPANY] };
+  }
 }
 
 /** What the founder typed on the screens before `screen`, for a jump that keeps it. */
@@ -201,13 +312,15 @@ const TYPED_ON: Partial<Record<Screen, readonly (keyof JourneyState)[]>> = {
   does: ["agentDoes"],
   may: ["permissions"],
   save: ["account"],
-  hasCompany: ["companyKind"],
   companyName: ["companyNames"],
   companyDoes: ["companyPurpose", "companyIndustry"],
+  ownCompany: ["ownCompany"],
 };
 export function typedBefore(screen: Screen, state: JourneyState): JourneyState {
-  const kept = SCREENS.slice(0, SCREENS.indexOf(screen))
+  const screens = screensOf(state);
+  const kept = screens
+    .slice(0, Math.max(0, screens.indexOf(screen)))
     .flatMap((earlier) => TYPED_ON[earlier] ?? [])
     .map((field) => [field, state[field]]);
-  return { ...newJourney(), ...Object.fromEntries(kept) };
+  return { ...startOf(wayThrough(state)), ...Object.fromEntries(kept) };
 }

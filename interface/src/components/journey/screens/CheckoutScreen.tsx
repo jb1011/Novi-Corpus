@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import type { PaymentProblem } from "@/lib/journey/server";
+import { ownsCompany } from "@/lib/journey/state";
 import { CHECKOUT, LOCKS, PREVIEW, PRICE } from "@/lib/journey/words";
 import { Problem } from "../checks";
 import { useFocusNext } from "../fields";
@@ -41,16 +42,21 @@ function usePayment(journey: JourneyActions) {
   return { waiting: checkout !== null, failed, setFailed, watch: setCheckout };
 }
 
-function Bill({ children }: { children: ReactNode }) {
+function Bill({ journey, children }: { journey: JourneyActions; children: ReactNode }) {
   return (
     <div className="j-bill">
       <p>
-        <span>{CHECKOUT.item}</span>
+        <span>{ownsCompany(journey.state) ? CHECKOUT.itemOwn : CHECKOUT.item}</span>
         <strong>{PRICE}</strong>
       </p>
       {children}
     </div>
   );
+}
+
+function Failed({ journey, why }: { journey: JourneyActions; why: PaymentProblem }) {
+  const note = ownsCompany(journey.state) ? CHECKOUT.nothingOwn : CHECKOUT.nothing;
+  return <Problem lead={CHECKOUT.failed[why]} note={note} />;
 }
 
 function Other({ says, busy, onClick }: { says: string; busy: boolean; onClick: () => void }) {
@@ -85,10 +91,10 @@ function PayByCard({ journey }: { journey: JourneyActions }) {
   const act: Act = { label: busy ? CHECKOUT.card.busy : CHECKOUT.card.go, busy, run: open };
   return (
     <Question journey={journey} act={act}>
-      <Bill>
+      <Bill journey={journey}>
         <p className="j-hint">{CHECKOUT.card.line}</p>
       </Bill>
-      {failed !== null && <Problem lead={CHECKOUT.failed[failed]} note={CHECKOUT.nothing} />}
+      {failed !== null && <Failed journey={journey} why={failed} />}
       <Other
         says={CHECKOUT.card.other}
         busy={busy}
@@ -148,7 +154,7 @@ function PayInUsdc({ journey }: { journey: JourneyActions }) {
   };
   return (
     <Question journey={journey} act={act}>
-      <Bill>
+      <Bill journey={journey}>
         <p className="j-hint">{CHECKOUT.usdc.only}</p>
       </Bill>
       {payer === null ? (
@@ -182,7 +188,7 @@ function PayInUsdc({ journey }: { journey: JourneyActions }) {
           </button>
         </div>
       )}
-      {failed !== null && <Problem lead={CHECKOUT.failed[failed]} note={CHECKOUT.nothing} />}
+      {failed !== null && <Failed journey={journey} why={failed} />}
       <Other
         says={CHECKOUT.usdc.other}
         busy={busy}

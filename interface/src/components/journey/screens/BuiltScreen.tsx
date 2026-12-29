@@ -1,51 +1,47 @@
 import { mayInShort } from "@/lib/journey/card";
 import { filedNameOf } from "@/lib/journey/company";
-import type { Screen } from "@/lib/journey/state";
+import { ownsCompany } from "@/lib/journey/state";
 import { BUILT } from "@/lib/journey/words";
-import { TickIcon } from "../icons";
 import { Question } from "../Question";
+import { Recap, type RecapLine } from "../Recap";
 import { SignInIfMissing } from "../SignIn";
 import type { JourneyActions } from "../useJourney";
 
 /** The end of the first chapter: what was made, and what the second one asks. */
 export function BuiltScreen({ journey }: { journey: JourneyActions }) {
   const { state } = journey;
+  const own = ownsCompany(state);
   const [first, second, third] = state.companyNames.map((name) => filedNameOf(name));
-  const lines: { line: keyof typeof BUILT.lines; says: string; more?: string; opens: Screen }[] = [
-    { line: "name", says: state.agentName.trim(), opens: "name" },
-    { line: "does", says: state.agentDoes.trim(), opens: "does" },
-    { line: "may", says: mayInShort(state.permissions), opens: "may" },
-    { line: "company", says: first, more: BUILT.backups(second, third), opens: "companyName" },
+  const lines: RecapLine[] = [
+    { label: BUILT.lines.name, says: state.agentName.trim(), opens: "name" },
+    { label: BUILT.lines.does, says: state.agentDoes.trim(), opens: "does" },
+    { label: BUILT.lines.may, says: mayInShort(state.permissions), opens: "may" },
+    own
+      ? {
+          label: BUILT.lines.company,
+          says: state.ownCompany.name.trim(),
+          more: [BUILT.ownLine(state.ownCompany.number.trim())],
+          opens: "ownCompany",
+        }
+      : {
+          label: BUILT.lines.company,
+          says: first,
+          more: [BUILT.backups(second, third)],
+          opens: "companyName",
+        },
   ];
+  // The checks and the kit are done once, for every company.
+  const [check, kit, pay] = BUILT.steps;
+  const last = own ? BUILT.ownStep : pay;
+  const steps = state.known ? [last] : [check, kit, last];
   return (
     <Question journey={journey}>
-      <ul className="j-recap">
-        {lines.map(({ line, says, more, opens }) => (
-          <li key={line}>
-            <span className="j-dot">
-              <TickIcon size={14} />
-            </span>
-            <span className="j-label">{BUILT.lines[line]}</span>
-            <span className="j-recap-says">
-              {says}
-              {more && <span className="j-hint">{more}</span>}
-            </span>
-            <button
-              type="button"
-              className="j-quiet"
-              aria-label={BUILT.change(BUILT.lines[line])}
-              onClick={() => journey.go(opens)}
-            >
-              {BUILT.changeShort}
-            </button>
-          </li>
-        ))}
-      </ul>
+      <Recap journey={journey} lines={lines} />
       <SignInIfMissing journey={journey} lead={BUILT.saveLead} />
       <section className="j-next" aria-label={BUILT.next}>
         <h2>{BUILT.next}</h2>
         <ol>
-          {BUILT.steps.map(({ lead, text }) => (
+          {steps.map(({ lead, text }) => (
             <li key={lead}>
               <strong>{lead}</strong>
               <span>{text}</span>

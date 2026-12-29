@@ -9,7 +9,7 @@ import {
   type Prompt,
 } from "@/lib/journey/approval";
 import { draftOf, type ApprovalStage, type FinalCharter } from "@/lib/journey/server";
-import { isFiled, type JourneyState } from "@/lib/journey/state";
+import { isFiled, ownsCompany, type JourneyState } from "@/lib/journey/state";
 import { APPROVE, LOCKS, SIGN } from "@/lib/journey/words";
 import { Problem } from "../checks";
 import { TickIcon } from "../icons";
@@ -17,6 +17,7 @@ import { Question, type Act } from "../Question";
 import { Reader } from "../Reader";
 import type { JourneyActions } from "../useJourney";
 import { WorldCode, useWorldApp } from "../WorldApp";
+import { OtherName } from "./WaitScreen";
 
 /** Where the last approval stands: the part it is at, the prompt that is open, and whether the
  *  founder closed one. */
@@ -105,11 +106,12 @@ export function SignScreen({ journey }: { journey: JourneyActions }) {
 
   return (
     <Question journey={journey} act={act}>
+      {state.way === "agentFirst" && <OtherName state={state} />}
       <Approved state={state} prompts={prompts} />
       <section className="j-before">
         <h2>{SIGN.before}</h2>
         <ul>
-          <Before done={isFiled(state)} says={SIGN.list.filed} />
+          <Before done={isFiled(state)} says={ownsCompany(state) ? SIGN.list.accepted : SIGN.list.filed} />
           <Before done={state.walletWritten} says={SIGN.list.agent(state.agentName)} />
           <Before done={state.finalCharterRead} says={SIGN.list.charter}>
             {charter !== null && charter.changed.length > 0 && (

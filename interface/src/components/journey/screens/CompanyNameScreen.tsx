@@ -1,12 +1,13 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { nameProblems } from "@/lib/journey/company";
 import { EASE_OUT, MOTION, prefersStill } from "@/lib/journey/motion";
 import { COMPANY, LOCKS } from "@/lib/journey/words";
 import { UpIcon } from "../icons";
-import { Question } from "../Question";
+import { Question, type Act } from "../Question";
 import type { JourneyActions } from "../useJourney";
+import { RefusedNames } from "./WaitScreen";
 
 type Names = readonly [string, string, string];
 
@@ -19,9 +20,28 @@ const sizeOf = (name: string): "large" | "middle" | "small" =>
 
 /** Three names in order of preference: the one wanted, written large, and the two behind it. */
 export function CompanyNameScreen({ journey }: { journey: JourneyActions }) {
-  const names = journey.state.companyNames;
-  const problems = nameProblems(names);
+  const { companyNames: names, refusedNames, filing, way } = journey.state;
+  const problems = nameProblems(names, refusedNames);
   const firstOpen = problems.findIndex((problem) => problem !== null);
+  const [sending, setSending] = useState(false);
+  const refused = filing === "refused";
+  const missing = firstOpen === -1 ? null : problems[firstOpen];
+
+  /** Wyoming refused the three before these. They go to it at once, and nothing is paid again. */
+  const act: Act | undefined = refused
+    ? {
+        label: sending ? COMPANY.sendingNames : COMPANY.sendNames,
+        busy: sending,
+        lock: missing && LOCKS.companyName[missing](firstOpen),
+        run: () => {
+          setSending(true);
+          void journey.after(journey.server.fileAgain(names), () => {
+            setSending(false);
+            journey.send({ type: "namesSent" });
+          });
+        },
+      }
+    : undefined;
   const rows = useRef<(HTMLElement | null)[]>([]);
 
   const send = (value: Names) => journey.send({ type: "companyNames", value });
@@ -105,7 +125,8 @@ export function CompanyNameScreen({ journey }: { journey: JourneyActions }) {
   };
 
   return (
-    <Question journey={journey}>
+    <Question journey={journey} act={act}>
+      {refused && <RefusedNames names={refusedNames} />}
       {field(0)}
       <p className="j-hint">{COMPANY.endingNote}</p>
       <section className="j-backups" aria-label={COMPANY.backups}>
@@ -113,6 +134,15 @@ export function CompanyNameScreen({ journey }: { journey: JourneyActions }) {
         {field(1)}
         {field(2)}
       </section>
+      {way === "companyFirst" && !refused && (
+        <button
+          type="button"
+          className="j-quiet"
+          onClick={() => journey.send({ type: "way", value: "agentFirst" })}
+        >
+          {COMPANY.startWithAgent}
+        </button>
+      )}
     </Question>
   );
 }

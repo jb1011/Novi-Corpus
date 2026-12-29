@@ -7,7 +7,7 @@ import { cardFile, inLines } from "@/lib/journey/cardPicture";
 import { SAMPLE, journeyAt } from "@/lib/journey/samples";
 import type { ApprovalStage } from "@/lib/journey/server";
 import type { Account, JourneyState } from "@/lib/journey/state";
-import { APPROVE, LIVE, LOCKS, NAV, NOT_YET, PREVIEW, SIGN, TAX_NUMBER, WAIT } from "@/lib/journey/words";
+import { APPROVE, LIVE, LOCKS, NAV, PREVIEW, SIGN, TAX_NUMBER, WAIT } from "@/lib/journey/words";
 import { button, count, drawn, locked, page } from "./journeyDrawn";
 
 const AGENT = SAMPLE.agentName;
@@ -37,8 +37,10 @@ describe("the wait", () => {
   });
 
   test("the preview can end the filing from the screen itself, once", () => {
-    expect(drawn("wait")).toContain(PREVIEW.sampleFiled);
-    expect(drawn("wait", filed)).not.toContain(PREVIEW.sampleFiled);
+    for (const says of [...PREVIEW.files, PREVIEW.refusesAll]) {
+      expect(drawn("wait")).toContain(`>${says}</button>`);
+      expect(drawn("wait", filed)).not.toContain(says);
+    }
   });
 
   test("begins with getting the line, or doing it by hand", () => {
@@ -249,7 +251,7 @@ describe("the end", () => {
   test("the card is on a map: the founder, their company, and a place for one more agent", () => {
     for (const says of [LIVE.you, LIVE.guardian, LIVE.company, "Atlas Freight DAO LLC", SAMPLE.filingNumber])
       expect(html).toContain(says);
-    expect(html).toContain(NOT_YET.anotherAgent.door);
+    expect(html).toContain(LIVE.addAgent);
     expect(html).not.toContain("j-rail");
   });
 

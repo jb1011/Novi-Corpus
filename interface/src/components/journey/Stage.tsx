@@ -2,14 +2,17 @@
 
 import { Component, createRef, type ReactNode } from "react";
 import { EASE_OUT, MOTION, prefersStill } from "@/lib/journey/motion";
-import { isStill, screenIndex } from "@/lib/journey/steps";
+import { isStill } from "@/lib/journey/steps";
 import type { Screen } from "@/lib/journey/state";
 
-type StageProps = { screen: Screen; children: ReactNode };
+/** `order`: the screens of the way the founder is on. It says which way a question comes from. */
+type StageProps = { screen: Screen; order: readonly Screen[]; children: ReactNode };
 type Leaving = { copy: HTMLElement; box: DOMRect };
 
-/** The arrival is a page of its own: to and from it the whole page changes shape. */
-const opens = (from: Screen, to: Screen): boolean => from === "arrive" || to === "arrive";
+/** The arrival is a page of its own, and so is coming back: to and from them the whole page changes
+ *  shape. */
+export const isOpening = (screen: Screen): boolean => screen === "arrive" || screen === "comeBack";
+const opens = (from: Screen, to: Screen): boolean => isOpening(from) || isOpening(to);
 
 /**
  * One question replacing another.
@@ -67,7 +70,8 @@ export class Stage extends Component<StageProps> {
 
   componentDidUpdate(before: StageProps, _state: unknown, leaving: Leaving | null) {
     if (before.screen === this.props.screen) return;
-    const forward = screenIndex(this.props.screen) > screenIndex(before.screen);
+    const { order, screen } = this.props;
+    const forward = order.indexOf(screen) > order.indexOf(before.screen);
     this.gone.current?.replaceChildren();
     this.goneFromPage.current?.replaceChildren();
     if (leaving && opens(before.screen, this.props.screen)) this.open(leaving);

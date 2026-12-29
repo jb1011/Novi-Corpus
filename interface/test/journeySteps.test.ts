@@ -24,11 +24,38 @@ import {
   pathOf,
   placeInStep,
   previousScreen,
+  screensOf,
 } from "@/lib/journey/steps";
 import { LOCKS } from "@/lib/journey/words";
 
 const after = (state: JourneyState, screen: Screen): JourneyState =>
-  sampleAnswer(screen).reduce(applyEvent, state);
+  sampleAnswer(screen, state).reduce(applyEvent, state);
+/** The main path, as it is decided. */
+const MAIN: readonly Screen[] = [
+  "arrive",
+  "name",
+  "does",
+  "may",
+  "save",
+  "hasCompany",
+  "companyName",
+  "companyDoes",
+  "built",
+  "person",
+  "residence",
+  "identity",
+  "reach",
+  "kit",
+  "review",
+  "checkout",
+  "receipt",
+  "wait",
+  "sign",
+  "live",
+];
+/** What Wyoming says, with no name refused. */
+const files = (stage: FilingStage, name: string | null = "X", number: string | null = "1") =>
+  ({ type: "filing", stage, name, number, refusedNames: [] }) as const;
 const stepIn = (state: JourneyState, step: string) =>
   pathOf(state)
     .flatMap(({ steps }) => steps)
@@ -38,11 +65,12 @@ describe("the main line", () => {
   test("goes from the arrival to the end, one answer at a time, in the decided order", () => {
     let state = newJourney();
     const seen: Screen[] = [];
-    for (let i = 0; i < SCREENS.length; i++) {
+    for (let i = 0; i < MAIN.length; i++) {
       seen.push(state.screen);
       state = goNext(after(state, state.screen));
     }
-    expect(seen).toEqual([...SCREENS]);
+    expect(seen).toEqual(MAIN);
+    expect(screensOf(newJourney())).toEqual(MAIN);
     expect(state.screen).toBe("live");
   });
 
@@ -50,7 +78,7 @@ describe("the main line", () => {
     const free: Screen[] = ["arrive", "receipt", "live"];
     // The end of chapter one is open once the account is made, which the save screen did.
     const saved: Screen[] = ["built"];
-    for (const screen of SCREENS) {
+    for (const screen of MAIN) {
       const state = journeyAt(screen);
       if (free.includes(screen) || saved.includes(screen)) {
         expect(lockOf(state), screen).toBeNull();
@@ -92,10 +120,12 @@ describe("the sign-in", () => {
 });
 
 describe("the company step", () => {
-  test("a company that already exists is not drawn yet, and says so", () => {
-    const state = applyEvent(journeyAt("hasCompany"), { type: "companyKind", value: "existing" });
-    expect(lockOf(state)).toBe(LOCKS.existing);
+  test("one the founder has already takes them to it, once they have an account", () => {
+    const asked = { ...journeyAt("hasCompany"), account: null, saveLater: true };
+    const state = applyEvent(asked, { type: "companyKind", value: "existing" });
+    expect(lockOf(state)).toBe(LOCKS.built);
     expect(goNext(state).screen).toBe("hasCompany");
+    expect(goNext(after(state, "save")).screen).toBe("ownCompany");
   });
 
   test("the purpose starts from what the agent does, until the founder writes their own", () => {
@@ -155,7 +185,7 @@ const answer = (wallet: string, identityOwner: string | null = null) =>
 describe("the payment", () => {
   test("closes everything before it", () => {
     const paid = after(journeyAt("checkout"), "checkout");
-    for (const screen of SCREENS.slice(0, SCREENS.indexOf("receipt")))
+    for (const screen of MAIN.slice(0, MAIN.indexOf("receipt")))
       expect(canOpen(paid, screen), screen).toBe(false);
     expect(goNext(paid).screen).toBe("receipt");
     expect(goTo(paid, "kit")).toBe(paid);
@@ -163,7 +193,7 @@ describe("the payment", () => {
 
   test("nothing is filed and no agent answers before it", () => {
     const state = journeyAt("review");
-    const filed = applyEvent(state, { type: "filing", stage: "filed", name: "X", number: "1" });
+    const filed = applyEvent(state, files("filed"));
     expect(filed).toBe(state);
     expect(applyEvent(state, answer("0x1"))).toBe(state);
   });
@@ -179,7 +209,7 @@ describe("the wait", () => {
   const waiting = journeyAt("wait");
   const answered = applyEvent(waiting, answer("0x1"));
   const written = applyEvent(answered, { type: "walletWritten" });
-  const filed = applyEvent(written, { type: "filing", stage: "filed", name: "X", number: "1" });
+  const filed = applyEvent(written, files("filed"));
 
   test("says who it is on", () => {
     expect(stepIn(waiting, "connect").state).toEqual({ kind: "waiting", on: "agent" });
@@ -190,13 +220,13 @@ describe("the wait", () => {
 
   test("needs both the filing and the agent, in either order", () => {
     expect(canOpen(written, "sign")).toBe(false);
-    const filedFirst = applyEvent(waiting, { type: "filing", stage: "filed", name: "X", number: "1" });
+    const filedFirst = applyEvent(waiting, files("filed"));
     expect(canOpen(filedFirst, "sign")).toBe(false);
     expect(canOpen(filed, "sign")).toBe(true);
   });
 
   test("a stage never goes back, and the same reading twice changes nothing", () => {
-    const back = applyEvent(filed, { type: "filing", stage: "inProgress", name: null, number: null });
+    const back = applyEvent(filed, files("inProgress", null, null));
     expect(back).toBe(filed);
     expect(applyEvent(answered, answer("0x1"))).toBe(answered);
   });
@@ -252,7 +282,7 @@ describe("the path", () => {
   test("a finished journey is done from end to end, and opens nothing but its end", () => {
     const live = journeyAt("live");
     expect(pathOf(live).map(({ done, steps }) => done === steps.length)).toEqual([true, true, true]);
-    expect(SCREENS.filter((screen) => canOpen(live, screen))).toEqual(["live"]);
+    expect(MAIN.filter((screen) => canOpen(live, screen))).toEqual(["live"]);
   });
 
   test("Back is offered where the screen before can still be opened", () => {
@@ -269,10 +299,10 @@ describe("the path", () => {
   });
 
   test("the places inside a step, and the chapter of each screen", () => {
-    expect(placeInStep("may")).toEqual({ at: 3, of: 4 });
-    expect(placeInStep("kit")).toBeNull();
-    expect(placeInStep("built")).toBeNull();
-    expect([chapterOf("arrive"), chapterOf("kit"), chapterOf("live")]).toEqual([
+    expect(placeInStep(journeyAt("may"))).toEqual({ at: 3, of: 4 });
+    expect(placeInStep(journeyAt("kit"))).toBeNull();
+    expect(placeInStep(journeyAt("built"))).toBeNull();
+    expect((["arrive", "kit", "live"] as const).map((screen) => chapterOf(journeyAt(screen)))).toEqual([
       "build",
       "official",
       "life",

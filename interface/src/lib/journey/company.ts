@@ -22,10 +22,15 @@ const FALLBACK = intakeRulesOf(undefined);
 export const NAME_MAX = FALLBACK.nameMaxLength - COMPANY_ENDING.length - 1;
 const ENDING = /(^|[\s,]+)((dao|lao)[\s,]+)?(l\.?l\.?c\.?|dao|lao|limited\s+liability\s+company)$/i;
 
-export type NameProblem = "missing" | "ending" | "tooLong" | "repeated" | "character";
+export type NameProblem = "missing" | "ending" | "tooLong" | "repeated" | "refused" | "character";
 
-export function nameProblems(names: readonly string[]): (NameProblem | null)[] {
+/** `refused`: the names Wyoming has refused already. */
+export function nameProblems(
+  names: readonly string[],
+  refused: readonly string[] = [],
+): (NameProblem | null)[] {
   const seen = new Set<string>();
+  const taken = new Set(refused.map((name) => duplicateKey(canonicalizeIntakeText(name))));
   const checked = validateCompanyIntake(
     { names: [...names], businessPurpose: "", industryLabel: "" },
     FALLBACK,
@@ -36,6 +41,7 @@ export function nameProblems(names: readonly string[]): (NameProblem | null)[] {
     if (ENDING.test(name)) return "ending";
     if (name.length > NAME_MAX) return "tooLong";
     const key = duplicateKey(name);
+    if (taken.has(key)) return "refused";
     if (seen.has(key)) return "repeated";
     seen.add(key);
     return checked[i] === null ? null : "character";
@@ -71,3 +77,32 @@ export function purposeProblem(purpose: string): PurposeProblem | null {
   if (text === "") return "missing";
   return text.length > PURPOSE_MAX ? "tooLong" : null;
 }
+
+export type OwnCompanyProblem =
+  | "name"
+  | "nameLength"
+  | "nameCharacter"
+  | "number"
+  | "numberLength"
+  | "numberCharacter";
+
+/**
+ * What is wrong with a company the founder already owns, the first thing first. The rules are the
+ * server's for a declared company, as `src/lib/legalBody/declaration.ts` holds them.
+ */
+export function ownCompanyProblem(own: { name: string; number: string }): OwnCompanyProblem | null {
+  const name = canonicalizeIntakeText(own.name);
+  const number = canonicalizeIntakeText(own.number);
+  if (name === "") return "name";
+  if (!/^[A-Za-z0-9 &'\-,.()+]+$/.test(name)) return "nameCharacter";
+  if (name.length < 2 || name.length > 200) return "nameLength";
+  if (number === "") return "number";
+  if (!/^[0-9A-Za-z-]+$/.test(number)) return "numberCharacter";
+  if (number.length < 4 || number.length > 32) return "numberLength";
+  return null;
+}
+
+/** What can show that a company is the founder's: a PDF or a picture. */
+export const PROOF_TYPES = ["application/pdf", "image/png", "image/jpeg"] as const;
+export const isProof = ({ type }: { type: string }): boolean =>
+  PROOF_TYPES.some((accepted) => accepted === type);

@@ -1,6 +1,7 @@
-import { COMPANY } from "@/lib/journey/words";
+import { COMPANY, OWN } from "@/lib/journey/words";
 import { NewCompanyDrawing, OwnCompanyDrawing, TickIcon } from "../icons";
 import { Question } from "../Question";
+import { SignInIfMissing } from "../SignIn";
 import type { JourneyActions } from "../useJourney";
 
 const KINDS = [
@@ -31,6 +32,7 @@ export function HasCompanyScreen({ journey }: { journey: JourneyActions }) {
           </label>
         ))}
       </div>
+      {chosen === "existing" && <SignInIfMissing journey={journey} lead={OWN.saveLead} />}
     </Question>
   );
 }

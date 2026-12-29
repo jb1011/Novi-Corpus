@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { CHAPTERS } from "@/lib/journey/steps";
-import { ARRIVE, NAV, PATH, QUESTIONS } from "@/lib/journey/words";
+import { ARRIVE, BACK, NAV, PATH, QUESTIONS } from "@/lib/journey/words";
 import { ChapterMark, Cord } from "../Engraving";
 import { NotYet } from "../NotYet";
 import { namesIn } from "../Question";
@@ -53,7 +53,9 @@ export function ArriveScreen({ journey }: { journey: JourneyActions }) {
         ))}
       </ol>
       <div className="j-arrive-doors" data-part>
-        <NotYet door="haveAccount" />
+        <button type="button" className="j-quiet" onClick={() => journey.go("comeBack")}>
+          {BACK.door}
+        </button>
         <NotYet door="lostSignIn" />
       </div>
     </div>

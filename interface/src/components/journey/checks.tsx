@@ -3,13 +3,13 @@
 import { useId, type ReactNode } from "react";
 import { RESIDENCE_COUNTRIES, US_STATES, type ResidencePlace } from "@/lib/legalBody/residence";
 import type { CheckKey } from "@/lib/journey/state";
-import { FACTS, FACTS_LABELS, RESIDENCE } from "@/lib/journey/words";
+import { FACTS, FACTS_LABELS, RESIDENCE, SEEN_BY_US } from "@/lib/journey/words";
 import { Directory } from "./Directory";
 import { useFocusNext } from "./fields";
 import { CheckIcon, ClockIcon, EyeIcon } from "./icons";
 
 /** What a check says before it starts: how long it takes, and who sees it. */
-export function Facts({ check }: { check: CheckKey }) {
+export function Facts({ check, byUsOnly = false }: { check: CheckKey; byUsOnly?: boolean }) {
   const { time, seen } = FACTS[check];
   return (
     <dl className="j-facts">
@@ -25,7 +25,7 @@ export function Facts({ check }: { check: CheckKey }) {
           <EyeIcon />
           <span className="j-sr">{FACTS_LABELS.seen}</span>
         </dt>
-        <dd>{seen}</dd>
+        <dd>{byUsOnly ? SEEN_BY_US : seen}</dd>
       </div>
     </dl>
   );

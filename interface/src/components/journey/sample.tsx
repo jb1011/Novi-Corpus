@@ -12,6 +12,26 @@ export function SampleButton({ onClick, children }: { onClick: () => void; child
   );
 }
 
+/** The same for somebody who can decide more than one thing. */
+export function SampleChoice({
+  who,
+  can,
+}: {
+  who: string;
+  can: readonly { says: string; run: () => void }[];
+}) {
+  return (
+    <div className="j-sample-choice" role="group" aria-label={who}>
+      <span>{who}</span>
+      {can.map(({ says, run }) => (
+        <SampleButton key={says} onClick={run}>
+          {says}
+        </SampleButton>
+      ))}
+    </div>
+  );
+}
+
 /** Stands where Stripe's own page opens. It asks for nothing. */
 export function StripeWindow({
   says,

@@ -8,24 +8,31 @@ import { filedNameOf } from "./company";
 import { CODE_LENGTH } from "./contact";
 import type { KitMaker } from "./kit";
 import { sampleAddresses } from "./sampleAddresses";
-import { sampleCharter } from "./sampleCharter";
-import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_SERVED, SAMPLE_WALLETS } from "./samples";
+import { sampleCharter, sampleDeclaration } from "./sampleCharter";
+import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_SERVED, SAMPLE_WALLETS, sampleReturn } from "./samples";
 import type {
   AgentAnswer,
   ApprovalStage,
   CheckReading,
   Founder,
   JourneyServer,
+  Mine,
+  OurCheckReading,
   OutsideCheck,
   PaymentReading,
 } from "./server";
 import type { FounderWallets } from "./wallets";
-import type { FilingStage, JourneyState, PayMethod } from "./state";
+import type { FilingStage, JourneyState, PayMethod, RefusedFor } from "./state";
+import { companyOf } from "./ways";
 
 /** What the outside world has done so far. */
 type World = {
   filing: FilingStage;
-  firstName: string;
+  names: readonly string[];
+  refusedNames: readonly string[];
+  /** The company once it is on the register, whoever filed it. */
+  filed: { name: string; number: string } | null;
+  ourCheck: OurCheckReading;
   founder: Founder;
   answer: AgentAnswer | null;
   /** The last approval: the part it is at, and the parts that are signed. */
@@ -38,12 +45,16 @@ const CODE_MINUTES = 15;
 const PROOF_SECONDS = 270;
 
 /** How the next sign-in goes. `oneDevice` is a sign-in that is kept on this device only. */
-export const SIGN_INS = ["works", "oneDevice", "notInvited", "cancelled"] as const;
+export const SIGN_INS = ["works", "oneDevice", "known", "notInvited", "cancelled"] as const;
 export type SampleSignIn = (typeof SIGN_INS)[number];
 
 /** How the next payment goes. */
 export const PAYMENTS = ["works", "refused", "closed", "late"] as const;
 export type SamplePayment = (typeof PAYMENTS)[number];
+
+/** What a founder who signs in again finds. */
+export const RETURNS = ["draft", "names", "filed", "accepted", "refused", "done"] as const;
+export type SampleReturn = (typeof RETURNS)[number];
 
 /** Whose identity the agent answers with. `own`: one it brings, that another wallet owns. */
 export const AGENT_ANSWERS = ["new", "own"] as const;
@@ -64,7 +75,16 @@ export type SampleControls = {
   agentAnswers(how?: SampleAgent): void;
   /** The agent's proof runs out now. */
   proofRunsOut(): void;
-  wyomingFiles(): void;
+  /** Wyoming files one of the three names, from 0: the one the founder wants most, unless told
+   *  otherwise. */
+  wyomingFiles(choice?: number): void;
+  wyomingRefuses(): void;
+  /** Novi Corpus has checked the company, and refuses it when there is a reason. */
+  weAnswer(refusedFor?: RefusedFor): void;
+  /** What the server holds for the account that signs in again. */
+  accountHas(what: SampleReturn): void;
+  /** The server knows a journey as it goes, once there is an account. */
+  remember(state: JourneyState): void;
   /** The last filing documents are in. */
   documentsAreIn(): void;
   formIsSigned(): void;
@@ -90,7 +110,14 @@ export function createSampleServer(
   const worldOf = (from: JourneyState, founder?: Founder): World => ({
     // Paid, the filing is on its way.
     filing: from.filing === "paid" ? "inProgress" : from.filing,
-    firstName: from.companyNames[0],
+    names: from.companyNames,
+    refusedNames: from.refusedNames,
+    filed:
+      from.filedName === null ? null : { name: from.filedName, number: from.filingNumber ?? "" },
+    ourCheck: {
+      kind: from.ourCheck === "none" ? "sent" : from.ourCheck,
+      why: from.refusedFor,
+    },
     founder: {
       name: from.checks.identity === "passed" ? SAMPLE.founder.name : null,
       place: from.checks.residence === "passed" ? (founder?.place ?? null) : null,
@@ -116,6 +143,7 @@ export function createSampleServer(
   let approvalGoesThrough = true;
   let addressesAnswer = true;
   let suggested: ReturnType<typeof sampleAddresses> = [];
+  let mine: Mine = sampleReturn(state.screen === "comeBack" && state.known ? "done" : "draft");
   const checks = new Map<OutsideCheck, CheckReading>();
   const payments = new Map<string, { method: PayMethod; reading: PaymentReading }>();
   const about = (founder: Partial<Founder>) => {
@@ -131,8 +159,8 @@ export function createSampleServer(
   const proofEnds = () => now() + PROOF_SECONDS * 1000;
   const holds = (answer: AgentAnswer | null): answer is AgentAnswer =>
     answer !== null && (answer.written || answer.expiresAt > now());
-  const isFiled = () => world.filing === "filed" || world.filing === "complete";
-  const filedName = () => filedNameOf(world.firstName || SAMPLE.companyNames[0]);
+  const filed = () =>
+    world.filed ?? { name: filedNameOf(world.names[0] || SAMPLE.companyNames[0]), number: SAMPLE.filingNumber };
 
   const server: JourneyServer = {
     async signIn(request) {
@@ -142,15 +170,31 @@ export function createSampleServer(
         const { address } = request;
         const invited = SAMPLE_WALLETS.some((w) => w.address === address && w.invited);
         if (!invited) return { kind: "notInvited" };
-        return { kind: "signedIn", account: { way: "wallet", keptOn: null, address } };
+        const account = { way: "wallet", keptOn: null, address } as const;
+        return { kind: "signedIn", account, known: nextSignIn === "known" };
       }
       if (request.invitation.trim() === "") return { kind: "notInvited" };
       const keptOn = nextSignIn === "oneDevice" ? "thisDevice" : "passwordManager";
-      return { kind: "signedIn", account: { way: "faceId", keptOn, address: null } };
+      const account = { way: "faceId", keptOn, address: null } as const;
+      return { kind: "signedIn", account, known: nextSignIn === "known" };
+    },
+    async signBackIn(request) {
+      await wait(1100);
+      if (nextSignIn === "cancelled") return { kind: "cancelled" };
+      if (nextSignIn === "notInvited") return { kind: "noAccount" };
+      if (request.way === "faceId") return { kind: "signedIn", account: SAMPLE.account };
+      const { address } = request;
+      if (!SAMPLE_WALLETS.some((w) => w.address === address && w.invited))
+        return { kind: "noAccount" };
+      return { kind: "signedIn", account: { way: "wallet", keptOn: null, address } };
+    },
+    async readMine() {
+      await wait(400);
+      return mine;
     },
     async saveDraft(draft) {
       await wait(200);
-      world = { ...world, firstName: draft.companyNames[0] ?? "" };
+      world = { ...world, names: draft.companyNames };
     },
     async readIndustries() {
       await wait(250);
@@ -211,11 +255,30 @@ export function createSampleServer(
     async keepKitAddresses() {
       await wait(400);
     },
+    async keepProof() {
+      await wait(700);
+    },
+    async readDeclaration(draft) {
+      await wait(300);
+      return {
+        title: "Your declaration",
+        text: sampleDeclaration(draft.ownCompany ?? { name: "", number: "" }),
+        changed: [],
+      };
+    },
+    async sendDeclaration() {
+      await wait(500);
+      world = { ...world, ourCheck: { kind: "sent", why: null } };
+    },
+    async readOurCheck() {
+      await wait(100);
+      return world.ourCheck;
+    },
     async readCharterPreview(draft) {
       await wait(300);
       return {
         title: "The Charter of the legal body, as a preview",
-        text: sampleCharter(draft),
+        text: sampleCharter(draft, draft.ownCompany),
         changed: [],
       };
     },
@@ -232,15 +295,21 @@ export function createSampleServer(
     async readPayment(checkout) {
       await wait(200);
       const reading = payments.get(checkout)?.reading ?? { kind: "running" };
-      if (reading.kind === "paid") world = { ...world, filing: "inProgress" };
+      if (reading.kind === "paid" && world.filing === "none")
+        world = { ...world, filing: "inProgress" };
       return reading;
     },
     async readFiling() {
       return {
         stage: world.filing,
-        name: isFiled() ? filedName() : null,
-        number: isFiled() ? SAMPLE.filingNumber : null,
+        name: world.filed?.name ?? null,
+        number: world.filed?.number ?? null,
+        refusedNames: world.refusedNames,
       };
+    },
+    async fileAgain(names) {
+      await wait(600);
+      world = { ...world, names, filing: "inProgress" };
     },
     async readTaxForm() {
       return world.formSigned ? "signed" : "notYet";
@@ -286,10 +355,13 @@ export function createSampleServer(
     },
     async freezeCharter(draft) {
       await wait(500);
+      const { name, number } = filed();
+      // Only a company we have filed was not known at the preview.
+      const isNew = draft.way === "agentFirst" && draft.ownCompany === null;
       return {
         title: "The Charter of the legal body, final text",
-        text: sampleCharter(draft, { name: filedName(), number: SAMPLE.filingNumber }),
-        changed: [`The company's filed name: ${filedName()}`, `Its filing number: ${SAMPLE.filingNumber}`],
+        text: sampleCharter(draft, { name, number }),
+        changed: isNew ? [`The company's filed name: ${name}`, `Its filing number: ${number}`] : [],
         noticeSent: true,
       };
     },
@@ -386,8 +458,37 @@ export function createSampleServer(
     proofRunsOut() {
       if (world.answer) world = { ...world, answer: { ...world.answer, expiresAt: 0 } };
     },
-    wyomingFiles() {
-      world = { ...world, filing: "filed" };
+    wyomingFiles(choice = 0) {
+      const name = filedNameOf(world.names[choice] || SAMPLE.companyNames[choice]);
+      world = { ...world, filing: "filed", filed: { name, number: SAMPLE.filingNumber } };
+    },
+    wyomingRefuses() {
+      const names = world.names.map((name, i) => name || SAMPLE.companyNames[i]);
+      world = {
+        ...world,
+        filing: "refused",
+        refusedNames: [...world.refusedNames, ...names],
+      };
+    },
+    weAnswer(refusedFor) {
+      world = {
+        ...world,
+        ourCheck:
+          refusedFor === undefined
+            ? { kind: "accepted", why: null }
+            : { kind: "refused", why: refusedFor },
+      };
+    },
+    accountHas(what) {
+      mine = sampleReturn(what);
+    },
+    remember(now) {
+      if (!now.live) mine = { ...mine, open: now };
+      else {
+        const company = companyOf(now);
+        const others = mine.companies.filter(({ name }) => name !== company.name);
+        mine = { open: null, companies: [...others, company] };
+      }
     },
     documentsAreIn() {
       world = { ...world, filing: "complete" };

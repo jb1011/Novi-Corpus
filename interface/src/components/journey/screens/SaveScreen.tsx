@@ -1,3 +1,4 @@
+import { mayWaitToSave } from "@/lib/journey/steps";
 import { SAVE } from "@/lib/journey/words";
 import { useFocusNext } from "../fields";
 import { Question } from "../Question";
@@ -12,6 +13,7 @@ export function SaveScreen({ journey }: { journey: JourneyActions }) {
     <Question journey={journey}>
       <SignIn journey={journey} />
       {account === null &&
+        mayWaitToSave(journey.state) &&
         (saveLater ? (
           <p ref={note} className="j-note j-appear" role="status" tabIndex={-1}>
             {SAVE.laterNote(agentName)}

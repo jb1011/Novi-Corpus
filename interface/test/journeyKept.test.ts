@@ -60,6 +60,13 @@ describe("what the browser keeps", () => {
       having({ live: "true" }),
       having({ filing: "toString" }),
       having({ payMethod: "cash" }),
+      having({ way: "sideways" }),
+      having({ ourCheck: "maybe" }),
+      having({ refusedFor: "toString" }),
+      having({ refusedNames: [1] }),
+      having({ otherAgents: "Atlas" }),
+      having({ ownCompany: { name: "Atlas" } }),
+      having({ proofGiven: "yes" }),
     ])
       expect(fromKept(broken), String(broken)).toBeNull();
   });
@@ -79,6 +86,7 @@ describe("the sample server", () => {
     expect(await server.signIn({ way: "faceId", invitation: SAMPLE.invitation })).toEqual({
       kind: "signedIn",
       account: SAMPLE.account,
+      known: false,
     });
     const signs = SAMPLE_WALLETS.map(({ address }) => server.signIn({ way: "wallet", address }));
     expect((await Promise.all(signs)).map(({ kind }) => kind)).toEqual([
@@ -95,6 +103,7 @@ describe("the sample server", () => {
     expect(await signIn()).toEqual({
       kind: "signedIn",
       account: { way: "faceId", keptOn: "thisDevice", address: null },
+      known: false,
     });
     controls.setNextSignIn("notInvited");
     expect(await signIn()).toEqual({ kind: "notInvited" });
@@ -162,6 +171,7 @@ describe("the sample server", () => {
       stage: "filed",
       name: "Atlas Freight DAO LLC",
       number: SAMPLE.filingNumber,
+      refusedNames: [],
     });
     expect(await server.readAgentAnswer()).toEqual({
       wallet: SAMPLE.wallet,

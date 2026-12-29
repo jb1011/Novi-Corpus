@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { placeInWords, type ResidencePlace } from "@/lib/legalBody/residence";
+import { ownsCompany } from "@/lib/journey/state";
 import { LOCKS, NAV, PREVIEW, RESIDENCE } from "@/lib/journey/words";
 import { Facts, Passed, PlacePicker, Problem } from "../checks";
 import { Question } from "../Question";
@@ -12,6 +13,7 @@ import type { JourneyActions } from "../useJourney";
 export function ResidenceScreen({ journey }: { journey: JourneyActions }) {
   const { server } = journey;
   const result = journey.state.checks.residence;
+  const own = ownsCompany(journey.state);
   const [chosen, setChosen] = useState<ResidencePlace | null>(null);
   const [asking, setAsking] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -52,7 +54,7 @@ export function ResidenceScreen({ journey }: { journey: JourneyActions }) {
   if (result === "passed" && !changing)
     return (
       <Question journey={journey}>
-        <Passed check="residence" lead={RESIDENCE.served(said)}>
+        <Passed check="residence" lead={(own ? RESIDENCE.servedOwn : RESIDENCE.served)(said)}>
           {change}
         </Passed>
       </Question>
@@ -60,7 +62,7 @@ export function ResidenceScreen({ journey }: { journey: JourneyActions }) {
   if (result === "failed" && !changing)
     return (
       <Question journey={journey}>
-        <Problem lead={RESIDENCE.notServed(said)} note={RESIDENCE.notServedNote} />
+        <Problem lead={(own ? RESIDENCE.notServedOwn : RESIDENCE.notServed)(said)} note={RESIDENCE.notServedNote} />
         {change}
       </Question>
     );

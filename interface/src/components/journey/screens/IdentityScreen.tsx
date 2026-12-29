@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ownsCompany } from "@/lib/journey/state";
 import { IDENTITY, LOCKS, NAV, PREVIEW } from "@/lib/journey/words";
 import { Facts, Passed, Problem } from "../checks";
 import { CameraIcon, CheckIcon } from "../icons";
@@ -16,6 +17,7 @@ const NEED_ICONS = [<CheckIcon key="document" check="identity" size={22} />, <Ca
 export function IdentityScreen({ journey }: { journey: JourneyActions }) {
   const { server, controls } = journey;
   const result = journey.state.checks.identity;
+  const own = ownsCompany(journey.state);
   const [stage, setStage] = useState<"idle" | "opening" | "away" | "reading">("idle");
   const name = useFounder(server, result)?.name ?? null;
 
@@ -35,7 +37,7 @@ export function IdentityScreen({ journey }: { journey: JourneyActions }) {
     return (
       <Question journey={journey}>
         <Passed check="identity" lead={IDENTITY.passed}>
-          {name !== null && <p>{IDENTITY.passedName(name)}</p>}
+          {name !== null && <p>{(own ? IDENTITY.passedNameOwn : IDENTITY.passedName)(name)}</p>}
           <p className="j-hint">{IDENTITY.passedNote}</p>
         </Passed>
       </Question>

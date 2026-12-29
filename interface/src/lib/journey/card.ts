@@ -4,6 +4,7 @@ import { filedNameOf } from "./company";
 import {
   CHECKS,
   isFiled,
+  ownsCompany,
   type CheckKey,
   type JourneyState,
   type Screen,
@@ -26,7 +27,16 @@ import { isStill } from "./steps";
 import { BUILT, CARD } from "./words";
 
 export type CardLine = "name" | "does" | "may" | "company" | "guardian" | "kit";
-export type CardStatus = "draft" | "filing" | "filed" | "live";
+export type CardStatus = "draft" | "checking" | "accepted" | "filing" | "filed" | "live";
+/** The line at the foot of the card: what is true now, or what is left. */
+export type CardFoot =
+  | CardStatus
+  | "own"
+  | "refused"
+  | "names"
+  | "alone"
+  | "toSign"
+  | "another";
 
 /** One thing the agent may do, as a line of a table: its name, then its amounts or what stands in
  *  their place. */
@@ -52,6 +62,9 @@ export type CardMay = {
 };
 
 export type Card = {
+  /** Whose card it is. A company whose agent comes later has the card to itself, with a place left
+   *  open on it. */
+  of: "agent" | "company";
   /** The name typed, or null while there is none. */
   name: string | null;
   does: string | null;
@@ -61,6 +74,7 @@ export type Card = {
   guardian: string;
   kit: "none" | "kept" | "recoverable";
   status: CardStatus;
+  foot: CardFoot;
   /** The agent's wallet is on its identity: its mark fills in. */
   filled: boolean;
   sealed: boolean;
@@ -75,6 +89,7 @@ const WRITES: Partial<Record<Screen, CardLine>> = {
   does: "does",
   may: "may",
   hasCompany: "company",
+  ownCompany: "company",
   companyName: "company",
   companyDoes: "company",
   person: "guardian",
@@ -84,15 +99,16 @@ const WRITES: Partial<Record<Screen, CardLine>> = {
   kit: "kit",
 };
 
-/** The question a line of the card opens again. */
-export const LINE_OPENS: Record<CardLine, Screen> = {
+const LINE_OPENS: Record<Exclude<CardLine, "company">, Screen> = {
   name: "name",
   does: "does",
   may: "may",
-  company: "companyName",
   guardian: "person",
   kit: "kit",
 };
+/** The question a line of the card opens again. */
+export const opensFrom = (state: JourneyState, line: CardLine): Screen =>
+  line === "company" ? (ownsCompany(state) ? "ownCompany" : "companyName") : LINE_OPENS[line];
 
 /** 1250000 as 1,250,000. Not `toLocaleString`, whose output depends on the machine. */
 export function groupDigits(amount: number): string {
@@ -196,32 +212,48 @@ export function mayInShort(permissions: Permissions): string {
   return `${BUILT.mayCount(acts.length + heavierOn(permissions).length)}${limits}`;
 }
 
+/** The company as it is known: filed, or as the founder wrote it. */
+function companyOn(state: JourneyState): Card["company"] {
+  if (state.filedName !== null) return { name: state.filedName, number: state.filingNumber };
+  if (ownsCompany(state)) {
+    const name = state.ownCompany.name.trim();
+    return name === "" ? null : { name, number: state.ownCompany.number.trim() || null };
+  }
+  const first = state.companyNames[0].trim();
+  return first === "" ? null : { name: filedNameOf(first), number: null };
+}
+
+function standing(state: JourneyState): { status: CardStatus; foot: CardFoot } {
+  const paid = state.paymentReference !== null;
+  if (state.live) return { status: "live", foot: "live" };
+  if (state.way === "agentOnly")
+    return { status: "draft", foot: state.walletWritten ? "toSign" : "another" };
+  if (ownsCompany(state)) {
+    if (state.ourCheck === "sent") return { status: "checking", foot: "checking" };
+    if (state.ourCheck === "refused") return { status: "draft", foot: "refused" };
+    if (state.ourCheck === "none") return { status: "draft", foot: "own" };
+    return { status: "accepted", foot: paid ? "toSign" : "accepted" };
+  }
+  if (isFiled(state))
+    return { status: "filed", foot: state.way === "companyFirst" ? "alone" : "filed" };
+  if (!paid) return { status: "draft", foot: "draft" };
+  return { status: "filing", foot: state.filing === "refused" ? "names" : "filing" };
+}
+
 export function cardOf(state: JourneyState): Card {
   const passed = CHECKS.filter((check) => state.checks[check] === "passed").length;
-  const firstName = state.companyNames[0].trim();
-  const paid = state.paymentReference !== null;
-  const status: CardStatus = state.live
-    ? "live"
-    : isFiled(state)
-      ? "filed"
-      : paid
-        ? "filing"
-        : "draft";
+  // The account that the kit recovers is made with the company, after the payment.
+  const accountExists = state.paymentReference !== null || state.way === "agentOnly";
   return {
+    of: state.way === "companyFirst" ? "company" : "agent",
     name: state.agentName.trim() || null,
     does: state.agentDoes.trim() || null,
     may: mayOf(state.permissions),
-    company:
-      state.filedName !== null
-        ? { name: state.filedName, number: state.filingNumber }
-        : firstName === ""
-          ? null
-          : { name: filedNameOf(firstName), number: null },
+    company: companyOn(state),
     checks: CHECKS.map((check) => ({ check, passed: state.checks[check] === "passed" })),
     guardian: CARD.guardian(passed, CHECKS.length),
-    // The account that the kit recovers exists only after the payment.
-    kit: !state.kitKept ? "none" : paid ? "recoverable" : "kept",
-    status,
+    kit: !state.kitKept ? "none" : accountExists ? "recoverable" : "kept",
+    ...standing(state),
     filled: state.walletWritten,
     sealed: state.live,
     writing: WRITES[state.screen] ?? null,

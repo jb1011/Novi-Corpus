@@ -6,6 +6,7 @@ import type { Account } from "@/lib/journey/state";
 import { SAVE } from "@/lib/journey/words";
 import { Reveal, useFocusNext } from "./fields";
 import { FaceDrawing, TickIcon, WalletIcon } from "./icons";
+import { subjectOf } from "./Question";
 import type { JourneyActions } from "./useJourney";
 import { WalletAddress, WalletList } from "./wallet";
 
@@ -18,7 +19,8 @@ type Problem = "missing" | "notInvited" | "cancelled";
  * The code stays in the memory of this part and is sent once. Nothing else is asked for here.
  */
 export function SignIn({ journey }: { journey: JourneyActions }) {
-  const { account, agentName } = journey.state;
+  const { account } = journey.state;
+  const subject = subjectOf(journey.state);
   const [way, setWay] = useState<Way>("faceId");
   const [invitation, setInvitation] = useState("");
   const [address, setAddress] = useState<string | null>(null);
@@ -94,7 +96,7 @@ export function SignIn({ journey }: { journey: JourneyActions }) {
           <p>
             <strong>{SAVE.notInvited[way].lead}</strong>
           </p>
-          <p>{SAVE.notInvited[way].rest(agentName)}</p>
+          <p>{SAVE.notInvited[way].rest(subject)}</p>
         </>
       )}
     </div>
@@ -208,7 +210,7 @@ export function SignIn({ journey }: { journey: JourneyActions }) {
   );
 }
 
-function Face({ way, state }: { way: Way; state: "idle" | "looking" | "known" }) {
+export function Face({ way, state }: { way: Way; state: "idle" | "looking" | "known" }) {
   return (
     <div className="j-signin-face" data-state={state}>
       {way === "faceId" ? (
