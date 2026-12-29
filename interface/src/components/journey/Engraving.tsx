@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, type PointerEvent } from "react";
 import {
   BAND_LINES,
   bandLines,
@@ -13,6 +13,7 @@ import {
   type Line,
 } from "@/lib/journey/mark";
 import { MOTION, easeOut, prefersStill } from "@/lib/journey/motion";
+import type { Chapter } from "@/lib/journey/steps";
 import { CourthouseShape } from "./icons";
 
 const WIDTH = 320;
@@ -149,20 +150,107 @@ export function SmallMark({ name, filled }: { name: string; filled: boolean }) {
   );
 }
 
-const HOUSE = houseLines().map(curveData);
+/** The rings of the large engraving, in two families that turn against each other. */
+const HOUSE = [0, 1].map((family) =>
+  houseLines()
+    .filter((_, i) => i % 2 === family)
+    .map(curveData),
+);
 
-/** The large engraving behind the card. It turns a notch with each screen. */
+function HouseRings() {
+  return HOUSE.map((rings, family) => (
+    <svg key={family} viewBox="-104 -104 208 208">
+      <g fill="none" stroke="currentColor" strokeWidth=".17">
+        {rings.map((d, i) => (
+          <path key={i} d={d} />
+        ))}
+      </g>
+    </svg>
+  ));
+}
+
+/**
+ * The large engraving behind the card. It turns a notch with each screen, and in between its two
+ * families of rings turn slowly against each other, so that the weave opens and closes. Each family
+ * is one picture that the browser turns as a whole: nothing is drawn again while it moves.
+ *
+ * `j-backdrop-light` is the same engraving in the colours of the foil, seen through a round window
+ * that follows the pointer (`lightBackdrop`), as on the card.
+ */
 export function Backdrop({ notch }: { notch: number }) {
+  const turned = { rotate: `${notch * 5}deg` };
   return (
     <div className="j-backdrop" aria-hidden="true">
-      <svg viewBox="-104 -104 208 208" style={{ rotate: `${notch * 5}deg` }}>
-        <g fill="none" stroke="currentColor" strokeWidth=".17">
-          {HOUSE.map((d, i) => (
-            <path key={i} d={d} />
-          ))}
-        </g>
-      </svg>
+      <div className="j-backdrop-rings" style={turned}>
+        <HouseRings />
+      </div>
+      <div className="j-backdrop-light">
+        <div>
+          <div className="j-backdrop-rings" style={turned}>
+            <HouseRings />
+          </div>
+        </div>
+      </div>
     </div>
+  );
+}
+
+/** Brings the light of the large engraving under the pointer. */
+export function lightBackdrop(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType !== "mouse") return;
+  const backdrop = event.currentTarget.querySelector<HTMLElement>(".j-backdrop");
+  const box = backdrop?.getBoundingClientRect();
+  if (!backdrop || !box || box.width === 0) return;
+  backdrop.style.setProperty("--light-x", `${(event.clientX - box.left).toFixed(0)}px`);
+  backdrop.style.setProperty("--light-y", `${(event.clientY - box.top).toFixed(0)}px`);
+}
+
+/** What each chapter leaves on the legal body, as three states of one mark: drawn, stamped, sealed. */
+const CHAPTER_LINES = ringLines("Novi").map((line) => pathData(line, true));
+const STAMPS = [45, 135, 225, 315];
+
+export function ChapterMark({ chapter, number }: { chapter: Chapter; number: number }) {
+  return (
+    <svg className="j-chapter-mark" data-chapter={chapter} viewBox="-104 -104 208 208" aria-hidden="true">
+      {chapter === "life" && <path d={EDGE} className="j-seal-disc" />}
+      <g className="j-chapter-ring">
+        {CHAPTER_LINES.filter((_, i) => chapter !== "build" || i % 2 === 0).map((d, i) => (
+          <path key={i} d={d} />
+        ))}
+      </g>
+      {chapter === "official" &&
+        STAMPS.map((turn) => (
+          <g key={turn} transform={`rotate(${turn}) translate(0 -80)`}>
+            <circle r="19" className="j-chapter-stamp" />
+            <path d="M-7.5 .5l5 5L7.5 -5" transform={`rotate(${-turn})`} className="j-chapter-tick" />
+          </g>
+        ))}
+      <text textAnchor="middle" dominantBaseline="central" y="3">
+        {number}
+      </text>
+    </svg>
+  );
+}
+
+/** The woven cord from one chapter to the next. */
+const CORD = (() => {
+  const wave = (turn: number) =>
+    `M${Array.from({ length: 161 }, (_, i) => {
+      const at = (i / 160) * 400;
+      return `${at.toFixed(1)} ${(8 + 5 * Math.sin((at / 25) * Math.PI + turn)).toFixed(2)}`;
+    }).join("L")}`;
+  return [0, 2.1, 4.2].map(wave);
+})();
+
+export function Cord() {
+  return (
+    <svg className="j-cord" viewBox="0 0 400 16" preserveAspectRatio="xMinYMid slice" aria-hidden="true">
+      <g fill="none" stroke="var(--engrave)">
+        {CORD.map((d) => (
+          <path key={d} d={d} />
+        ))}
+      </g>
+    </svg>
   );
 }
 

@@ -6,6 +6,7 @@
 import { filedNameOf } from "./company";
 import { CODE_LENGTH } from "./contact";
 import type { KitMaker } from "./kit";
+import { sampleAddresses } from "./sampleAddresses";
 import { sampleCharter } from "./sampleCharter";
 import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_SERVED, SAMPLE_WALLETS } from "./samples";
 import type { ApprovalStage, CheckReading, Founder, JourneyServer, OutsideCheck, PaymentReading } from "./server";
@@ -36,6 +37,8 @@ export type SampleControls = {
   setNextSignIn(how: SampleSignIn): void;
   setNextCheck(passes: boolean): void;
   setNextPayment(how: SamplePayment): void;
+  /** Whether the address service answers. */
+  setAddresses(answer: boolean): void;
   /** The World App or Stripe has finished with the founder. */
   checkAnswers(check: OutsideCheck): void;
   /** Stripe's payment page is finished, or closed. */
@@ -70,6 +73,8 @@ export function createSampleServer(
   let nextSignIn: SampleSignIn = "works";
   let nextCheckPasses = true;
   let nextPayment: SamplePayment = "works";
+  let addressesAnswer = true;
+  let suggested: ReturnType<typeof sampleAddresses> = [];
   const checks = new Map<OutsideCheck, CheckReading>();
   const payments = new Map<string, { method: PayMethod; reading: PaymentReading }>();
   const about = (founder: Partial<Founder>) => {
@@ -134,6 +139,18 @@ export function createSampleServer(
     async checkCode(_way, code) {
       await wait(400);
       return code.length === CODE_LENGTH && code === SAMPLE.code;
+    },
+    async suggestAddresses(typed, place) {
+      await wait(180);
+      if (!addressesAnswer) throw new Error("The address service does not answer.");
+      suggested = sampleAddresses(typed, place);
+      return suggested.map(({ suggestion }) => suggestion);
+    },
+    async readAddress(id) {
+      const found = suggested.find(({ suggestion }) => suggestion.id === id);
+      await wait(150);
+      if (!addressesAnswer || !found) throw new Error("The address service does not answer.");
+      return found.address;
     },
     async keepContact() {
       await wait(700);
@@ -237,6 +254,9 @@ export function createSampleServer(
     },
     setNextPayment(how) {
       nextPayment = how;
+    },
+    setAddresses(answer) {
+      addressesAnswer = answer;
     },
     checkAnswers(check) {
       if (checks.has(check)) checks.set(check, nextCheckPasses ? "passed" : "failed");

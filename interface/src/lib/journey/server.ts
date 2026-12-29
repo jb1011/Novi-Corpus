@@ -10,7 +10,7 @@
  * them do) and the founder's sign-in itself.
  */
 import type { ResidencePlace } from "@/lib/legalBody/residence";
-import type { CodeWay, ContactSent } from "./contact";
+import type { AddressSuggestion, CodeWay, ContactSent, PostalAddress } from "./contact";
 import type { Permissions } from "./permissions";
 import type { Account, FilingStage, JourneyState, PayMethod } from "./state";
 
@@ -83,6 +83,11 @@ export interface JourneyServer {
   sendCode(way: CodeWay, to: string): Promise<void>;
   /** Whether it is the code that was sent. */
   checkCode(way: CodeWay, code: string): Promise<boolean>;
+  /** Real addresses of one country that go on from what is typed. An address service answers, through
+   *  our server: it sees what is typed and not who types it. */
+  suggestAddresses(typed: string, place: ResidencePlace): Promise<readonly AddressSuggestion[]>;
+  /** The whole address behind a line of that list. */
+  readAddress(id: string): Promise<PostalAddress>;
   /** The address, and the Social Security number when it is given. Both codes come first. */
   keepContact(contact: ContactSent): Promise<void>;
   readFounder(): Promise<Founder>;

@@ -71,13 +71,21 @@ export const CARD = {
     company: "No company yet",
   },
   change: (line: string) => `Change: ${line}`,
-  /** One act in the list, with the comma or the stop after it. */
-  act: (act: ActKey, at: number, of: number) =>
-    `${at === 0 ? capital(ACT_WORDS[act]) : ACT_WORDS[act]}${at === of - 1 ? "." : ","}`,
+  act: (act: ActKey, at: number) => (at === 0 ? capital(ACT_WORDS[act]) : ACT_WORDS[act]),
+  /** After an act, when the acts do not all have the same limit. */
+  actLimit: (perAct: string, per30Days: string | null) =>
+    ` up to ${perAct}${per30Days === null ? "" : ` (${per30Days} over thirty days)`}`,
   limits: (perAct: string, per30Days: string | null, signed: boolean) =>
     `Up to ${perAct} US dollars per act${per30Days === null ? "" : `, ${per30Days} over thirty days`}. ` +
     (signed ? "Above that, with your signature." : "Nothing above that."),
-  ownLimits: "Each act has its own limit.",
+  unit: "In US dollars, per act.",
+  aboveAll: {
+    guardian_signature: "Above that, with your signature.",
+    not_allowed: "Nothing above that.",
+  } satisfies Record<Above, string>,
+  /** Some acts may go above their limit with the founder's signature, and the others may not. */
+  aboveSome: (acts: readonly ActKey[]) =>
+    `Above that, with your signature: ${acts.map((act) => ACT_WORDS[act]).join(", ")}. Nothing above the others.`,
   heavyAlone: (act: HeavyAct, amount: string) =>
     `${capital(HEAVY_WORDS[act])}, up to ${amount} US dollars per act.`,
   heavySigned: (acts: readonly HeavyAct[]) =>
@@ -205,7 +213,8 @@ export const QUESTIONS: Record<Screen, Question> = {
   },
   may: {
     title: ({ agent }) => `What may ${agentWord(agent)} do on its own?`,
-    line: () => "Nothing is chosen for you. Turn on what you want it to do.",
+    line: () =>
+      "Nothing is chosen for you. Turn on what you want it to do, and give each its own limit.",
   },
   save: {
     title: ({ agent }) => `Save ${agentWord(agent)}.`,
@@ -310,8 +319,8 @@ export const DOES = {
 
 export const MAY = {
   groups: {
-    work: { title: "Work and get paid", line: "" },
-    spend: { title: "Spend", line: "These also take a limit over thirty days." },
+    work: { title: "Work and get paid" },
+    spend: { title: "Spend" },
   },
   names: {
     provideServices: "Provide its services",
@@ -342,21 +351,28 @@ export const MAY = {
     transferProperty: "Give up or pledge what the company owns",
   } satisfies Record<ActKey | HeavyAct, string>,
   neededForInvoices: "Needed for invoices",
-  limits: "Its limits",
+  limitOf: (line: string) => `${line}: its limit`,
+  alone: "On its own",
   upTo: "Up to",
-  perAct: (more: boolean) => `US dollars per act, on its own${more ? "," : "."}`,
+  perAct: "US dollars per act",
   andUpTo: "and up to",
-  per30Days: "US dollars over thirty days, for what it spends.",
+  per30Days: "over thirty days",
   perActLabel: "US dollars per act",
   per30DaysLabel: "US dollars over thirty days",
-  linePerAct: "US dollars per act",
-  linePer30Days: "US dollars over thirty days",
   amount: "amount",
   aboveLead: "Above that",
   above: {
-    guardian_signature: "Your signature beside its own",
+    guardian_signature: "With your signature",
     not_allowed: "Not allowed",
   } satisfies Record<Above, string>,
+  repeat: (count: number) =>
+    count === 1 ? "Use the same limit for the other one" : `Use the same limit for the other ${count}`,
+  signs: {
+    title: "Sign",
+    line: (agent: string) =>
+      `${agentWordFirst(agent)} signs whatever you turn on, within its limit. Nothing else it signs counts for the company.`,
+    tag: "Comes with each act",
+  },
   usdc: "One USDC counts as one US dollar.",
   scale: {
     alone: "On its own",
@@ -372,14 +388,12 @@ export const MAY = {
     "You can narrow or remove any of this at any time. Allowing more later takes a new legal body.",
   declared:
     "These limits are declared: they are written on a record anyone can read. Nothing of Novi Corpus's stops the agent from going over them.",
-  shortLeaves:
-    "Left as they are: no employing, borrowing, guaranteeing or transferring property. It may deal with anyone, and there is no end date.",
-  openFull: "Set each line yourself",
-  fullLead: "The full form: every line on its own.",
-  backToShort: "Back to the short form",
-  forgets: "The short form has one limit for everything. It forgets what you set line by line.",
-  forget: "Use the short form",
-  stay: "Stay here",
+  rest: "Everything else",
+  restLeft:
+    "No employing, borrowing, guaranteeing or transferring property. It may deal with anyone, and there is no end date.",
+  restOpen: "Change these",
+  restClose: "Hide these",
+  restBack: "Put these back as they were",
   heavy: "Heavier acts",
   heavyLine: "Not allowed unless you say so here.",
   modes: {
@@ -602,6 +616,15 @@ export const REACH = {
     postalCode: "Postal code",
     place: "Country",
     placeChange: "Change the country",
+    search: "Start typing your address",
+    searchHint: "Street and number",
+    searching: "Looking",
+    none: "No address like this one. Type a little more, or fill it in yourself.",
+    silent: "The suggestions do not answer right now. Fill it in yourself.",
+    /** True of any service that suggests addresses: it has to see what is typed. */
+    privacy: "An address service suggests them. It sees only what you type here.",
+    byHand: "Fill it in yourself",
+    searchAgain: "Look it up instead",
   },
   taxNumber: {
     title: "Your Social Security number",
@@ -819,7 +842,7 @@ export const LOCKS = {
     phone: "Give your phone number.",
     phoneWrong: "Start with + and the country code, then the number.",
     phoneCode: "Type the code we sent to your phone.",
-    street: "Give your street and number.",
+    street: "Give your address: street and number first.",
     city: "Give your city.",
     postalCode: "Give your postal code.",
     place: "Choose your country.",
@@ -880,6 +903,10 @@ export const PREVIEW = {
   checks: "The next check",
   passes: "Passes",
   fails: "Fails",
+  addresses: "Address suggestions",
+  answer: "Answer",
+  silent: "Do not answer",
+  sampleAddresses: "Sample: these towns do not exist. Real addresses come once a service is chosen.",
   payment: "The next payment",
   payments: {
     works: "Goes through",

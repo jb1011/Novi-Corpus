@@ -1,178 +1,177 @@
+import { useId } from "react";
 import {
   ACT_GROUPS,
-  AMOUNT_MAX,
-  fullFromShort,
-  needsPer30Days,
-  needsPerAct,
+  amountIsWrong,
+  limitsToRepeat,
   permissionsProblem,
+  repeatLimits,
+  takesAmount,
+  takesThirtyDays,
   toggleAct,
-  wholeDollars,
   type Permissions,
   type PermissionsProblem,
 } from "@/lib/journey/permissions";
-import { groupDigits } from "@/lib/journey/card";
 import { MAY } from "@/lib/journey/words";
-import { ABOVE_VALUES } from "@/lib/legalBody/grantForm";
-import { ActSwitch, Amount, Reveal, Segments, useFocusNext } from "../fields";
-import { LockIcon, NarrowIcon, RecordIcon } from "../icons";
+import { ABOVE_VALUES, type ActKey, type ActLineState } from "@/lib/legalBody/grantForm";
+import { LineProblem } from "../LineProblem";
+import { ActSwitch, Amount, Reveal } from "../fields";
+import { LockIcon, NarrowIcon, PenIcon, RecordIcon, TickIcon } from "../icons";
 import { Question } from "../Question";
 import type { JourneyActions } from "../useJourney";
-import { FullForm } from "./FullForm";
+import { TheRest } from "./TheRest";
 
-export const ABOVE_OPTIONS = ABOVE_VALUES.map((value) => ({ value, label: MAY.above[value] }));
-
-/** An amount that is typed and wrong. One that is still missing is not an error. */
-export const isWrong = (typed: string): boolean => {
-  const amount = wholeDollars(typed);
-  return typed.trim() !== "" && (amount === null || amount > AMOUNT_MAX);
-};
-
+/** What the agent may do: each act, and under it, once it is on, its own limit. */
 export function MayScreen({ journey }: { journey: JourneyActions }) {
   const { permissions, agentName } = journey.state;
-  const [form, focusForm] = useFocusNext<HTMLDivElement>();
   const change = (value: Permissions) => journey.send({ type: "permissions", value });
-  /** One form gives way to the other: the founder starts at its top. */
-  function swap(value: Permissions) {
-    change(value);
-    focusForm();
-    requestAnimationFrame(() => form.current?.scrollIntoView({ block: "start" }));
-  }
+  const found = permissionsProblem(permissions);
+  const again = limitsToRepeat(permissions);
+  const setLine = (act: ActKey, more: Partial<ActLineState>) =>
+    change({
+      ...permissions,
+      acts: { ...permissions.acts, [act]: { ...permissions.acts[act], ...more } },
+    });
   return (
     <Question journey={journey}>
-      <div ref={form} tabIndex={-1}>
-        {permissions.full === null ? (
-          <ShortForm
-            permissions={permissions}
-            onChange={change}
-            onFull={() => swap({ ...permissions, full: fullFromShort(permissions) })}
-            agent={agentName}
-          />
-        ) : (
-          <FullForm
-            permissions={permissions}
-            full={permissions.full}
-            onChange={change}
-            onShort={() => swap({ ...permissions, full: null })}
-            agent={agentName}
-          />
-        )}
+      <div className="j-may j-appear">
+        {(["work", "spend"] as const).map((group) => (
+          <section key={group} className="j-acts" aria-label={MAY.groups[group].title}>
+            <h2>{MAY.groups[group].title}</h2>
+            {ACT_GROUPS[group].map((act, i) => {
+              const line = permissions.acts[act];
+              const problem = found?.line === act ? found.problem : null;
+              return (
+                <div key={act} className="j-act-line" data-on={line.allowed}>
+                  <ActSwitch
+                    on={line.allowed}
+                    title={MAY.names[act]}
+                    note={
+                      act === "receivePayment" && permissions.acts.issueInvoice.allowed
+                        ? MAY.neededForInvoices
+                        : MAY.notes[act]
+                    }
+                    onToggle={() => change(toggleAct(permissions, act))}
+                    first={
+                      problem === "invoicesNeedPayments" ||
+                      (found?.problem === "noAct" && group === "work" && i === 0)
+                    }
+                  />
+                  {takesAmount(act) && (
+                    <Reveal open={line.allowed}>
+                      <Limit
+                        act={act}
+                        line={line}
+                        problem={problem}
+                        onChange={(more) => setLine(act, more)}
+                      />
+                      <LineProblem permissions={permissions} line={act} />
+                      {again?.from === act && (
+                        <button
+                          type="button"
+                          className="j-quiet"
+                          onClick={() => change(repeatLimits(permissions, act))}
+                        >
+                          {MAY.repeat(again.to.length)}
+                        </button>
+                      )}
+                    </Reveal>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        ))}
+
+        <div className="j-signs">
+          <PenIcon />
+          <p>
+            <span className="j-act-name">{MAY.signs.title}</span>
+            <span className="j-act-note">{MAY.signs.line(agentName)}</span>
+          </p>
+          <span className="j-tag">{MAY.signs.tag}</span>
+        </div>
+
+        <TheRest permissions={permissions} onChange={change} />
+        <FinePrint agent={agentName} />
       </div>
     </Question>
   );
 }
 
-function ShortForm({
-  permissions,
+/** The limit of one act, as a picture that is filled in: on the left what the agent does alone, on
+ *  the right what is above it. */
+function Limit({
+  act,
+  line,
+  problem,
   onChange,
-  onFull,
-  agent,
 }: {
-  permissions: Permissions;
-  onChange: (permissions: Permissions) => void;
-  onFull: () => void;
-  agent: string;
+  act: ActKey;
+  line: ActLineState;
+  problem: PermissionsProblem | null;
+  onChange: (more: Partial<ActLineState>) => void;
 }) {
-  const problem = permissionsProblem(permissions)?.problem ?? null;
-  const first = (...problems: PermissionsProblem[]) => problem !== null && problems.includes(problem);
-  const spends = needsPer30Days(permissions);
+  const id = useId();
+  const name = MAY.names[act];
   return (
-    <div className="j-may j-appear">
-      <div className="j-acts">
-        {(["work", "spend"] as const).map((group) => (
-          <section key={group} aria-label={MAY.groups[group].title}>
-            <h2>{MAY.groups[group].title}</h2>
-            {ACT_GROUPS[group].map((act, i) => (
-              <ActSwitch
-                key={act}
-                on={permissions.acts[act]}
-                title={MAY.names[act]}
-                note={
-                  act === "receivePayment" && permissions.acts.issueInvoice
-                    ? MAY.neededForInvoices
-                    : MAY.notes[act]
-                }
-                onToggle={() => onChange(toggleAct(permissions, act))}
-                first={group === "work" && i === 0 && first("noAct", "invoicesNeedPayments")}
-              />
-            ))}
-            {MAY.groups[group].line && <p className="j-hint">{MAY.groups[group].line}</p>}
-          </section>
-        ))}
-      </div>
-
-      <Reveal open={needsPerAct(permissions)}>
-        <section className="j-limits" aria-label={MAY.limits}>
-          <p className="j-sentence">
+    <div className="j-limit" role="group" aria-label={MAY.limitOf(name)}>
+      <div>
+        <span className="j-label">{MAY.alone}</span>
+        <div className="j-limit-alone">
+          <p>
             {MAY.upTo}{" "}
             <Amount
-              label={MAY.perActLabel}
-              value={permissions.perAct}
-              onChange={(perAct) => onChange({ ...permissions, perAct })}
+              label={`${name}: ${MAY.perActLabel}`}
+              value={line.perAct}
+              onChange={(perAct) => onChange({ perAct })}
               placeholder={MAY.amount}
-              first={first("perAct", "tooMuch")}
-              invalid={isWrong(permissions.perAct)}
+              first={problem === "perAct" || problem === "tooMuch"}
+              invalid={amountIsWrong(line.perAct)}
             />{" "}
-            {MAY.perAct(spends)}
+            {MAY.perAct}
           </p>
-          <Reveal open={spends}>
-            <p className="j-sentence">
+          {takesThirtyDays(act) && (
+            <p>
               {MAY.andUpTo}{" "}
               <Amount
-                label={MAY.per30DaysLabel}
-                value={permissions.per30Days}
-                onChange={(per30Days) => onChange({ ...permissions, per30Days })}
+                label={`${name}: ${MAY.per30DaysLabel}`}
+                value={line.per30Days}
+                onChange={(per30Days) => onChange({ per30Days })}
                 placeholder={MAY.amount}
-                first={first("per30Days", "per30DaysBelowPerAct")}
-                invalid={isWrong(permissions.per30Days) || problem === "per30DaysBelowPerAct"}
+                first={problem === "per30Days" || problem === "per30DaysBelowPerAct"}
+                invalid={amountIsWrong(line.per30Days) || problem === "per30DaysBelowPerAct"}
               />{" "}
               {MAY.per30Days}
             </p>
-          </Reveal>
-          <div className="j-above">
-            <span>{MAY.aboveLead}</span>
-            <Segments
-              legend={MAY.aboveLead}
-              options={ABOVE_OPTIONS}
-              value={permissions.above}
-              onChange={(above) => onChange({ ...permissions, above })}
-              first={first("above")}
-            />
-          </div>
-          <Scale permissions={permissions} />
-          <p className="j-hint">{MAY.usdc}</p>
-        </section>
-      </Reveal>
-
-      <FinePrint agent={agent} />
-
-      <div className="j-other-form">
-        <p className="j-hint">{MAY.shortLeaves}</p>
-        <button type="button" className="j-quiet" onClick={onFull}>
-          {MAY.openFull}
-        </button>
+          )}
+        </div>
+      </div>
+      <div>
+        <span className="j-label" id={`${id}-above`}>
+          {MAY.aboveLead}
+        </span>
+        <div className="j-limit-above" role="radiogroup" aria-labelledby={`${id}-above`}>
+          {ABOVE_VALUES.map((value, i) => (
+            <label key={value} data-above={value} data-on={line.above === value}>
+              <input
+                type="radio"
+                name={id}
+                data-first={(problem === "above" && i === 0) || undefined}
+                checked={line.above === value}
+                onChange={() => onChange({ above: value })}
+              />
+              <span>{MAY.above[value]}</span>
+              {line.above === value && <TickIcon size={14} />}
+            </label>
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
-/** The limit as a picture: what the agent does alone, and what is above. It repeats the sentence. */
-function Scale({ permissions }: { permissions: Permissions }) {
-  const perAct = isWrong(permissions.perAct) ? null : wholeDollars(permissions.perAct);
-  return (
-    <div className="j-scale" aria-hidden="true" data-above={permissions.above || "open"}>
-      <span>
-        <strong>{MAY.scale.alone}</strong>
-        {perAct === null ? MAY.scale.blank : MAY.scale.upTo(groupDigits(perAct))}
-      </span>
-      <span key={permissions.above}>
-        <strong>{MAY.scale[permissions.above || "open"]}</strong>
-      </span>
-    </div>
-  );
-}
-
-/** The three things that are true whatever the founder chooses. */
-export function FinePrint({ agent }: { agent: string }) {
+/** The things that are true whatever the founder chooses. */
+function FinePrint({ agent }: { agent: string }) {
   return (
     <ul className="j-fine">
       <li>
@@ -185,7 +184,9 @@ export function FinePrint({ agent }: { agent: string }) {
       </li>
       <li>
         <RecordIcon />
-        {MAY.declared}
+        <span>
+          {MAY.declared} {MAY.usdc}
+        </span>
       </li>
     </ul>
   );

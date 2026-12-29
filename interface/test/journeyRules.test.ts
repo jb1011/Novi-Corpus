@@ -1,6 +1,6 @@
 /** The rules of what the agent may do, and of the company's names and purpose. */
 import { describe, expect, test } from "vitest";
-import { ACT_LINES, type GrantFormState } from "@/lib/legalBody/grantForm";
+import type { ActKey, ActLineState, GrantFormState } from "@/lib/legalBody/grantForm";
 import {
   NAME_MAX,
   PURPOSE_MAX,
@@ -10,39 +10,48 @@ import {
 } from "@/lib/journey/company";
 import {
   actsOn,
-  emptyPermissions,
   calendarDay,
-  fullFromShort,
-  fullSaysMore,
+  emptyPermissions,
   grantJson,
-  grantProblems,
+  leaveRest,
+  limitsToRepeat,
   permissionsProblem,
+  permissionsProblems,
+  repeatLimits,
+  restIsLeft,
   sharedLimits,
-  toggleLine,
   toggleAct,
   wholeDollars,
   type Permissions,
 } from "@/lib/journey/permissions";
 import { samplePermissions } from "@/lib/journey/samples";
 
-const problemOf = (permissions: Permissions) => permissionsProblem(permissions)?.problem ?? null;
-const having = (...acts: (typeof ACT_LINES)[number]["key"][]): Permissions =>
-  acts.reduce(toggleAct, emptyPermissions());
+const TODAY = "2026-12-29";
+const problemOf = (permissions: Permissions) => permissionsProblem(permissions, TODAY)?.problem ?? null;
+const having = (...acts: ActKey[]): Permissions => acts.reduce(toggleAct, emptyPermissions());
+const giving = (permissions: Permissions, act: ActKey, more: Partial<ActLineState>): Permissions => ({
+  ...permissions,
+  acts: { ...permissions.acts, [act]: { ...permissions.acts[act], ...more } },
+});
 
 describe("what the agent may do", () => {
   test("starts with nothing switched on and nothing filled in", () => {
     const empty = emptyPermissions();
     expect(actsOn(empty)).toEqual([]);
-    expect([empty.perAct, empty.per30Days, empty.above]).toEqual(["", "", ""]);
-    expect(problemOf(empty)).toBe("noAct");
+    for (const line of Object.values(empty.acts))
+      expect(line).toEqual({ allowed: false, perAct: "", per30Days: "", above: "" });
+    expect(permissionsProblems(empty, TODAY)).toEqual([{ problem: "noAct", line: null }]);
+    expect(JSON.stringify(grantJson(empty))).not.toMatch(/perAct|per30Days/);
   });
 
   test("invoices bring payments with them, and leave with them", () => {
     const invoices = having("issueInvoice");
     expect(actsOn(invoices)).toEqual(["issueInvoice", "receivePayment"]);
     expect(actsOn(toggleAct(invoices, "receivePayment"))).toEqual([]);
-    const forced = { ...invoices, acts: { ...invoices.acts, receivePayment: false } };
-    expect(problemOf(forced)).toBe("invoicesNeedPayments");
+    const whole = giving(invoices, "issueInvoice", { perAct: "500", above: "not_allowed" });
+    expect(permissionsProblems(giving(whole, "receivePayment", { allowed: false }), TODAY)).toEqual([
+      { problem: "invoicesNeedPayments", line: "receivePayment" },
+    ]);
   });
 
   test("receiving payments alone needs no amount", () => {
@@ -52,19 +61,35 @@ describe("what the agent may do", () => {
   test("every other act needs an amount per act and a choice above it", () => {
     const jobs = having("acceptEngagement");
     expect(problemOf(jobs)).toBe("perAct");
-    expect(problemOf({ ...jobs, perAct: "500" })).toBe("above");
-    expect(problemOf({ ...jobs, perAct: "500", above: "not_allowed" })).toBeNull();
+    const amount = giving(jobs, "acceptEngagement", { perAct: "500" });
+    expect(problemOf(amount)).toBe("above");
+    expect(problemOf(giving(amount, "acceptEngagement", { above: "not_allowed" }))).toBeNull();
   });
 
   test.each(["buy", "pay", "engageContractor"] as const)(
     "%s also needs thirty days, never below one act",
     (act) => {
-      const spend = { ...having(act), perAct: "500", above: "guardian_signature" as const };
+      const spend = giving(having(act), act, { perAct: "500", above: "guardian_signature" });
       expect(problemOf(spend)).toBe("per30Days");
-      expect(problemOf({ ...spend, per30Days: "499" })).toBe("per30DaysBelowPerAct");
-      expect(problemOf({ ...spend, per30Days: "500" })).toBeNull();
+      expect(problemOf(giving(spend, act, { per30Days: "499" }))).toBe("per30DaysBelowPerAct");
+      expect(problemOf(giving(spend, act, { per30Days: "500" }))).toBeNull();
     },
   );
+
+  test("each act has its own amount: one says nothing about another", () => {
+    const both = giving(having("issueInvoice", "pay"), "issueInvoice", {
+      perAct: "5,000",
+      above: "guardian_signature",
+    });
+    expect(permissionsProblems(both, TODAY)).toEqual([{ problem: "perAct", line: "pay" }]);
+    const whole = giving(both, "pay", { perAct: "200", per30Days: "20 000", above: "not_allowed" });
+    expect(grantJson(whole).acts).toMatchObject({
+      issueInvoice: { allowed: true, perAct: 5000, above: "guardian_signature" },
+      receivePayment: { allowed: true },
+      pay: { allowed: true, perAct: 200, per30Days: 20000, above: "not_allowed" },
+      buy: { allowed: false },
+    });
+  });
 
   test("an amount is a whole number of dollars", () => {
     for (const [typed, read] of [
@@ -85,58 +110,84 @@ describe("what the agent may do", () => {
   });
 
   test("a limit has a most", () => {
-    const jobs = { ...having("acceptEngagement"), above: "not_allowed" as const };
-    expect(problemOf({ ...jobs, perAct: "1,000,000,000" })).toBeNull();
-    expect(problemOf({ ...jobs, perAct: "1000000001" })).toBe("tooMuch");
+    const jobs = giving(having("acceptEngagement"), "acceptEngagement", { above: "not_allowed" });
+    expect(problemOf(giving(jobs, "acceptEngagement", { perAct: "1,000,000,000" }))).toBeNull();
+    expect(problemOf(giving(jobs, "acceptEngagement", { perAct: "1000000001" }))).toBe("tooMuch");
   });
 
-  test("the preview's sample follows the rules", () => {
+  test("the preview's sample follows the rules, with amounts that differ", () => {
     expect(problemOf(samplePermissions())).toBeNull();
+    expect(sharedLimits(samplePermissions())).toBeNull();
   });
 });
 
-describe("the full form", () => {
-  const short = samplePermissions();
-  const full = fullFromShort(short);
-  const TODAY = "2026-12-29";
-  const problems = (more: Partial<GrantFormState>) => grantProblems({ ...full, ...more }, TODAY);
+describe("the same limit for the other acts", () => {
+  const on = having("provideServices", "issueInvoice", "buy");
+  const first = giving(on, "provideServices", { perAct: "500", above: "guardian_signature" });
 
-  test("opens as what the short form stands for, so nothing changes by opening it", () => {
-    expect(problems({})).toEqual([]);
-    expect([full.counterparties, full.ends]).toEqual(["anyone", "none"]);
-    expect(Object.values(full.heavyActs).every(({ mode }) => mode === "not_allowed")).toBe(true);
-    expect(grantJson({ ...short, full })).toEqual(grantJson(short));
-    expect(fullSaysMore({ ...short, full })).toBe(false);
-    expect(fullSaysMore({ ...short, full: { ...full, ends: "" } })).toBe(true);
+  test("is offered once one limit is whole and another act has none", () => {
+    expect(limitsToRepeat(on)).toBeNull();
+    expect(limitsToRepeat(giving(on, "provideServices", { perAct: "500" }))).toBeNull();
+    expect(limitsToRepeat(first)).toEqual({ from: "provideServices", to: ["issueInvoice", "buy"] });
   });
 
-  test("opened with nothing chosen, it has nothing switched on and no amount", () => {
-    const empty = fullFromShort(emptyPermissions());
-    expect(grantProblems(empty, TODAY)).toEqual([{ problem: "noAct", line: null }]);
-    expect(JSON.stringify(grantJson(emptyPermissions()))).not.toMatch(/perAct|per30Days/);
+  test("gives what the founder typed, and never writes over what they typed elsewhere", () => {
+    const started = giving(first, "issueInvoice", { perAct: "9000" });
+    const repeated = repeatLimits(started, "provideServices");
+    expect(repeated.acts.issueInvoice).toEqual(started.acts.issueInvoice);
+    expect(repeated.acts.buy).toMatchObject({ perAct: "500", above: "guardian_signature" });
+    // Nobody typed an amount over thirty days, so it is still asked for.
+    expect(repeated.acts.buy.per30Days).toBe("");
+    expect(repeated.acts.pay).toEqual(emptyPermissions().acts.pay);
+    expect(limitsToRepeat(repeated)).toBeNull();
   });
 
-  test("the grant is sent as the server takes it", () => {
-    const typed = { ...short, perAct: "1,500", per30Days: "20 000" };
-    const grant = grantJson({
-      ...typed,
-      full: { ...fullFromShort(typed), ends: "date", endsOn: "2027-6-3" },
+  test("an amount over thirty days goes to the acts that spend, and only there", () => {
+    const spend = giving(having("buy", "pay", "acceptEngagement"), "buy", {
+      perAct: "300",
+      per30Days: "2000",
+      above: "not_allowed",
     });
-    expect(grant.endsOn).toBe("2027-06-03");
-    expect(grant.acts).toMatchObject({
-      buy: { allowed: true, perAct: 1500, per30Days: 20000, above: "guardian_signature" },
-      receivePayment: { allowed: true },
-      pay: { allowed: false },
-    });
+    const repeated = repeatLimits(spend, "buy");
+    expect(repeated.acts.pay.per30Days).toBe("2000");
+    expect(repeated.acts.acceptEngagement.per30Days).toBe("");
+    expect(permissionsProblems(repeated, TODAY)).toEqual([]);
   });
 
-  test("says which line is wrong, one problem a line, in the order of the form", () => {
+  test("one sentence holds for all the acts only when they all have the same limit", () => {
+    const same = repeatLimits(first, "provideServices");
+    const whole = giving(same, "buy", { per30Days: "2000" });
+    expect(sharedLimits(whole)).toEqual({
+      perAct: 500,
+      per30Days: 2000,
+      above: "guardian_signature",
+    });
+    expect(sharedLimits(giving(whole, "buy", { above: "not_allowed" }))).toBeNull();
+  });
+});
+
+describe("everything else", () => {
+  const sample = samplePermissions();
+  const problems = (more: Partial<GrantFormState>) =>
+    permissionsProblems({ ...sample, ...more }, TODAY);
+
+  test("stands as the screen says it does, until the founder changes it", () => {
+    const empty = emptyPermissions();
+    expect([empty.counterparties, empty.ends]).toEqual(["anyone", "none"]);
+    expect(Object.values(empty.heavyActs).every(({ mode }) => mode === "not_allowed")).toBe(true);
+    expect(restIsLeft(sample)).toBe(true);
+    const changed: Permissions = { ...sample, counterparties: "active_legal_body" };
+    expect(restIsLeft(changed)).toBe(false);
+    expect(leaveRest(changed)).toEqual(sample);
+  });
+
+  test("says which line is wrong, one problem a line, in the order of the screen", () => {
     const acts = {
-      ...full.acts,
-      provideServices: { ...full.acts.provideServices, above: "" as const },
-      buy: { ...full.acts.buy, per30Days: "10" },
+      ...sample.acts,
+      provideServices: { ...sample.acts.provideServices, above: "" as const },
+      buy: { ...sample.acts.buy, per30Days: "10" },
     };
-    const heavyActs = { ...full.heavyActs, borrow: { mode: "alone" as const, perAct: "" } };
+    const heavyActs = { ...sample.heavyActs, borrow: { mode: "alone" as const, perAct: "" } };
     expect(problems({ acts, heavyActs, counterparties: "", ends: "" })).toEqual([
       { problem: "above", line: "provideServices" },
       { problem: "per30DaysBelowPerAct", line: "buy" },
@@ -147,12 +198,12 @@ describe("the full form", () => {
   });
 
   test("a heavier act alone is enough", () => {
-    const none = fullFromShort(emptyPermissions());
-    const heavyActs = { ...none.heavyActs, employ: { mode: "guardian_signature" as const, perAct: "" } };
-    expect(grantProblems({ ...none, heavyActs }, TODAY)).toEqual([]);
+    const none = emptyPermissions();
+    const employ = { mode: "guardian_signature" as const, perAct: "" };
+    expect(problemOf({ ...none, heavyActs: { ...none.heavyActs, employ } })).toBeNull();
   });
 
-  test("the last day exists, and comes after today", () => {
+  test("the last day exists, comes after today, and is sent as a calendar day", () => {
     const ends = (endsOn: string) => problems({ ends: "date", endsOn })[0]?.problem ?? null;
     expect(ends("2027-6-30")).toBeNull();
     expect(ends("2026-12-30")).toBeNull();
@@ -160,19 +211,7 @@ describe("the full form", () => {
     for (const typed of ["", "--", "2027-2-30", "2027-13-1", "27-1-1", "2027-1-"])
       expect(ends(typed), typed).toBe("endsOn");
     expect(calendarDay("2028-2-29")).toBe("2028-02-29");
-  });
-
-  test("invoices bring payments with them here too", () => {
-    const none = fullFromShort(emptyPermissions());
-    const invoices = toggleLine(none, "issueInvoice");
-    expect(invoices.acts.receivePayment.allowed).toBe(true);
-    expect(toggleLine(invoices, "receivePayment").acts.issueInvoice.allowed).toBe(false);
-  });
-
-  test("one sentence holds for all the acts only when they all have the same limits", () => {
-    expect(sharedLimits(full)).toEqual({ perAct: 500, per30Days: 2000, above: "guardian_signature" });
-    const other = { ...full.acts, buy: { ...full.acts.buy, above: "not_allowed" as const } };
-    expect(sharedLimits({ ...full, acts: other })).toBeNull();
+    expect(grantJson({ ...sample, ends: "date", endsOn: "2027-6-3" }).endsOn).toBe("2027-06-03");
   });
 });
 

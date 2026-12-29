@@ -126,7 +126,9 @@ describe("where the founder can be reached", () => {
     expect(says(whole, "phone")).toBeUndefined();
   });
 
-  test("an address needs its street, city, postal code and country, one reason at a time", () => {
+  test("an address needs its country, street, city and postal code, one reason at a time", () => {
+    // The country comes first: the addresses that are suggested are those of one country.
+    expect(stopProblem({ ...whole, address: { ...whole.address, place: null } }, "address")?.field).toBe("place");
     expect(stopProblem(whole, "address")?.field).toBe("street");
     expect(stopProblem(at({ city: " " }), "address")?.field).toBe("city");
     expect(stopProblem(at({ postalCode: "" }), "address")?.field).toBe("postalCode");
@@ -242,7 +244,7 @@ describe("the review", () => {
     const html = drawn("review");
     for (const says of [
       SAMPLE.agentDoes,
-      "5 things allowed, up to 500 US dollars per act",
+      "5 things allowed, each with its own limit",
       "Atlas Freight DAO LLC",
       SAMPLE.companyIndustry,
       REVIEW.kit,
@@ -289,7 +291,8 @@ describe("the review", () => {
     const text = sampleCharter(draftOf(journeyAt("review")));
     expect(text.split("\n")[0]).toMatch(/^Sample text.*not the Charter.*binds nobody/);
     expect(text).toContain(`Its name: ${SAMPLE.agentName}`);
-    expect(text).toContain("500 US dollars per act");
+    expect(text).toContain("- Send invoices up to 5,000\n");
+    expect(text).toContain("- Buy up to 300 (2,000 over thirty days)\n");
   });
 });
 

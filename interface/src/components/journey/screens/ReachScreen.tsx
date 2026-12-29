@@ -19,7 +19,9 @@ import {
 import { CHECKS } from "@/lib/journey/state";
 import { CARD, LOCKS, NAV, PREVIEW, REACH } from "@/lib/journey/words";
 import { SAMPLE } from "@/lib/journey/samples";
+import type { JourneyServer } from "@/lib/journey/server";
 import { placeInWords } from "@/lib/legalBody/residence";
+import { AddressSearch } from "../AddressSearch";
 import { BigStamp, Facts, PlacePicker } from "../checks";
 import { useFocusNext } from "../fields";
 import { TickIcon } from "../icons";
@@ -152,8 +154,12 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
       : { label: REACH.confirm, lock, run: keep };
   }
 
+  /** Two changes in one click both count. */
   const setAddress = (more: Partial<PostalAddress>) =>
-    setContact({ ...contact, address: { ...contact.address, ...more } });
+    setContact((now) => ({
+      ...now,
+      address: { ...now.address, place: contact.address.place, ...more },
+    }));
   const isFirst = (of: ContactField) => problem?.field === of;
 
   return (
@@ -209,6 +215,7 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
                     )}
                     {stop === "address" && (
                       <AddressStop
+                        server={server}
                         address={contact.address}
                         isFirst={isFirst}
                         field={field}
@@ -219,11 +226,13 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
                           setPlaceOpen(false);
                           setStateOpen(false);
                           setAddress({ place });
+                          focusField();
                         }}
                         onOpenPlace={() => {
                           setPlaceOpen(true);
                           setAddress({ place: null });
                         }}
+                        focusField={focusField}
                       />
                     )}
                     {stop === "taxNumber" && (
@@ -390,6 +399,7 @@ function CodeStop({
 }
 
 function AddressStop({
+  server,
   address,
   isFirst,
   field,
@@ -398,7 +408,9 @@ function AddressStop({
   onStateOpen,
   onPlace,
   onOpenPlace,
+  focusField,
 }: {
+  server: JourneyServer;
   address: PostalAddress;
   isFirst: (field: ContactField) => boolean;
   field: RefObject<HTMLInputElement | null>;
@@ -407,21 +419,20 @@ function AddressStop({
   onStateOpen: (open: boolean) => void;
   onPlace: (place: PostalAddress["place"]) => void;
   onOpenPlace: () => void;
+  focusField: () => void;
 }) {
   const A = REACH.address;
   const inStates = stateOpen || address.place?.country === "USA";
+  /** The address is looked up first. Its fields are there once it is found, or once the founder
+   *  prefers to write it. */
+  const [way, setWay] = useState<"search" | "found" | "hand">(address.street === "" ? "search" : "hand");
+  const search = () => {
+    onType({ street: "", more: "", city: "", area: "", postalCode: "" });
+    setWay("search");
+  };
   return (
     <>
       <p className="j-hint">{A.note}</p>
-      <div className="j-address-lines">
-        <Line wide label={A.street} value={address.street} autoComplete="address-line1" first={isFirst("street")} field={field} onChange={(street) => onType({ street })} />
-        <Line wide label={A.more} value={address.more} autoComplete="address-line2" first={false} onChange={(more) => onType({ more })} />
-        <Line label={A.city} value={address.city} autoComplete="address-level2" first={isFirst("city")} onChange={(city) => onType({ city })} />
-        <Line label={A.postalCode} value={address.postalCode} autoComplete="postal-code" first={isFirst("postalCode")} onChange={(postalCode) => onType({ postalCode })} />
-        {!inStates && (
-          <Line wide label={A.area} value={address.area} autoComplete="address-level1" first={false} onChange={(area) => onType({ area })} />
-        )}
-      </div>
       {address.place === null ? (
         <PlacePicker
           label={A.place}
@@ -433,10 +444,57 @@ function AddressStop({
       ) : (
         <p className="j-chosen">
           <strong>{placeInWords(address.place.country, address.place.region)}</strong>
-          <button type="button" className="j-quiet" onClick={onOpenPlace}>
+          <button
+            type="button"
+            className="j-quiet"
+            onClick={() => {
+              // An address found in one country is not one in another.
+              if (way === "found") search();
+              onOpenPlace();
+            }}
+          >
             {A.placeChange}
           </button>
         </p>
+      )}
+      {way === "search" && address.place !== null && (
+        <AddressSearch
+          server={server}
+          place={address.place}
+          field={field}
+          onChoose={(found) => {
+            onType(found);
+            setWay("found");
+          }}
+          onByHand={(street) => {
+            onType({ street });
+            setWay("hand");
+            focusField();
+          }}
+        />
+      )}
+      {way !== "search" && (
+        <>
+          <div className="j-address-lines">
+            <Line wide label={A.street} value={address.street} autoComplete="address-line1" first={isFirst("street")} field={field} onChange={(street) => onType({ street })} />
+            <Line wide label={A.more} value={address.more} autoComplete="address-line2" first={false} onChange={(more) => onType({ more })} />
+            <Line label={A.city} value={address.city} autoComplete="address-level2" first={isFirst("city")} onChange={(city) => onType({ city })} />
+            <Line label={A.postalCode} value={address.postalCode} autoComplete="postal-code" first={isFirst("postalCode")} onChange={(postalCode) => onType({ postalCode })} />
+            {!inStates && (
+              <Line wide label={A.area} value={address.area} autoComplete="address-level1" first={false} onChange={(area) => onType({ area })} />
+            )}
+          </div>
+          <button
+            type="button"
+            className="j-quiet"
+            onClick={() => {
+              search();
+              focusField();
+            }}
+          >
+            {A.searchAgain}
+          </button>
+        </>
       )}
     </>
   );

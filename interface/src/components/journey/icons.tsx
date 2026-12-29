@@ -67,6 +67,15 @@ export function NarrowIcon({ size = 18 }: { size?: number }) {
   );
 }
 
+/** A pen over a line: a signature. */
+export function PenIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M5 15.5L15.6 4.9a1.9 1.9 0 0 1 2.7 0l.8.8a1.9 1.9 0 0 1 0 2.7L8.5 19H5zM13.4 7.1l3.5 3.5M12 20.5h8" />
+    </Icon>
+  );
+}
+
 /** A page anyone can read. */
 export function RecordIcon({ size = 18 }: { size?: number }) {
   return (

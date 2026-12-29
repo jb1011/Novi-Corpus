@@ -8,18 +8,15 @@ import {
   type JourneyState,
   type Screen,
 } from "./state";
-import {
-  HEAVY_ACTS,
-  type ActKey,
-  type GrantFormState,
-} from "@/lib/legalBody/grantForm";
+import { HEAVY_ACTS, type ActKey } from "@/lib/legalBody/grantForm";
 import {
   actsOn,
   calendarDay,
-  grantOf,
-  grantProblems,
-  needsPerAct,
+  limitIsWhole,
+  permissionsProblem,
   sharedLimits,
+  takesAmount,
+  takesThirtyDays,
   wholeDollars,
   type Permissions,
 } from "./permissions";
@@ -33,8 +30,8 @@ export type Card = {
   /** The name typed, or null while there is none. */
   name: string | null;
   does: string | null;
-  /** The acts that are on, and the sentences about them. */
-  may: { acts: ActKey[]; terms: string[] } | null;
+  /** The acts that are on, each with its own limit when they differ, and the sentences about them. */
+  may: { acts: { act: ActKey; says: string; limit: string }[]; terms: string[] } | null;
   company: { name: string; number: string | null } | null;
   checks: { check: CheckKey; passed: boolean }[];
   guardian: string;
@@ -100,57 +97,82 @@ export function dayInWords(day: string): string {
 
 const amount = (typed: string): string => groupDigits(wholeDollars(typed)!);
 
-/** The sentences under the acts. While an amount or a choice is still missing there are none: half
- *  a limit is no limit. */
-function termsOf(permissions: Permissions, grant: GrantFormState): string[] {
-  if (grantProblems(grant).length > 0) return [];
+/** The limit after an act, once it is whole: half a limit is no limit. */
+function limitOf(permissions: Permissions, act: ActKey): string {
+  if (!limitIsWhole(permissions, act)) return "";
+  const { perAct, per30Days } = permissions.acts[act];
+  return CARD.actLimit(amount(perAct), takesThirtyDays(act) ? amount(per30Days) : null);
+}
+
+/** The sentences under the acts: what holds for all of them, and what the founder changed in the
+ *  rest. While anything is missing or wrong there are none. */
+function termsOf(permissions: Permissions): string[] {
+  if (permissionsProblem(permissions) !== null) return [];
   const terms: string[] = [];
-  if (needsPerAct(permissions)) {
-    const shared = sharedLimits(grant);
+  const limited = actsOn(permissions).filter(takesAmount);
+  const shared = sharedLimits(permissions);
+  if (shared !== null)
     terms.push(
-      shared === null
-        ? CARD.ownLimits
-        : CARD.limits(
-            groupDigits(shared.perAct),
-            shared.per30Days === null ? null : groupDigits(shared.per30Days),
-            shared.above === "guardian_signature",
-          ),
+      CARD.limits(
+        groupDigits(shared.perAct),
+        shared.per30Days === null ? null : groupDigits(shared.per30Days),
+        shared.above === "guardian_signature",
+      ),
+    );
+  else if (limited.length > 0) {
+    const signed = limited.filter((act) => permissions.acts[act].above === "guardian_signature");
+    terms.push(
+      CARD.unit,
+      signed.length === limited.length
+        ? CARD.aboveAll.guardian_signature
+        : signed.length === 0
+          ? CARD.aboveAll.not_allowed
+          : CARD.aboveSome(signed),
     );
   }
   for (const act of HEAVY_ACTS)
-    if (grant.heavyActs[act].mode === "alone")
-      terms.push(CARD.heavyAlone(act, amount(grant.heavyActs[act].perAct)));
-  const signed = HEAVY_ACTS.filter((act) => grant.heavyActs[act].mode === "guardian_signature");
-  if (signed.length > 0) terms.push(CARD.heavySigned(signed));
-  if (grant.counterparties === "active_legal_body") terms.push(CARD.onlyLegalBodies);
-  if (grant.ends === "date") terms.push(CARD.until(dayInWords(calendarDay(grant.endsOn)!)));
+    if (permissions.heavyActs[act].mode === "alone")
+      terms.push(CARD.heavyAlone(act, amount(permissions.heavyActs[act].perAct)));
+  const beside = HEAVY_ACTS.filter((act) => permissions.heavyActs[act].mode === "guardian_signature");
+  if (beside.length > 0) terms.push(CARD.heavySigned(beside));
+  if (permissions.counterparties === "active_legal_body") terms.push(CARD.onlyLegalBodies);
+  if (permissions.ends === "date")
+    terms.push(CARD.until(dayInWords(calendarDay(permissions.endsOn)!)));
   return terms;
 }
 
 export function mayOf(permissions: Permissions): Card["may"] {
-  const acts = actsOn(permissions);
-  const terms = termsOf(permissions, grantOf(permissions));
+  const oneForAll = sharedLimits(permissions) !== null;
+  const acts = actsOn(permissions).map((act, i) => ({
+    act,
+    says: CARD.act(act, i),
+    limit: oneForAll ? "" : limitOf(permissions, act),
+  }));
+  const terms = termsOf(permissions);
   return acts.length === 0 && terms.length === 0 ? null : { acts, terms };
 }
 
-/** What the agent may do, in one line: "5 things allowed, up to 500 US dollars per act". */
+/** What the agent may do, in one line: "5 things allowed, each with its own limit". */
 export function mayInShort(permissions: Permissions): string {
-  const grant = grantOf(permissions);
-  const heavy = HEAVY_ACTS.filter((act) => grant.heavyActs[act].mode !== "not_allowed");
-  const shared = sharedLimits(grant);
-  const limits = !needsPerAct(permissions)
+  const acts = actsOn(permissions);
+  const heavy = HEAVY_ACTS.filter((act) => permissions.heavyActs[act].mode !== "not_allowed");
+  const shared = sharedLimits(permissions);
+  const limits = !acts.some(takesAmount)
     ? ""
     : shared === null
       ? BUILT.mayOwn
       : BUILT.mayUpTo(groupDigits(shared.perAct));
-  return `${BUILT.mayCount(actsOn(permissions).length + heavy.length)}${limits}`;
+  return `${BUILT.mayCount(acts.length + heavy.length)}${limits}`;
 }
 
 /** The same as one text. */
 export const mayText = (may: Card["may"]): string =>
   may === null
     ? ""
-    : [...may.acts.map((act, i) => CARD.act(act, i, may.acts.length)), ...may.terms].join(" ");
+    : [
+        ...may.acts.map(({ says, limit }, i) => says + limit + (i === may.acts.length - 1 ? "." : ",")),
+        ...may.terms,
+      ].join(" ");
 
 export function cardOf(state: JourneyState): Card {
   const passed = CHECKS.filter((check) => state.checks[check] === "passed").length;

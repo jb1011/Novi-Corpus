@@ -51,19 +51,22 @@ export const SAMPLE = {
 
 export function samplePermissions(): Permissions {
   const permissions = emptyPermissions();
+  const line = (perAct: string, per30Days = "") => ({
+    allowed: true,
+    perAct,
+    per30Days,
+    above: "guardian_signature" as const,
+  });
   return {
     ...permissions,
     acts: {
       ...permissions.acts,
-      provideServices: true,
-      acceptEngagement: true,
-      issueInvoice: true,
-      receivePayment: true,
-      buy: true,
+      provideServices: line("1000"),
+      acceptEngagement: line("1000"),
+      issueInvoice: line("5000"),
+      receivePayment: { allowed: true, perAct: "", per30Days: "", above: "" },
+      buy: line("300", "2000"),
     },
-    perAct: "500",
-    per30Days: "2000",
-    above: "guardian_signature",
   };
 }
 

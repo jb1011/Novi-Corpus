@@ -11,8 +11,6 @@ import {
   COUNTERPARTY_VALUES,
   HEAVY_ACTS,
   HEAVY_MODES,
-  emptyGrantFormState,
-  type GrantFormState,
 } from "@/lib/legalBody/grantForm";
 import { emptyPermissions, type Permissions } from "./permissions";
 import {
@@ -27,7 +25,7 @@ import {
 import { landing } from "./steps";
 
 export const STORAGE_NAME = "novi-journey-preview";
-const VERSION = 3;
+const VERSION = 4;
 
 export const KEPT = [
   "screen",
@@ -69,43 +67,27 @@ const isFlag = (v: unknown): v is boolean => typeof v === "boolean";
 const oneOf = <T extends string>(values: readonly T[], v: unknown): v is T =>
   values.some((value) => value === v);
 
+/** What the agent may do as it was left, half typed or not, or null when it is not that. */
 function readPermissions(v: unknown): Permissions | null {
-  if (!isFields(v) || !isFields(v.acts)) return null;
+  if (!isFields(v) || !isFields(v.acts) || !isFields(v.heavyActs)) return null;
   const permissions = emptyPermissions();
   for (const { key } of ACT_LINES) {
-    const on = v.acts[key];
-    if (!isFlag(on)) return null;
-    permissions.acts[key] = on;
-  }
-  const { perAct, per30Days, above } = v;
-  if (!isText(perAct) || !isText(per30Days)) return null;
-  if (above !== "" && !oneOf(ABOVE_VALUES, above)) return null;
-  const full = v.full === null ? null : readFull(v.full);
-  if (full === undefined) return null;
-  return { ...permissions, perAct, per30Days, above, full };
-}
-
-/** The full form as it was left, or undefined when it is not one. */
-function readFull(v: unknown): GrantFormState | undefined {
-  if (!isFields(v) || !isFields(v.acts) || !isFields(v.heavyActs)) return undefined;
-  const grant = emptyGrantFormState();
-  for (const { key } of ACT_LINES) {
     const line = v.acts[key];
-    if (!isFields(line)) return undefined;
+    if (!isFields(line)) return null;
     const { allowed, perAct, per30Days, above } = line;
-    if (!isFlag(allowed) || !isText(perAct) || !isText(per30Days)) return undefined;
-    if (above !== "" && !oneOf(ABOVE_VALUES, above)) return undefined;
-    grant.acts[key] = { allowed, perAct, per30Days, above };
+    if (!isFlag(allowed) || !isText(perAct) || !isText(per30Days)) return null;
+    if (above !== "" && !oneOf(ABOVE_VALUES, above)) return null;
+    permissions.acts[key] = { allowed, perAct, per30Days, above };
   }
   for (const act of HEAVY_ACTS) {
     const line = v.heavyActs[act];
-    if (!isFields(line) || !oneOf(HEAVY_MODES, line.mode) || !isText(line.perAct)) return undefined;
-    grant.heavyActs[act] = { mode: line.mode, perAct: line.perAct };
+    if (!isFields(line) || !oneOf(HEAVY_MODES, line.mode) || !isText(line.perAct)) return null;
+    permissions.heavyActs[act] = { mode: line.mode, perAct: line.perAct };
   }
   const { counterparties, ends, endsOn } = v;
-  if (counterparties !== "" && !oneOf(COUNTERPARTY_VALUES, counterparties)) return undefined;
-  if (!oneOf(["", "none", "date"], ends) || !isText(endsOn)) return undefined;
-  return { ...grant, counterparties, ends, endsOn };
+  if (counterparties !== "" && !oneOf(COUNTERPARTY_VALUES, counterparties)) return null;
+  if (!oneOf(["", "none", "date"], ends) || !isText(endsOn)) return null;
+  return { ...permissions, counterparties, ends, endsOn };
 }
 
 function readAccount(v: unknown): JourneyState["account"] | undefined {

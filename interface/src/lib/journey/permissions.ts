@@ -1,15 +1,14 @@
 /**
- * What the agent may do, in two forms over one grant.
+ * What the agent may do: one grant, line by line.
  *
- * The short form: seven kinds of act, one amount per act, one amount over thirty days, and what
- * happens above them. The full form: each line on its own, the four heavier acts, who the agent may
- * deal with and an end date. The short form stands for a full one in which those last three are
- * fixed (`fullFromShort`), and the screen says so. Whatever the form, `grantOf` is the one grant the
- * card, the Charter and the server read.
+ * Seven kinds of act, each with its own amount and its own answer to what is above it. Buying,
+ * paying and hiring also take an amount over thirty days. Then what the screen keeps closed until
+ * somebody asks for it: the four heavier acts, who the agent may deal with, and an end date.
  *
- * Both start empty, and nothing here proposes a value. The lines and the kind of amount each takes
- * are the server's (`ACT_LINES`). The rules are the server's too (`legalBody/grant.ts` and
- * `orderGrant.ts` in the backend), checked here so that the founder sees them while choosing.
+ * No act is on at the start, no amount is filled in, and nothing here proposes a value. The lines
+ * and the kind of amount each takes are the server's (`ACT_LINES`). The rules are the server's too
+ * (`legalBody/grant.ts` and `orderGrant.ts` in the backend), checked here so that the founder sees
+ * them while choosing.
  */
 import {
   ACT_LINES,
@@ -41,15 +40,8 @@ export const ACT_GROUPS = {
   spend: ["buy", "pay", "engageContractor"],
 } as const satisfies Record<string, readonly ActKey[]>;
 
-export type Permissions = {
-  /** The short form. Amounts are the text typed. */
-  acts: Record<ActKey, boolean>;
-  perAct: string;
-  per30Days: string;
-  above: "" | Above;
-  /** The full form, or null while the short one is the form that counts. */
-  full: GrantFormState | null;
-};
+/** Amounts are the text typed. */
+export type Permissions = GrantFormState;
 
 export type PermissionsLine = ActKey | HeavyAct | "counterparties" | "ends";
 export type PermissionsProblem =
@@ -64,80 +56,79 @@ export type PermissionsProblem =
   | "ends"
   | "endsOn"
   | "endsPast";
-/** What is missing or wrong, and on which line of the full form. The short form has no lines. */
+/** What is missing or wrong, and on which line. That nothing is on is about no line. */
 export type Found = { problem: PermissionsProblem; line: PermissionsLine | null };
 
 const kindOf = (act: ActKey) => ACT_LINES.find(({ key }) => key === act)!.kind;
 export const takesAmount = (act: ActKey): boolean => kindOf(act) !== "flag";
 export const takesThirtyDays = (act: ActKey): boolean => kindOf(act) === "spend";
 
+/** Nothing is on. What the screen keeps closed stands as it says there: none of the heavier acts,
+ *  anyone to deal with, no end date. */
 export function emptyPermissions(): Permissions {
-  return {
-    acts: {
-      provideServices: false,
-      acceptEngagement: false,
-      issueInvoice: false,
-      receivePayment: false,
-      buy: false,
-      pay: false,
-      engageContractor: false,
-    },
-    perAct: "",
-    per30Days: "",
-    above: "",
-    full: null,
-  };
+  return { ...emptyGrantFormState(), counterparties: "anyone", ends: "none" };
 }
 
 // ---------------------------------------------------------------------------------------------
-// The two forms
+// The founder's answers
 // ---------------------------------------------------------------------------------------------
 
-/** Switches one act of the short form. Invoices bring payments with them, and leave with them. */
+/** Switches one act. Invoices bring payments with them, and leave with them. */
 export function toggleAct(permissions: Permissions, act: ActKey): Permissions {
-  const on = !permissions.acts[act];
-  const acts = { ...permissions.acts, [act]: on };
-  if (act === "issueInvoice" && on) acts.receivePayment = true;
-  if (act === "receivePayment" && !on) acts.issueInvoice = false;
-  return { ...permissions, acts };
-}
-
-/** The same on the full form. */
-export function toggleLine(grant: GrantFormState, act: ActKey): GrantFormState {
-  const on = !grant.acts[act].allowed;
-  const having = (acts: GrantFormState["acts"], key: ActKey, allowed: boolean) => ({
+  const on = !permissions.acts[act].allowed;
+  const having = (acts: Permissions["acts"], key: ActKey, allowed: boolean) => ({
     ...acts,
     [key]: { ...acts[key], allowed },
   });
-  let acts = having(grant.acts, act, on);
+  let acts = having(permissions.acts, act, on);
   if (act === "issueInvoice" && on) acts = having(acts, "receivePayment", true);
   if (act === "receivePayment" && !on) acts = having(acts, "issueInvoice", false);
-  return { ...grant, acts };
+  return { ...permissions, acts };
 }
 
-/** The grant the short form stands for: the same amounts on every act that is on, none of the four
- *  heavier acts, anyone to deal with, and no end date. */
-export function fullFromShort(short: Permissions): GrantFormState {
-  const grant = emptyGrantFormState();
-  for (const { key } of ACT_LINES) {
-    if (!short.acts[key]) continue;
-    grant.acts[key] = {
-      allowed: true,
-      perAct: takesAmount(key) ? short.perAct : "",
-      per30Days: takesThirtyDays(key) ? short.per30Days : "",
-      above: takesAmount(key) ? short.above : "",
+/** The acts that are on, take a limit, and have nothing of it yet. */
+const withoutLimits = (permissions: Permissions): ActKey[] =>
+  actsOn(permissions).filter((act) => {
+    const { perAct, per30Days, above } = permissions.acts[act];
+    return takesAmount(act) && [perAct, per30Days, above].every((part) => part.trim() === "");
+  });
+
+/** The first act whose limits are whole, with the acts that still have none and could take the same
+ *  ones, or null. The founder is offered their own words again, never a value of ours. */
+export function limitsToRepeat(permissions: Permissions): { from: ActKey; to: ActKey[] } | null {
+  const from = actsOn(permissions).find((act) => limitIsWhole(permissions, act));
+  const to = withoutLimits(permissions);
+  return from === undefined || to.length === 0 ? null : { from, to };
+}
+
+/** Gives the limits of one act to the acts that have none. An amount over thirty days goes only
+ *  where there is one to give and a place for it. */
+export function repeatLimits(permissions: Permissions, from: ActKey): Permissions {
+  const { perAct, per30Days, above } = permissions.acts[from];
+  const acts = { ...permissions.acts };
+  for (const act of withoutLimits(permissions))
+    acts[act] = {
+      ...acts[act],
+      perAct,
+      per30Days: takesThirtyDays(act) && takesThirtyDays(from) ? per30Days : "",
+      above,
     };
-  }
-  return { ...grant, counterparties: "anyone", ends: "none" };
+  return { ...permissions, acts };
 }
 
-/** The one grant, whichever form wrote it. */
-export const grantOf = (permissions: Permissions): GrantFormState =>
-  permissions.full ?? fullFromShort(permissions);
+/** Whether what the screen keeps closed is as it was at the start. */
+export const restIsLeft = (permissions: Permissions): boolean =>
+  HEAVY_ACTS.every((act) => permissions.heavyActs[act].mode === "not_allowed") &&
+  permissions.counterparties === "anyone" &&
+  permissions.ends === "none";
+
+/** Puts it back as it was at the start. */
+export function leaveRest(permissions: Permissions): Permissions {
+  return { ...emptyPermissions(), acts: permissions.acts };
+}
 
 /** The grant as the server takes it: numbers for the amounts, a calendar day for the end. */
-export function grantJson(permissions: Permissions): Record<string, unknown> {
-  const grant = grantOf(permissions);
+export function grantJson(grant: Permissions): Record<string, unknown> {
   const plain = (typed: string): string => String(wholeDollars(typed) ?? typed);
   const line = (l: ActLineState): ActLineState => ({
     ...l,
@@ -159,13 +150,6 @@ export function grantJson(permissions: Permissions): Record<string, unknown> {
   });
 }
 
-/** Whether going back to the short form would lose something the founder set line by line. */
-export function fullSaysMore(permissions: Permissions): boolean {
-  if (permissions.full === null) return false;
-  const short = { ...permissions, full: null };
-  return JSON.stringify(grantJson(permissions)) !== JSON.stringify(grantJson(short));
-}
-
 // ---------------------------------------------------------------------------------------------
 // What was typed
 // ---------------------------------------------------------------------------------------------
@@ -179,6 +163,10 @@ export function wholeDollars(typed: string): number | null {
   const amount = Number(plain);
   return Number.isSafeInteger(amount) ? amount : null;
 }
+
+/** An amount that is typed and wrong. One that is still missing is not an error. */
+export const amountIsWrong = (typed: string): boolean =>
+  typed.trim() !== "" && amountProblem(typed) !== null;
 
 /** The day typed as year-month-day, written `YYYY-MM-DD`, or null when there is no such day. */
 export function calendarDay(typed: string): string | null {
@@ -215,9 +203,15 @@ function lineProblem(act: ActKey, line: ActLineState): PermissionsProblem | null
   return line.above === "" ? "above" : null;
 }
 
-/** Everything missing or wrong in a grant, in the order the full form shows it: one problem a
- *  line. `today` is a UTC day, `YYYY-MM-DD`. */
-export function grantProblems(grant: GrantFormState, today: string = utcToday()): Found[] {
+/** Whether an act is on with its whole limit: the amounts it takes, and what is above them. */
+export const limitIsWhole = (permissions: Permissions, act: ActKey): boolean =>
+  permissions.acts[act].allowed &&
+  takesAmount(act) &&
+  lineProblem(act, permissions.acts[act]) === null;
+
+/** Everything missing or wrong, in the order the screen shows it: one problem a line. `today` is a
+ *  UTC day, `YYYY-MM-DD`. */
+export function permissionsProblems(grant: Permissions, today: string = utcToday()): Found[] {
   const found: Found[] = [];
   const nothing =
     ACT_LINES.every(({ key }) => !grant.acts[key].allowed) &&
@@ -244,45 +238,20 @@ export function grantProblems(grant: GrantFormState, today: string = utcToday())
   return found;
 }
 
-/** The order in which the short form asks for things. */
-const SHORT_ORDER: readonly PermissionsProblem[] = [
-  "noAct",
-  "invoicesNeedPayments",
-  "perAct",
-  "tooMuch",
-  "per30Days",
-  "per30DaysBelowPerAct",
-  "above",
-];
-
-/** The first thing to put right, in the order the open form shows it, or null. */
-export function permissionsProblem(permissions: Permissions, today?: string): Found | null {
-  const found = grantProblems(grantOf(permissions), today);
-  if (permissions.full !== null) return found[0] ?? null;
-  const problem = SHORT_ORDER.find((p) => found.some((f) => f.problem === p));
-  return problem === undefined ? null : { problem, line: null };
-}
+/** The first thing to put right, or null. */
+export const permissionsProblem = (permissions: Permissions, today?: string): Found | null =>
+  permissionsProblems(permissions, today)[0] ?? null;
 
 // ---------------------------------------------------------------------------------------------
-// What the forms and the card read
+// What the card reads
 // ---------------------------------------------------------------------------------------------
 
-export function actsOn(permissions: Permissions): ActKey[] {
-  const grant = grantOf(permissions);
-  return ACT_LINES.filter(({ key }) => grant.acts[key].allowed).map(({ key }) => key);
-}
+export const actsOn = (permissions: Permissions): ActKey[] =>
+  ACT_LINES.filter(({ key }) => permissions.acts[key].allowed).map(({ key }) => key);
 
-/** Receiving payments takes no amount. Every other act does. */
-export const needsPerAct = (permissions: Permissions): boolean =>
-  actsOn(permissions).some(takesAmount);
-
-/** Buying, paying and hiring also take an amount over thirty days. */
-export const needsPer30Days = (permissions: Permissions): boolean =>
-  actsOn(permissions).some(takesThirtyDays);
-
-/** The amounts of a grant when every act has the same ones, or null when they differ. */
+/** The limits when every act has the same ones, or null when they differ or one is missing. */
 export function sharedLimits(
-  grant: GrantFormState,
+  grant: Permissions,
 ): { perAct: number; per30Days: number | null; above: Above } | null {
   const lines = ACT_LINES.filter(({ key }) => grant.acts[key].allowed && takesAmount(key));
   const first = lines[0];

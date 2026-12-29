@@ -144,21 +144,57 @@ html[data-theme="dark"]:has(.journey) {
   isolation: isolate;
 }
 .journey .j-backdrop {
+  --size: 1080px;
   position: absolute;
   z-index: -1;
   top: 300px;
   left: 50%;
-  width: 1080px;
-  height: 1080px;
+  width: var(--size);
+  height: var(--size);
   translate: -50% -50%;
   pointer-events: none;
-  color: var(--engrave-strong);
-  opacity: 0.4;
   mask-image: radial-gradient(circle, #000 24%, transparent 62%);
 }
+.journey .j-backdrop-rings {
+  position: absolute;
+  inset: 0;
+  color: var(--engrave-strong);
+  opacity: 0.4;
+}
 .journey .j-backdrop svg {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
+}
+/* The window of the light goes to the pointer, and what is seen through it goes back by as much, so
+   its lines lie on the lines of the engraving. */
+.journey .j-backdrop-light {
+  --half: 230px;
+  position: absolute;
+  top: calc(-1 * var(--half));
+  left: calc(-1 * var(--half));
+  width: calc(2 * var(--half));
+  height: calc(2 * var(--half));
+  overflow: hidden;
+  opacity: 0;
+  mask-image: radial-gradient(circle closest-side, #000 10%, transparent);
+  transform: translate(var(--light-x, 0), var(--light-y, 0));
+}
+.journey .j-backdrop-light > div {
+  position: absolute;
+  top: var(--half);
+  left: var(--half);
+  width: var(--size);
+  height: var(--size);
+  transform: translate(calc(-1 * var(--light-x, 0px)), calc(-1 * var(--light-y, 0px)));
+}
+.journey .j-backdrop-light .j-backdrop-rings {
+  color: var(--foil-2);
+  opacity: 1;
+}
+.journey .j-backdrop-light svg:last-child {
+  color: var(--foil-1);
 }
 /* It is wider and taller than the page, and must not lengthen it. */
 .journey {
@@ -844,17 +880,9 @@ html[data-theme="dark"] .journey .j-brand img {
   display: grid;
   gap: 26px;
 }
-.journey .j-acts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr));
-  gap: 22px 28px;
-}
 .journey .j-acts h2,
 .journey .j-lines h2 {
   margin-bottom: 8px;
-}
-.journey .j-acts .j-hint {
-  margin-top: 10px;
 }
 .journey .j-act {
   display: flex;
@@ -869,9 +897,6 @@ html[data-theme="dark"] .journey .j-brand img {
 }
 .journey .j-act:focus-visible {
   border-radius: 10px;
-}
-.journey .j-acts .j-act:last-of-type {
-  border-bottom: 1px solid var(--line);
 }
 .journey .j-act-name,
 .journey .j-act-note {
@@ -918,56 +943,111 @@ html[data-theme="dark"] .journey .j-brand img {
   background: var(--panel);
   transform: translateX(18px);
 }
-.journey .j-limits {
+/* The limit of one act, drawn as what it says: alone on the left, above it on the right. */
+.journey .j-act-line .j-reveal-in {
   display: grid;
-  gap: 14px;
-}
-.journey .j-above {
-  display: grid;
+  justify-items: start;
   gap: 8px;
-  font-size: 15px;
+  padding-bottom: 18px;
 }
-.journey .j-scale {
+.journey .j-limit {
   display: grid;
-  grid-template-columns: 3fr 2fr;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 3px;
-  font-size: 13.5px;
-  line-height: 1.35;
-  font-variant-numeric: tabular-nums;
+  width: 100%;
 }
-.journey .j-scale span {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 58px;
-  padding: 8px 14px;
-  border: 1px solid transparent;
-  border-radius: 4px 12px 12px 4px;
-  color: var(--muted);
+.journey .j-limit > div {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 5px;
 }
-.journey .j-scale strong {
-  font-weight: 600;
-  color: var(--ink);
-}
-.journey .j-scale span:first-child {
+.journey .j-limit-alone {
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  min-height: 83px;
+  padding: 10px 16px;
   border-radius: 12px 4px 4px 12px;
   background: var(--wash);
   box-shadow: inset 3px 0 0 var(--blue);
+  font-size: 16px;
+  letter-spacing: -0.01em;
 }
-.journey .j-scale span:last-child {
+.journey .j-limit-above {
+  display: grid;
+  gap: 3px;
+  font-size: 14.5px;
+}
+.journey .j-limit-above label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 14px;
   border: 1px dashed var(--dim);
-}
-.journey .j-scale[data-above="open"] span:last-child strong {
-  font-weight: 400;
+  border-radius: 4px 12px 4px 4px;
+  line-height: 1.25;
   color: var(--muted);
+  cursor: pointer;
 }
-.journey .j-scale[data-above="guardian_signature"] span:last-child {
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--gold) 14%, transparent);
+.journey .j-limit-above label:last-child {
+  border-radius: 4px 4px 12px 4px;
 }
-.journey .j-scale[data-above="not_allowed"] span:last-child {
-  border: 1px solid var(--line);
+.journey .j-limit-above label:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.journey .j-limit-above input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.journey .j-limit-above label:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.journey .j-limit-above label[data-on="true"] {
+  border: 1px solid var(--line-2);
+  font-weight: 600;
+  color: var(--ink);
+}
+.journey .j-limit-above label[data-on="true"][data-above="guardian_signature"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+}
+.journey .j-limit-above label[data-on="true"][data-above="not_allowed"] {
   background: repeating-linear-gradient(-45deg, var(--line) 0 1px, transparent 1px 7px);
+}
+.journey .j-limit-above svg {
+  flex: none;
+}
+/* Signing comes with the acts: a line of the list with nothing to switch. */
+.journey .j-signs {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel-2);
+}
+.journey .j-signs svg {
+  color: var(--blue);
+}
+.journey .j-tag {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--wash);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 .journey .j-fine {
   display: grid;
@@ -989,24 +1069,18 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-fine strong {
   font-weight: 600;
 }
-.journey .j-other-form {
-  display: grid;
-  justify-items: start;
-  gap: 4px;
-  max-width: 62ch;
-}
-.journey .j-full-head {
+.journey .j-rest-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0 20px;
 }
-.journey .j-full-head p {
-  font-weight: 500;
+.journey .j-rest > .j-hint {
+  max-width: 62ch;
 }
-.journey .j-full {
-  gap: 14px;
+.journey .j-rest .j-lines:first-child {
+  margin-top: 20px;
 }
 .journey .j-lines {
   margin-bottom: 18px;
@@ -1014,12 +1088,6 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-lines > .j-hint {
   margin-bottom: 12px;
 }
-.journey .j-line-limits {
-  display: grid;
-  gap: 10px;
-  padding-bottom: 14px;
-}
-.journey .j-line-limits .j-sentence,
 .journey .j-heavy .j-sentence {
   font-size: 17px;
 }
@@ -1754,6 +1822,36 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-line-field[data-wide="true"] {
   grid-column: 1 / -1;
 }
+.journey .j-address-lines + .j-quiet {
+  justify-self: start;
+}
+/* Addresses that open under what is typed */
+.journey .j-found {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.journey .j-found .j-directory {
+  width: 100%;
+}
+.journey .j-found .j-search:last-child {
+  border-bottom: 0;
+}
+.journey .j-found ul {
+  max-height: none;
+}
+.journey .j-found li {
+  display: grid;
+  justify-items: start;
+  padding: 8px 12px;
+  line-height: 1.35;
+}
+.journey .j-found li strong {
+  font-weight: 600;
+}
+.journey .j-found li .j-hint {
+  font-size: 13.5px;
+}
 .journey .j-four {
   display: grid;
   justify-items: start;
@@ -2208,24 +2306,82 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-arrive-chapters {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 28px;
-  margin-top: 60px;
+  margin-top: 38px;
 }
 .journey .j-arrive-chapters li {
   display: grid;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
   align-content: start;
-  padding-top: 16px;
-  border-top: 1px solid var(--line-2);
 }
-.journey .j-arrive-number {
-  font-size: 15px;
-  color: var(--muted);
+.journey .j-arrive-mark {
+  display: flex;
+  align-items: center;
+}
+.journey .j-chapter-mark {
+  flex: none;
+  width: 76px;
+  height: 76px;
+  margin-left: -4px;
+  overflow: visible;
+}
+.journey .j-cord {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  margin: 0 10px;
+  overflow: hidden;
+}
+.journey .j-chapter-ring {
+  fill: none;
+  stroke: var(--engrave-strong);
+  stroke-width: 1.5;
+}
+.journey .j-chapter-mark[data-chapter="life"] .j-chapter-ring {
+  stroke: var(--panel);
+  stroke-width: 1.1;
+  opacity: 0.75;
+}
+.journey .j-chapter-stamp {
+  fill: var(--panel);
+  stroke: var(--gold);
+  stroke-width: 3;
+}
+.journey .j-chapter-tick {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.journey .j-chapter-mark text {
+  fill: var(--ink);
+  font-size: 50px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.journey .j-chapter-mark[data-chapter="life"] text {
+  fill: var(--panel);
+}
+.journey .j-arrive-says {
+  display: grid;
+  gap: 4px;
+  max-width: 25ch;
+  padding-right: 14px;
 }
 .journey .j-arrive-chapters strong {
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.018em;
+}
+/* A chapter under the pointer shows on the card what it fills in. */
+.journey:has(.j-arrive-chapters [data-chapter="build"]:hover)
+  .j-line:is([data-of="name"], [data-of="does"], [data-of="may"], [data-of="company"]),
+.journey:has(.j-arrive-chapters [data-chapter="official"]:hover)
+  .j-line:is([data-of="guardian"], [data-of="kit"]),
+.journey:has(.j-arrive-chapters [data-chapter="life"]:hover) .j-card-foot {
+  border-radius: 10px;
+  background: var(--wash);
 }
 .journey .j-arrive-doors {
   display: flex;
@@ -2751,6 +2907,30 @@ html[data-theme="dark"] .journey .j-brand img {
     gap: 10px;
     padding: 14px 0;
   }
+  .journey .j-limit {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .journey .j-limit-alone {
+    min-height: 60px;
+    border-radius: 12px;
+  }
+  .journey .j-limit-above {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .journey .j-limit-above label {
+    border-radius: 12px 4px 4px 12px;
+  }
+  .journey .j-limit-above label:last-child {
+    border-radius: 4px 12px 12px 4px;
+  }
+  .journey .j-signs {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .journey .j-signs .j-tag {
+    grid-column: 2;
+    justify-self: start;
+  }
   .journey .j-heavy .j-reveal:not([data-open="true"]) {
     margin-top: -10px;
   }
@@ -2867,8 +3047,35 @@ html[data-theme="dark"] .journey .j-brand img {
   }
   .journey .j-arrive-chapters {
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
     margin-top: 0;
+  }
+  .journey .j-arrive-chapters li {
+    grid-template-columns: 60px minmax(0, 1fr);
+    gap: 18px;
+  }
+  .journey .j-arrive-mark {
+    flex-direction: column;
+  }
+  .journey .j-chapter-mark {
+    width: 60px;
+    height: 60px;
+  }
+  .journey .j-cord {
+    flex: 1 0 14px;
+    width: 1px;
+    height: auto;
+    margin: 6px 0;
+    background: var(--line-2);
+  }
+  .journey .j-cord g {
+    display: none;
+  }
+  .journey .j-arrive-says {
+    max-width: 32ch;
+    padding: 7px 0 18px;
+  }
+  .journey .j-limit-above svg {
+    display: none;
   }
   .journey .j-arrive-doors {
     margin-top: 0;
@@ -2986,9 +3193,6 @@ html[data-theme="dark"] .journey .j-brand img {
   .journey .j-word {
     animation: j-fade 260ms ease-out;
   }
-  .journey .j-scale span:last-child {
-    animation: j-fade 220ms ease-out;
-  }
   .journey .j-choice[data-on="true"] .j-draws {
     stroke-dasharray: 1;
     animation: j-draw 420ms ease-out;
@@ -3025,8 +3229,39 @@ html[data-theme="dark"] .journey .j-brand img {
     animation: j-sheen 400ms ease-out 260ms backwards;
   }
 
-  .journey .j-backdrop svg {
+  .journey .j-backdrop-rings {
     transition: rotate 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  /* The one movement that goes on by itself: so slow that it is seen only by looking at it. Behind
+     the review, the payment, the signature and any open window it stands. */
+  .journey .j-backdrop svg {
+    animation: j-turn 320s linear infinite;
+    will-change: transform;
+  }
+  .journey .j-backdrop svg:last-child {
+    animation-direction: reverse;
+  }
+  .journey[data-still="true"] .j-backdrop svg,
+  .journey:has(dialog[open]) .j-backdrop svg {
+    animation-play-state: paused;
+  }
+  .journey .j-backdrop-light {
+    transition: opacity 300ms ease-out;
+  }
+  .journey:not([data-still="true"]):hover .j-backdrop-light {
+    opacity: 1;
+  }
+  .journey .j-chapter-ring {
+    transition: rotate 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .journey .j-arrive-chapters li:hover .j-chapter-ring {
+    rotate: 30deg;
+  }
+  .journey .j-arrive-chapters .j-cord {
+    animation: j-cord 400ms ease-out 240ms backwards;
+  }
+  .journey[data-layout="arrive"] :is(.j-line, .j-card-foot) {
+    transition: background-color 200ms ease-out;
   }
 
   .journey .j-step::after,
@@ -3156,9 +3391,10 @@ html[data-theme="dark"] .journey .j-brand img {
     animation: j-fade 200ms ease-out;
   }
 
-  /* Nothing moves on the review, the payment and the signature, whatever the rules above say. */
+  /* Nothing moves on the review, the payment and the signature, whatever the rules above say. The
+     large engraving is paused where it is instead: without its movement it would jump. */
   .journey[data-still="true"],
-  .journey[data-still="true"] *,
+  .journey[data-still="true"] :not(.j-backdrop svg),
   .journey[data-still="true"] ::before,
   .journey[data-still="true"] ::after,
   .journey[data-still="true"] ::backdrop {
@@ -3172,6 +3408,16 @@ html[data-theme="dark"] .journey .j-brand img {
   display: none;
 }
 
+@keyframes j-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes j-cord {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+}
 @keyframes j-rise {
   from {
     opacity: 0;

@@ -61,6 +61,7 @@ export function BodyCard({
     const screen = LINE_OPENS[key];
     const props = {
       className: `j-line ${className}`,
+      "data-of": key,
       "data-writing": card.writing === key,
       "data-filled": filled,
     };
@@ -124,10 +125,16 @@ export function BodyCard({
               <span className="j-value">
                 {card.may === null
                   ? CARD.blank.may
-                  : card.may.acts.map((act, i, acts) => (
-                      // Each act lands by itself as it is switched on.
+                  : card.may.acts.map(({ act, says, limit }, i, acts) => (
+                      // Each act lands by itself as it is switched on, and its limit when it is whole.
                       <span key={act} className="j-word">
-                        {CARD.act(act, i, acts.length)}{" "}
+                        {says}
+                        {limit && (
+                          <span key={limit} className="j-word">
+                            {limit}
+                          </span>
+                        )}
+                        {i === acts.length - 1 ? ". " : ", "}
                       </span>
                     ))}
                 {card.may?.terms.map((term) => (

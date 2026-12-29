@@ -24,6 +24,11 @@ export type PostalAddress = {
   place: ResidencePlace | null;
 };
 
+/** A line of the list that opens under what the founder types: the street, then the rest. */
+export type AddressSuggestion = { id: string; street: string; rest: string };
+/** Fewer letters than this say nothing about an address, so nobody is asked. */
+export const SEARCH_FROM = 3;
+
 export type Contact = {
   email: string;
   phone: string;
@@ -113,11 +118,11 @@ export function stopProblem(
         ? { problem: "phoneCode", field: "phone" }
         : { problem: "phoneWrong", field: "phone" };
     case "address": {
+      if (address.place === null) return { problem: "place", field: "place" };
       const empty = (["street", "city", "postalCode"] as const).find(
         (field) => address[field].trim() === "",
       );
-      if (empty !== undefined) return { problem: empty, field: empty };
-      return address.place === null ? { problem: "place", field: "place" } : null;
+      return empty === undefined ? null : { problem: empty, field: empty };
     }
     case "taxNumber":
       if (contact.gives === "") return { problem: "gives", field: "gives" };

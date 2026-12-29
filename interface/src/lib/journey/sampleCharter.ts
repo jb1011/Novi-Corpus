@@ -3,20 +3,25 @@
  * first line: it has the real one's parts, the founder's own answers, and a line where the words
  * will be. Those words are served by the server, and are not written here.
  */
-import { mayOf, mayText } from "./card";
+import { mayOf } from "./card";
 import type { Draft } from "./server";
+import { CARD } from "./words";
 
 const PLACE = "Sample line. The words of the Charter on this subject stand here.";
 const parts = (title: string, lines: readonly string[]): string =>
   [`## ${title}`, lines.map((line) => `- ${line}`).join("\n"), PLACE].filter(Boolean).join("\n\n");
 
 export function sampleCharter(draft: Draft): string {
+  const may = mayOf(draft.permissions);
   return [
     "Sample text for this preview. It is not the Charter, and it binds nobody.",
     "# The Charter, as a preview",
     "Below are the parts of the Charter, with the answers you gave. The real text is written in full.",
     parts("The agent", [`Its name: ${draft.agentName.trim()}`, `What it does: ${draft.agentDoes.trim()}`]),
-    parts("What it may do on its own", [mayText(mayOf(draft.permissions))]),
+    parts("What it may do on its own", [
+      ...(may?.acts.map(({ act, limit }) => CARD.act(act, 0) + limit) ?? []),
+      ...(may?.terms ?? []),
+    ]),
     parts("The Guardian", ["You, a verified person"]),
     parts("Its company", [
       "Its filed name: added when Wyoming files it",

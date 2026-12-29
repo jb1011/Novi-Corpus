@@ -11,11 +11,10 @@ import {
   pathData,
   ringLines,
 } from "@/lib/journey/mark";
-import { fullFromShort } from "@/lib/journey/permissions";
+import { emptyPermissions, type Permissions } from "@/lib/journey/permissions";
 import { journeyAt } from "@/lib/journey/samples";
 import { SCREENS, applyEvent, newJourney } from "@/lib/journey/state";
 import { isStill } from "@/lib/journey/steps";
-import type { GrantFormState } from "@/lib/legalBody/grantForm";
 
 describe("the card", () => {
   test("starts as an outline", () => {
@@ -25,41 +24,56 @@ describe("the card", () => {
     expect([card.kit, card.status, card.filled, card.sealed]).toEqual(["none", "draft", false, false]);
   });
 
-  test("says what the agent may do, and its limits once they are whole", () => {
-    expect(mayText(cardOf(journeyAt("save")).may)).toBe(
-      "Provide its services, accept jobs, send invoices, receive payments, buy. " +
-        "Up to 500 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
-    );
-    const half = journeyAt("save");
-    const card = cardOf({ ...half, permissions: { ...half.permissions, above: "" } });
-    expect(mayText(card.may)).toBe(
-      "Provide its services, accept jobs, send invoices, receive payments, buy.",
+  const { permissions } = journeyAt("save");
+  const { acts } = permissions;
+  const mayWith = (more: Partial<Permissions>) =>
+    cardOf({ ...journeyAt("save"), permissions: { ...permissions, ...more } }).may;
+
+  test("says what the agent may do, each act with its own limit", () => {
+    expect(mayText(mayWith({}))).toBe(
+      "Provide its services up to 1,000, accept jobs up to 1,000, send invoices up to 5,000, " +
+        "receive payments, buy up to 300 (2,000 over thirty days). " +
+        "In US dollars, per act. Above that, with your signature.",
     );
   });
 
-  test("says what the full form adds, line by line", () => {
-    const state = journeyAt("save");
-    const full = fullFromShort(state.permissions);
-    const having = (more: Partial<GrantFormState>) =>
-      cardOf({ ...state, permissions: { ...state.permissions, full: { ...full, ...more } } }).may
-        ?.terms;
-    expect(having({})).toEqual([
-      "Up to 500 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
-    ]);
-    expect(having({ acts: { ...full.acts, buy: { ...full.acts.buy, perAct: "50" } } })).toEqual([
-      "Each act has its own limit.",
-    ]);
+  test("a limit is on it once it is whole, and what holds for all once all are", () => {
+    expect(mayText(mayWith({ acts: { ...acts, buy: { ...acts.buy, above: "" } } }))).toBe(
+      "Provide its services up to 1,000, accept jobs up to 1,000, send invoices up to 5,000, " +
+        "receive payments, buy.",
+    );
+  });
+
+  test("the same limit for every act is said once", () => {
+    const line = { ...acts.buy, perAct: "500", per30Days: "2000" };
     expect(
-      having({
+      mayText(mayWith({ acts: { ...emptyPermissions().acts, provideServices: line, buy: line } })),
+    ).toBe(
+      "Provide its services, buy. " +
+        "Up to 500 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
+    );
+  });
+
+  test("says which acts may go above their limit, when only some may", () => {
+    const closed = (act: "buy" | "issueInvoice") => ({ ...acts[act], above: "not_allowed" as const });
+    expect(mayWith({ acts: { ...acts, buy: closed("buy"), issueInvoice: closed("issueInvoice") } })?.terms).toEqual([
+      "In US dollars, per act.",
+      "Above that, with your signature: provide its services, accept jobs. Nothing above the others.",
+    ]);
+  });
+
+  test("says what the founder changed in the rest, line by line", () => {
+    expect(
+      mayWith({
         heavyActs: {
-          ...full.heavyActs,
+          ...permissions.heavyActs,
           employ: { mode: "guardian_signature", perAct: "" },
           borrow: { mode: "alone", perAct: "1,000" },
         },
         counterparties: "active_legal_body",
         ends: "date",
         endsOn: "2999-6-30",
-      })?.slice(1),
+      })?.terms.slice(2),
     ).toEqual([
       "Borrow, up to 1,000 US dollars per act.",
       "Only with your signature: employ.",

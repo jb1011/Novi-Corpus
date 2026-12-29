@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { CHAPTERS } from "@/lib/journey/steps";
 import { ARRIVE, NAV, PATH, QUESTIONS } from "@/lib/journey/words";
+import { ChapterMark, Cord } from "../Engraving";
 import { NotYet } from "../NotYet";
 import { namesIn } from "../Question";
 import type { JourneyActions } from "../useJourney";
@@ -39,10 +40,15 @@ export function ArriveScreen({ journey }: { journey: JourneyActions }) {
       </div>
       <ol className="j-arrive-chapters" data-part>
         {CHAPTERS.map((chapter, i) => (
-          <li key={chapter}>
-            <span className="j-arrive-number">{i + 1}</span>
-            <strong>{PATH.chapters[chapter]}</strong>
-            <span className="j-hint">{PATH.chapterLines[chapter]}</span>
+          <li key={chapter} data-chapter={chapter}>
+            <span className="j-arrive-mark">
+              <ChapterMark chapter={chapter} number={i + 1} />
+              {i < CHAPTERS.length - 1 && <Cord />}
+            </span>
+            <span className="j-arrive-says">
+              <strong>{PATH.chapters[chapter]}</strong>
+              <span className="j-hint">{PATH.chapterLines[chapter]}</span>
+            </span>
           </li>
         ))}
       </ol>

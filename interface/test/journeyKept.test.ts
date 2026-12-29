@@ -4,7 +4,6 @@ import { journeyIsOpen } from "@/lib/journey/gate";
 import { SAMPLE, SAMPLE_WALLETS, journeyAt } from "@/lib/journey/samples";
 import { createSampleServer } from "@/lib/journey/sampleServer";
 import { draftOf } from "@/lib/journey/server";
-import { fullFromShort } from "@/lib/journey/permissions";
 import { shortAddress } from "@/lib/journey/wallets";
 import { SCREENS, newJourney } from "@/lib/journey/state";
 import { KEPT, fromKept, readSaved, toKept } from "@/lib/journey/storage";
@@ -17,10 +16,14 @@ describe("what the browser keeps", () => {
     }
   });
 
-  test("the full form is kept as it was left, half typed or not", () => {
+  test("the limits are kept as they were left, half typed or not", () => {
     const state = journeyAt("save");
-    const full = { ...fullFromShort(state.permissions), ends: "date" as const, endsOn: "2027-6-" };
-    const typed = { ...state, permissions: { ...state.permissions, full } };
+    const { acts } = state.permissions;
+    const half = { acts: { ...acts, pay: { ...acts.buy, perAct: "12," } }, endsOn: "2027-6-" };
+    const typed = {
+      ...state,
+      permissions: { ...state.permissions, ...half, ends: "date" as const },
+    };
     expect(fromKept(toKept(typed))?.permissions).toEqual(typed.permissions);
   });
 
@@ -52,7 +55,8 @@ describe("what the browser keeps", () => {
       having({ permissions: { acts: {} } }),
       having({ account: { way: "email" } }),
       having({ account: { way: "wallet", keptOn: null } }),
-      having({ permissions: { ...good.kept.permissions, full: { acts: {} } } }),
+      having({ permissions: { ...good.kept.permissions, ends: "moon" } }),
+      having({ permissions: { ...good.kept.permissions, heavyActs: {} } }),
       having({ live: "true" }),
       having({ filing: "toString" }),
       having({ payMethod: "cash" }),
@@ -104,6 +108,25 @@ describe("the sample server", () => {
     expect(await wallets.connect(wallets.list()[0].id)).toBe(SAMPLE_WALLETS[0].address);
     expect(await wallets.connect("none")).toBeNull();
     expect(shortAddress(SAMPLE_WALLETS[0].address)).toBe("0x0000...1a1e");
+  });
+
+  test("suggests addresses that go on from what is typed, in the country that was chosen", async () => {
+    const { server, controls } = make();
+    const spain = { country: "ESP", region: null };
+    const found = await server.suggestAddresses("  quiet   lane ", spain);
+    expect(found.map(({ street }) => street)[0]).toBe("Quiet lane 1");
+    expect(found.every(({ rest }) => /Sample/.test(rest)), "no real town").toBe(true);
+    expect(await server.readAddress(found[1].id)).toMatchObject({
+      street: "Quiet lane 12",
+      city: "Sample City",
+      place: spain,
+    });
+    const texas = { country: "USA", region: "TX" };
+    const [first] = await server.suggestAddresses("12 quiet lane", texas);
+    expect([first.street, first.rest]).toEqual(["12 quiet lane", "Sampletown, Texas 00001"]);
+    expect(await server.suggestAddresses("1234", texas)).toEqual([]);
+    controls.setAddresses(false);
+    await expect(server.suggestAddresses("quiet lane", spain)).rejects.toThrow();
   });
 
   test("Wyoming files the name the founder saved", async () => {

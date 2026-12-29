@@ -1,11 +1,27 @@
 /** Chapter one as it is drawn: what each screen says in each of its states, without a browser. */
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { JourneyRoom } from "@/components/journey/Journey";
 import { industriesNear } from "@/lib/journey/company";
-import { emptyPermissions, fullFromShort } from "@/lib/journey/permissions";
+import { emptyPermissions } from "@/lib/journey/permissions";
 import { SAMPLE, SAMPLE_INDUSTRIES, samplePermissions } from "@/lib/journey/samples";
-import type { Account } from "@/lib/journey/state";
-import { BUILT, COMPANY, DOES, LOCKS, MAY, NAV, SAVE } from "@/lib/journey/words";
+import { newJourney, type Account } from "@/lib/journey/state";
+import { CHAPTERS } from "@/lib/journey/steps";
+import { BUILT, COMPANY, DOES, LOCKS, MAY, NAV, PATH, SAVE } from "@/lib/journey/words";
 import { count, drawn, locked } from "./journeyDrawn";
+
+describe("the arrival", () => {
+  test("shows the three chapters in order, each with its mark", () => {
+    const html = renderToString(createElement(JourneyRoom, { initial: newJourney() }));
+    const marks = [...html.matchAll(/class="j-chapter-mark" data-chapter="(\w+)"/g)].map(([, of]) => of);
+    expect(marks).toEqual([...CHAPTERS]);
+    for (const chapter of CHAPTERS) {
+      expect(html).toContain(PATH.chapters[chapter]);
+      expect(html).toContain(PATH.chapterLines[chapter]);
+    }
+  });
+});
 
 describe("what the agent does", () => {
   test("starts empty, says that the line is public, and offers three examples", () => {
@@ -23,46 +39,69 @@ describe("what the agent does", () => {
 });
 
 describe("what the agent may do", () => {
-  test("nothing is chosen for the founder, in either form", () => {
-    const short = drawn("may");
-    expect(count(short, /role="switch"/g)).toBe(7);
-    expect(short).not.toMatch(/aria-checked="true"|checked=""/);
-    const blank = drawn("may", {
-      permissions: { ...emptyPermissions(), full: fullFromShort(emptyPermissions()) },
+  const permissions = samplePermissions();
+  const { acts } = permissions;
+
+  test("nothing is chosen for the founder", () => {
+    const html = drawn("may");
+    expect(count(html, /role="switch"/g)).toBe(7);
+    expect(html).not.toContain('aria-checked="true"');
+    // What is chosen at the start is in "Everything else", closed, and said in words above it.
+    expect(html).toContain(MAY.restLeft);
+    expect(html.slice(0, html.indexOf('class="j-rest"'))).not.toContain('checked=""');
+    expect(html).not.toMatch(/placeholder="amount" value="[^"]/);
+  });
+
+  test("each act that takes a limit has fields of its own", () => {
+    const html = drawn("may");
+    for (const act of ["provideServices", "acceptEngagement", "issueInvoice", "buy", "pay", "engageContractor"] as const)
+      expect(html).toContain(`aria-label="${MAY.names[act]}: ${MAY.perActLabel}"`);
+    for (const act of ["buy", "pay", "engageContractor"] as const)
+      expect(html).toContain(`aria-label="${MAY.names[act]}: ${MAY.per30DaysLabel}"`);
+    expect(html).not.toContain(MAY.limitOf(MAY.names.receivePayment));
+  });
+
+  test("a limit cannot be reached while its act is off", () => {
+    const open = /class="j-act-line" data-on="true"/g;
+    const reveals = (html: string) => count(html, /class="j-reveal" data-open="true"/g);
+    expect(reveals(drawn("may"))).toBe(0);
+    const html = drawn("may", { permissions });
+    expect(count(html, open)).toBe(5);
+    // Receiving payments takes no limit, so nothing opens under it.
+    expect(reveals(html)).toBe(4);
+  });
+
+  test("the same limit is offered for the acts that have none, once", () => {
+    const blank = { allowed: true, perAct: "", per30Days: "", above: "" as const };
+    const html = drawn("may", {
+      permissions: { ...permissions, acts: { ...acts, issueInvoice: blank, buy: blank } },
     });
-    expect(count(blank, /role="switch"/g)).toBe(7);
-    expect(blank).not.toContain('aria-checked="true"');
+    expect(count(html, new RegExp(MAY.repeat(2), "g"))).toBe(1);
+    expect(drawn("may", { permissions })).not.toContain("Use the same limit");
   });
 
-  test("the three things that never change are said in both forms", () => {
-    const permissions = samplePermissions();
-    for (const html of [
-      drawn("may", { permissions }),
-      drawn("may", { permissions: { ...permissions, full: fullFromShort(permissions) } }),
-    ]) {
-      expect(html).toContain(MAY.onlyYou(SAMPLE.agentName));
-      expect(html).toContain(MAY.narrow);
-      expect(html).toContain(MAY.declared);
-    }
+  test("says that signing comes with each act, and the three things that never change", () => {
+    const html = drawn("may", { permissions });
+    expect(html).toContain(MAY.signs.line(SAMPLE.agentName));
+    for (const says of [MAY.onlyYou(SAMPLE.agentName), MAY.narrow, MAY.declared])
+      expect(html).toContain(says);
   });
 
-  test("limits that do not apply cannot be reached", () => {
-    const closed = /class="j-reveal" data-open="false" inert=""/;
-    expect(drawn("may")).toMatch(closed);
-    expect(drawn("may", { permissions: samplePermissions() })).not.toMatch(closed);
+  test("says what is wrong on the line it is about", () => {
+    const low = { ...permissions, acts: { ...acts, buy: { ...acts.buy, per30Days: "20" } } };
+    const past = { ...permissions, ends: "date" as const, endsOn: "2020-12-31" };
+    for (const [wrong, problem] of [
+      [low, LOCKS.may.per30DaysBelowPerAct],
+      [past, LOCKS.may.endsPast],
+    ] as const)
+      expect(drawn("may", { permissions: wrong })).toContain(`<p class="j-problem">${problem}</p>`);
   });
 
-  test("the full form says what is wrong on the line it is about", () => {
-    const permissions = samplePermissions();
-    const full = fullFromShort(permissions);
-    const low = { ...full, acts: { ...full.acts, buy: { ...full.acts.buy, per30Days: "20" } } };
-    const past = { ...full, ends: "date" as const, endsOn: "2020-12-31" };
-    expect(drawn("may", { permissions: { ...permissions, full: low } })).toContain(
-      `<p class="j-problem">${LOCKS.may.per30DaysBelowPerAct}</p>`,
-    );
-    expect(drawn("may", { permissions: { ...permissions, full: past } })).toContain(
-      `<p class="j-problem">${LOCKS.may.endsPast}</p>`,
-    );
+  test("what the founder changed in the rest stays in sight, with a way back", () => {
+    const html = drawn("may", { permissions: { ...permissions, counterparties: "active_legal_body" } });
+    expect(html).toContain(MAY.restBack);
+    expect(html).not.toContain(MAY.restLeft);
+    expect(html).toContain(MAY.counterpartiesNote);
   });
 });
 
@@ -135,7 +174,7 @@ describe("the end of the chapter", () => {
   test("shows the four things made, each with a way to change it", () => {
     const html = drawn("built");
     expect(count(html, new RegExp(`>${BUILT.changeShort}</button>`, "g"))).toBe(4);
-    expect(html).toContain("5 things allowed, up to 500 US dollars per act");
+    expect(html).toContain("5 things allowed, each with its own limit");
     expect(html).toContain("Then Atlas Shipping Desk DAO LLC, then Northline Freight DAO LLC");
     expect(html).not.toContain(SAVE.invitation);
     expect(html).toContain(NAV.nextOn.built);
@@ -149,18 +188,11 @@ describe("the end of the chapter", () => {
     expect(locked(html)).toBe(true);
   });
 
-  test("counts what each line allows by itself in the full form", () => {
+  test("counts everything that is allowed", () => {
     const permissions = samplePermissions();
-    const full = fullFromShort(permissions);
-    const own = {
-      ...full,
-      acts: { ...full.acts, buy: { ...full.acts.buy, perAct: "300" } },
-      heavyActs: {
-        ...full.heavyActs,
-        borrow: { ...full.heavyActs.borrow, mode: "guardian_signature" as const },
-      },
-    };
-    expect(drawn("built", { permissions: { ...permissions, full: own } })).toContain(
+    const borrow = { mode: "guardian_signature" as const, perAct: "" };
+    const heavyActs = { ...permissions.heavyActs, borrow };
+    expect(drawn("built", { permissions: { ...permissions, heavyActs } })).toContain(
       "6 things allowed, each with its own limit",
     );
   });

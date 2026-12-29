@@ -108,6 +108,7 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
   const [signIn, setSignIn] = useState<SampleSignIn>("works");
   const [checkPasses, setCheckPasses] = useState(true);
   const [payment, setPayment] = useState<SamplePayment>("works");
+  const [addresses, setAddresses] = useState(true);
   const paid = state.paymentReference !== null && !state.live;
   return (
     <section id="j-preview" popover="auto" className="j-preview" aria-label={PREVIEW.heading}>
@@ -154,6 +155,18 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
         onChoose={(passes) => {
           setCheckPasses(passes);
           controls.setNextCheck(passes);
+        }}
+      />
+      <Choice
+        label={PREVIEW.addresses}
+        options={[
+          [true, PREVIEW.answer],
+          [false, PREVIEW.silent],
+        ]}
+        value={addresses}
+        onChoose={(answer) => {
+          setAddresses(answer);
+          controls.setAddresses(answer);
         }}
       />
       <Choice

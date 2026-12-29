@@ -6,7 +6,7 @@ import { isStill, screenIndex } from "@/lib/journey/steps";
 import { readSaved } from "@/lib/journey/storage";
 import { CARD, PATH } from "@/lib/journey/words";
 import { BodyCard, CardStrip, WhatIsPublic, leanTowards } from "./BodyCard";
-import { Backdrop } from "./Engraving";
+import { Backdrop, lightBackdrop } from "./Engraving";
 import { FoldedPath, Path } from "./Path";
 import { ArriveScreen } from "./screens/ArriveScreen";
 import { BuiltScreen } from "./screens/BuiltScreen";
@@ -89,13 +89,18 @@ export function JourneyRoom({ initial }: { initial?: JourneyState }) {
   const journey = useJourney(start);
   const { state } = journey;
   const layout = state.screen === "arrive" ? "arrive" : "flow";
+  const still = isStill(state.screen);
 
   return (
     <div
       className="journey"
       data-layout={layout}
-      data-still={isStill(state.screen)}
-      onPointerMove={layout === "arrive" ? leanTowards : undefined}
+      data-still={still}
+      onPointerMove={(event) => {
+        if (still) return;
+        lightBackdrop(event);
+        if (layout === "arrive") leanTowards(event);
+      }}
     >
       <TopBar journey={journey} />
       <main className="j-room">

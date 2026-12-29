@@ -2,7 +2,6 @@
  *  comes back lands. */
 import { describe, expect, test } from "vitest";
 import { lockOf } from "@/lib/journey/locks";
-import { fullFromShort } from "@/lib/journey/permissions";
 import { journeyAt, sampleAnswer, typedBefore } from "@/lib/journey/samples";
 import {
   SCREENS,
@@ -115,27 +114,25 @@ describe("the company step", () => {
 });
 
 describe("what the agent may do", () => {
-  test("the full form says which line holds the founder", () => {
+  test("the reason names the act that holds the founder", () => {
     const state = after(journeyAt("may"), "may");
-    const full = fullFromShort(state.permissions);
+    const { acts } = state.permissions;
     const wrong = {
       ...state,
-      permissions: {
-        ...state.permissions,
-        full: { ...full, acts: { ...full.acts, buy: { ...full.acts.buy, perAct: "" } } },
-      },
+      permissions: { ...state.permissions, acts: { ...acts, buy: { ...acts.buy, perAct: "" } } },
     };
     expect(lockOf(wrong)).toBe("Buy: give the amount per act, in whole US dollars.");
   });
 
-  test("opening the full form without changing a thing does not change the Charter", () => {
+  test("one limit changed after the reading is another Charter", () => {
     const read = after(journeyAt("review"), "review");
-    const { permissions } = read;
-    const opened = applyEvent(read, {
-      type: "permissions",
-      value: { ...permissions, full: fullFromShort(permissions) },
-    });
-    expect(lockOf(opened)).toBeNull();
+    const { acts } = read.permissions;
+    const value = { ...read.permissions, acts: { ...acts, buy: { ...acts.buy, perAct: "301" } } };
+    expect(lockOf(applyEvent(read, { type: "permissions", value }))).toBe(LOCKS.charterChanged);
+    // The same amount typed in another way is the same amount.
+    const same = { ...acts, issueInvoice: { ...acts.issueInvoice, perAct: "5,000" } };
+    const again = { ...read.permissions, acts: same };
+    expect(lockOf(applyEvent(read, { type: "permissions", value: again }))).toBeNull();
   });
 });
 
