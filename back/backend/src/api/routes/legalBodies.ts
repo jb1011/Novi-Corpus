@@ -22,6 +22,7 @@ import type {
 import type { CharterGrantChangeRepository } from "../../persistence/charterGrantChangeRepository";
 import type { EntityRecord } from "../../types";
 import type { ApiDeps } from "../app";
+import type { HeaderBearing } from "../callerAddress";
 import type { TokenBucket } from "./agentBook";
 
 /**
@@ -192,10 +193,11 @@ export const NO_STORE = "no-store";
  * `null`, i.e. our own agents refused by every seller using it. A small budget per caller means a
  * scanner exhausts ITS OWN allowance first.
  *
- * Keyed by the LAST `X-Forwarded-For` entry, which is the one the reverse proxy in front of this
- * API appended; every entry before it is whatever the request arrived carrying, so keying on the
- * first let a caller mint a fresh allowance per request by writing a fresh fake one. It is still
- * best-effort — the shared bucket below is the backstop that holds whatever the key does not.
+ * Keyed by the caller's address as `callerAddress` reads it (`deps.callerAddress`): a visitor's
+ * address only when the website signed it, else the address the reverse proxy in front of this
+ * API wrote, and never a value the caller chose, so a caller cannot mint a fresh allowance per
+ * request by writing a fresh fake one. It is still best-effort — the shared bucket
+ * below is the backstop that holds whatever the key does not.
  */
 const CLIENT_BURST = 10;
 const CLIENT_REFILL_PER_SECOND = 0.5;
@@ -392,32 +394,6 @@ export function lookupCacheControl(charter: CharterBlock | null | undefined): st
     : NO_STORE;
 }
 
-/** Anything with a request header bag — a Hono `Context`, and nothing more than that. */
-type HeaderBearing = { req: { header(name: string): string | undefined } };
-
-/**
- * The per-client limiter's key for a request (R2, see `createClientLimiter`): its LAST non-empty
- * `X-Forwarded-For` entry, trimmed and in lower case, or `"direct"` for a request with none.
- *
- * The last NON-EMPTY entry. Trimmed and lowercased so one caller cannot hold two buckets by
- * spelling itself two ways — and non-empty because a trailing comma is legal here and is what a
- * proxy appending to an empty inbound value leaves behind. Read literally, that empty tail became
- * the key, which is falsy, so those callers fell through to the shared `direct` bucket and pooled
- * one allowance between them. Only a header with nothing in it at all is `direct`.
- *
- * Exported for the statement route's read record, which counts callers by this same key and keeps
- * only a salted hash of it. The key is a client's network address: never a log line.
- */
-export function clientKeyOf(c: HeaderBearing): string {
-  const appended = c.req
-    .header("x-forwarded-for")
-    ?.split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry !== "")
-    .pop();
-  return appended ?? "direct";
-}
-
 /**
  * ONE per-client allowance per deployment, shared by every public read surface that asks for it
  * (audit C9). Keyed on the dependency object, which is the composition root's single instance, so
@@ -429,16 +405,16 @@ const clientLimiters = new WeakMap<ApiDeps, (c: HeaderBearing) => TokenBucket>()
 /**
  * The per-client limiter (R2): hand it a request, get that caller's bucket.
  *
- * Who is asking, as well as this can know: the LAST `X-Forwarded-For` entry, or `"direct"` for a
- * request that reached the process without one (localhost, a health check, a misconfigured proxy)
- * — one shared bucket for all of those, deliberately.
+ * Who is asking, as well as this can know: the caller's address as `callerAddress` reads it
+ * (`deps.callerAddress`), or `"direct"` for a request that reached the process with no address
+ * (localhost, a health check, a misconfigured proxy) — one shared bucket for all of those,
+ * deliberately.
  *
- * LAST rather than first, and the difference is whether the limit binds at all: every entry
- * before the last is a value the request arrived carrying, so a caller rotating a fake first
- * entry was handed a fresh bucket on every request and this allowance never refused it. The last
- * entry is the one appended by the proxy that received the connection, which is the only entry in
- * the header nobody upstream of it could have chosen. (The bounded map below still caps memory
- * either way — memory was never the thing keying on the first entry cost us.)
+ * The reader never answers a value the request chose: a visitor's address counts only when the
+ * website signed it, and otherwise the caller is the address the reverse proxy in front of this
+ * API wrote. A caller writing a fresh fake address on every request is therefore not handed a
+ * fresh bucket. The key is a client's network address: never a log line. (The bounded map below
+ * caps memory either way.)
  */
 export function createClientLimiter(deps: ApiDeps): (c: HeaderBearing) => TokenBucket {
   const existing = clientLimiters.get(deps);
@@ -447,7 +423,7 @@ export function createClientLimiter(deps: ApiDeps): (c: HeaderBearing) => TokenB
   // One bucket per caller (R2), bounded and least recently used (`boundedLimiter`): the key
   // dropped past the bound is the coldest one, never the scanner's own exhausted bucket.
   const bucketOf = boundedLimiter(CLIENT_BURST, CLIENT_REFILL_PER_SECOND, CLIENT_MAX_KEYS);
-  const limiter = (c: HeaderBearing): TokenBucket => bucketOf(clientKeyOf(c));
+  const limiter = (c: HeaderBearing): TokenBucket => bucketOf(deps.callerAddress(c));
   clientLimiters.set(deps, limiter);
   return limiter;
 }

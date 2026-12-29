@@ -44,11 +44,11 @@ export interface FounderDeps {
   /** An invitation is asked for: the access list is required. */
   invitationRequired: boolean;
   /** The sign-in door's own limiter of new accounts. */
-  newAccountLimiter: (callerKey: string) => boolean;
+  newAccountLimiter: (caller: string) => boolean;
   /** Asked for each challenge, and for each post of a passkey that was posted before. */
-  challengeBucket: (callerKey: string) => Pick<TokenBucket, "take">;
+  challengeBucket: (caller: string) => Pick<TokenBucket, "take">;
   /** Asked when a wallet an account holds signs in with an organization our rows do not name. */
-  signInBucket: (callerKey: string) => Pick<TokenBucket, "take">;
+  signInBucket: (caller: string) => Pick<TokenBucket, "take">;
   /** Absent, Face ID is not offered, and a founder who signs in with it cannot be checked. */
   faceId?: FounderFaceId;
   now: () => number;

@@ -94,7 +94,7 @@ export async function founderSignInCheck<T>(
     address: Address;
     /** As the page sent it: a UUID in lower case. */
     subOrganizationId?: string;
-    callerKey: string;
+    caller: string;
     admit: () => void;
     open: () => T;
   },
@@ -106,7 +106,7 @@ export async function founderSignInCheck<T>(
   if (deps.accounts.findByCurrentWallet(address) === undefined)
     finished = await finishIfBrokenOff(deps, address, subOrganizationId);
   else if (subOrganizationId !== undefined && signInBehind(deps, address) === undefined) {
-    if (!deps.signInBucket(p.callerKey).take()) throw refusal("rate_limited", 429);
+    if (!deps.signInBucket(p.caller).take()) throw refusal("rate_limited", 429);
     finished = await finishIfBrokenOff(deps, address, subOrganizationId);
   }
 

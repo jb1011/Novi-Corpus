@@ -242,8 +242,8 @@ export function mountVerifyRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiD
     // The same argument rules out spending it on an UNPAID request. A caller with no payment
     // header is only ever quoted a price: the 402 comes out of the middleware below and the
     // handler — the only thing that reads Arc — never runs. Charging the shared bucket for it let
-    // a caller rotating `x-forwarded-for` over known public ids hold `/legal-bodies` at 429 while
-    // costing us no chain read at all. So the token is taken only when a payment header is
+    // a caller rotating its network address over known public ids hold `/legal-bodies` at 429
+    // while costing us no chain read at all. So the token is taken only when a payment header is
     // present, which is the only request that can reach the handler.
     //
     // This does NOT close a garbage-header drain: a forged or malformed payment header is refused

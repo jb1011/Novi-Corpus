@@ -28,6 +28,7 @@ import type { LegalBodyTreasuryDeps } from "../legalBody/treasury";
 import { mountMcpRoute } from "../mcp/transport";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
+import type { HeaderBearing } from "./callerAddress";
 import { apiOnError } from "./errors";
 import { mountAgentBookRoutes } from "./routes/agentBook";
 import { mountApiKeyRoutes } from "./routes/apiKeys";
@@ -77,6 +78,7 @@ import { mountVerifyRoutes } from "./routes/verify";
 import { mountWorldIdRoutes } from "./routes/worldId";
 import { mountX402DemoRoutes } from "./routes/x402Demo";
 import type { EntityViewDeps } from "./views";
+import { callerAddressWithoutSecret } from "./websiteCaller";
 
 /**
  * Dependencies for the REST API.
@@ -89,6 +91,16 @@ import type { EntityViewDeps } from "./views";
  * report them as unformed.
  */
 export interface ApiDeps extends EntityViewDeps {
+  /**
+   * WHO IS CALLING (`callerAddress.ts`): the one reader of a caller's address, for every limit and
+   * count kept per caller: the new accounts a network may open, the founder doors' challenges, the
+   * sign-ins that name an organization, the founding applications, the allowance the public lookups
+   * and the paid verification share, the notice doors' budget, and the statement read record. Built
+   * once where the server starts (`websiteCallerAddress`), over the secret the website signs with.
+   * An app a test builds without one reads every caller as a reader with no secret does
+   * (`buildApiApp`).
+   */
+  callerAddress: (c: HeaderBearing) => string;
   /** The FULL document index: the view reads two methods off it, the download route also needs
    *  `findOwned` to re-assert which COMPANY a document belongs to. */
   documents?: import("../persistence/documentIndexRepository").DocumentIndexRepository;
@@ -184,7 +196,7 @@ export interface ApiDeps extends EntityViewDeps {
    * The new accounts a network may open (`newAccountLimiter`, `src/auth/accountLimiter.ts`): false
    * when the caller's key has no token left. Asked only for a wallet no account holds.
    */
-  newAccountLimiter: (callerKey: string) => boolean;
+  newAccountLimiter: (caller: string) => boolean;
   /**
    * The founders' Face ID sign-in: its rows, and Turnkey where it is configured. Wired on every box,
    * because `POST /auth/verify` asks it about every wallet (`founderSignInCheck`); absent (a test
@@ -696,6 +708,12 @@ function assertAccessWired(
 /** Build the wizard REST API app: CORS + error envelope + /healthz. Routes mounted by later tasks. */
 export function buildApiApp(deps: ApiDeps) {
   assertAccessWired(deps);
+  // An app a test builds without a reader of who is calling gets one that holds no secret: every
+  // caller is then the address the reverse proxy wrote, and no line is written. It is set on the
+  // object itself, so every mount and the MCP server read the one object (`createClientLimiter`
+  // keeps one limiter per such object, and that limiter keys its buckets by the caller's address
+  // this reader gives). The API's start always hands its own (`main.ts`).
+  deps.callerAddress ??= callerAddressWithoutSecret;
   const app = new Hono<{ Variables: AuthVars }>();
   app.use(
     "*",
@@ -860,12 +878,12 @@ export function buildApiApp(deps: ApiDeps) {
   // the page that calls them holds no session, only the token after the link's `#`. Outside
   // `protect()` for that reason, with a budget of their own by caller address, and mounted only
   // where the deployment wires them.
-  mountLegalBodyNoticeRoutes(app, deps.legalBodyNotices);
+  mountLegalBodyNoticeRoutes(app, deps.legalBodyNotices, deps.callerAddress);
   mountEnsGatewayRoutes(app, deps);
   if (deps.x402Demo) mountX402DemoRoutes(app, deps.x402Demo);
   // Public apply form. It stays outside protect(): a blanket guard would close the form.
   if (deps.founding) {
-    mountFoundingRoutes(app, { founding: deps.founding });
+    mountFoundingRoutes(app, { founding: deps.founding, callerAddress: deps.callerAddress });
   }
   mountAuthRoutes(app, deps);
   mountPasskeyRoutes(app, deps);

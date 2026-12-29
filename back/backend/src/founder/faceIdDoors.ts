@@ -105,10 +105,10 @@ const boundTo = (invite: AccessInvite | null): string =>
 
 export async function giveChallenge(
   deps: FounderDeps,
-  p: { invitation?: string; callerKey: string },
+  p: { invitation?: string; caller: string },
 ): Promise<{ challenge: string; rpId: string }> {
   const faceId = offered(deps);
-  if (!deps.challengeBucket(p.callerKey).take()) throw refusal("rate_limited", 429);
+  if (!deps.challengeBucket(p.caller).take()) throw refusal("rate_limited", 429);
   const invite = invitationOf(deps, p.invitation);
   if (invite !== null && invite.usedAt === null) await freeIfAbandoned(deps, faceId, invite);
   // From here to the end nothing waits, so what is read is what the challenge is given on.
@@ -162,7 +162,7 @@ export interface FounderPasskeyPost {
   passkey: GuardianPasskey;
   keptOn: KeptOn;
   invitation?: string;
-  callerKey: string;
+  caller: string;
 }
 
 /** The founder's own account, for the session `open` makes. */
@@ -225,7 +225,7 @@ function noteNew(
   credentialId: string,
   p: FounderPasskeyPost,
 ): void {
-  if (!deps.newAccountLimiter(p.callerKey)) {
+  if (!deps.newAccountLimiter(p.caller)) {
     // Counted, never named, as at the sign-in door.
     opsLog("new_account_limited", {});
     throw refusal("rate_limited", 429);
@@ -261,7 +261,7 @@ function notedBefore(
 ): void {
   if (p.passkey.challenge !== row.challenge) throw refusal("passkey_not_accepted", 400);
   assertMadeFor(faceId, p.passkey, row.challenge);
-  if (!deps.challengeBucket(p.callerKey).take()) throw refusal("rate_limited", 429);
+  if (!deps.challengeBucket(p.caller).take()) throw refusal("rate_limited", 429);
   deps.db.transaction(() => takeInvitationBack(deps, row)).immediate();
 }
 

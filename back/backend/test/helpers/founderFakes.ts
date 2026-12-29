@@ -16,7 +16,7 @@ import { createSiweMessage } from "viem/siwe";
 import { vi } from "vitest";
 import { accessDepsOf } from "../../src/access/access";
 import type { FounderClient } from "../../src/adapters/turnkey/founderOrg";
-import { buildApiApp } from "../../src/api/app";
+import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import type { FounderDeps } from "../../src/founder/finishSignIn";
 import { founderDepsOf } from "../../src/founder/wiring";
@@ -269,10 +269,14 @@ type Reply = {
 };
 export type FounderHarness = ReturnType<typeof founderHarness>;
 
+/** Who a request comes from: the address the proxy in front of the API writes, or the headers. */
+type From = string | Record<string, string>;
+
 /**
  * The founder doors and the sign-in over an in-memory database. Unless told otherwise, the access
  * list is required, Face ID is configured with five keys, and every network may open accounts.
- * `clock.ms` is the server's time; `ip` in a call is the client address the proxy reports.
+ * `clock.ms` is the server's time; `ip` in a call says who it comes from (`From`), read as an API
+ * with no secret reads it unless `callerAddress` is given.
  *
  * With `after`, the server that comes back once the one of that harness stopped: the same
  * database, Turnkey and clock, and nothing of what the process held.
@@ -283,7 +287,8 @@ export function founderHarness(
     faceId?: boolean;
     doors?: boolean;
     platform?: Address[];
-    newAccountLimiter?: (callerKey: string) => boolean;
+    newAccountLimiter?: (caller: string) => boolean;
+    callerAddress?: ApiDeps["callerAddress"];
     after?: { db: Database.Database; clock: { ms: number }; turnkey: FakeFounderTurnkey };
   } = {},
 ) {
@@ -293,7 +298,7 @@ export function founderHarness(
   const turnkey = p.after?.turnkey ?? fakeFounderTurnkey();
   const stores = sessionDepsOf(db);
   const limiter = { take: p.newAccountLimiter ?? (() => true) };
-  const newAccountLimiter = (callerKey: string) => limiter.take(callerKey);
+  const newAccountLimiter = (caller: string) => limiter.take(caller);
   const accessList = new SqliteAccessListRepository(db);
   const founder: FounderDeps = founderDepsOf(db, {
     accounts: stores.accounts,
@@ -328,6 +333,7 @@ export function founderHarness(
     access: accessDepsOf(p.invitationRequired ?? true, accessList, stores.accounts),
     tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     founder,
+    ...(p.callerAddress === undefined ? {} : { callerAddress: p.callerAddress }),
     ...(p.doors === false ? {} : { founderDoors: { guardianAccountsOffered: () => gate.offered } }),
   } as never);
 
@@ -350,11 +356,14 @@ export function founderHarness(
       return { status: res.status, body: text };
     }
   };
-  const post = async (path: string, body: unknown, ip = "203.0.113.1"): Promise<Reply> =>
+  const post = async (path: string, body: unknown, ip: From = "203.0.113.1"): Promise<Reply> =>
     read(
       await app.request(path, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-forwarded-for": ip },
+        headers: {
+          "content-type": "application/json",
+          ...(typeof ip === "string" ? { "x-forwarded-for": ip } : ip),
+        },
         body: typeof body === "string" ? body : JSON.stringify(body),
       }),
     );
@@ -380,7 +389,7 @@ export function founderHarness(
     });
     return code;
   }
-  const askChallenge = (invitation?: string, ip?: string) =>
+  const askChallenge = (invitation?: string, ip?: From) =>
     post("/founder/passkey/challenge", invitation === undefined ? {} : { invitation }, ip);
   /** The challenge the door gives; throws when it gives none. */
   async function challenge(invitation?: string): Promise<string> {
@@ -391,7 +400,7 @@ export function founderHarness(
   const register = (
     passkey: unknown,
     invitation?: string,
-    more: { keptOn?: unknown; ip?: string } = {},
+    more: { keptOn?: unknown; ip?: From } = {},
   ) =>
     post(
       "/founder/passkey",
@@ -405,7 +414,7 @@ export function founderHarness(
   /** The wallet's signed message, posted to the sign-in door as the page posts it. */
   async function signIn(
     who: PrivateKeyAccount,
-    more: { subOrganizationId?: unknown; ip?: string } = {},
+    more: { subOrganizationId?: unknown; ip?: From } = {},
   ): Promise<Reply> {
     const nonce = (await get("/auth/nonce")).body.nonce as string;
     const message = createSiweMessage({

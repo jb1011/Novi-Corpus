@@ -9,7 +9,6 @@ import { KEPT_ON } from "../../persistence/founderSignInRepository";
 import type { ApiDeps } from "../app";
 import { ApiError, readJson, readOptionalJson } from "../errors";
 import { noteFirstSignIn } from "../firstSignIn";
-import { callerKey } from "./founding";
 import { GuardianPasskeySchema } from "./passkey";
 
 /** A passkey with its attestation is a few KiB. */
@@ -53,19 +52,14 @@ export function mountFounderRoutes(
 
   app.post("/founder/passkey/challenge", limited, async (c) => {
     const { invitation } = ChallengeBody.parse(await readOptionalJson(c));
-    return c.json(
-      await giveChallenge(founder, {
-        invitation,
-        callerKey: callerKey(c.req.header("x-forwarded-for")),
-      }),
-    );
+    return c.json(await giveChallenge(founder, { invitation, caller: deps.callerAddress(c) }));
   });
 
   app.post("/founder/passkey", limited, async (c) => {
     const body = PasskeyBody.parse(await readJson(c));
     const signedUp = await registerPasskey(
       founder,
-      { ...body, callerKey: callerKey(c.req.header("x-forwarded-for")) },
+      { ...body, caller: deps.callerAddress(c) },
       async ({ accountId, wallet, subOrganizationId }) => {
         const at = founder.now();
         noteFirstSignIn(deps, accountId, at);

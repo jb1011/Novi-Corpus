@@ -8,7 +8,6 @@ import { UUID } from "../../util/uuid";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
 import { noteFirstSignIn } from "../firstSignIn";
-import { callerKey } from "./founding";
 
 const NONCE_TTL_MS = 600_000; // 10 min
 
@@ -51,7 +50,7 @@ export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDep
     // the new accounts' limiter; one retired from its account is refused before any token is
     // taken and before anything is written; any other is a new account, one token of its
     // network's bucket (`newAccountLimiter`), and with none left nothing is written.
-    const caller = callerKey(c.req.header("x-forwarded-for"));
+    const caller = deps.callerAddress(c);
     const admit = () => {
       if (deps.accounts.findByCurrentWallet(address) !== undefined) return;
       if (deps.accounts.isRetired(address)) throw new AuthError(RETIRED);
@@ -71,7 +70,7 @@ export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDep
       signedIn = await founderSignInCheck(deps.founder, {
         address,
         subOrganizationId,
-        callerKey: caller,
+        caller,
         admit,
         open,
       });
