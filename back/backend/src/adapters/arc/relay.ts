@@ -158,7 +158,7 @@ const MAX_REVERT_HOPS = 8;
  * nesting change and degrade every relay failure to an undecoded blob). It follows plain `cause`
  * links too, and the hop bound stops it there: cause chains can be cyclic.
  */
-function revertData(err: unknown): Hex | undefined {
+export function revertData(err: unknown): Hex | undefined {
   if (!(err instanceof BaseError)) return undefined;
   let found: Hex | undefined;
   let hops = 0;

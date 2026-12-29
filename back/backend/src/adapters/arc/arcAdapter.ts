@@ -25,6 +25,13 @@ import {
 } from "../../abis/generated";
 import { BroadcastUnconfirmedError } from "../../errors";
 import type { TreasuryConfig } from "../../types";
+import {
+  type DirectCall,
+  type PreparedDirectCall,
+  assertDirectCallAllowed,
+  assertRequestIsTheCall,
+  directCallError,
+} from "./directCall";
 import { USDC_TRANSFER_GAS } from "./gas";
 import {
   type LocalSendClient,
@@ -37,6 +44,8 @@ import {
 } from "./localSend";
 import { appendRelayTarget, relayRevertError } from "./relay";
 import { nextSenderNonce, noteSenderBroadcast } from "./senderLock";
+
+export type { DirectCall, PreparedDirectCall } from "./directCall";
 
 /**
  * How long a manager-call receipt is waited for before the caller is told to come back later.
@@ -162,6 +171,9 @@ export interface ArcAdapterDeps {
    *  (`data = calldata ++ target20`), with managerWallet demoted to executor/tx sender. Absent =>
    *  legacy direct calls, byte-identical to pre-controller behavior. */
   controller?: Address;
+  /** The contracts the platform may call itself, with data, outside the controller
+   *  ({ArcAdapter.prepareDirectCall}). Absent or empty: every direct call is refused. */
+  directCallTargets?: readonly Address[];
 }
 
 export interface CreateEntityParams {
@@ -498,6 +510,88 @@ export class ArcAdapter {
    * to decide.
    */
   async sendRawRelayedCall(rawTx: Hex): Promise<Hex> {
+    return this.sendRawPlatformTx(rawTx);
+  }
+
+  // ── The direct call: the same four doors, to a listed contract instead of the controller ─────
+  //
+  // The caller rebuilds the call from its own rows, never from a client's bytes. It estimates and
+  // prepares with no lock held, then signs, records and sends inside its sender lock. What may be
+  // called, and what is refused before a signature, is in directCall.ts.
+
+  /** Who sends `call`, once it is one this server may send. Reads nothing. */
+  private directCallSender(call: DirectCall): Account {
+    assertDirectCallAllowed(call, {
+      targets: this.d.directCallTargets,
+      controller: this.d.controller,
+    });
+    const account = this.d.managerWallet.account;
+    if (!account)
+      throw new Error(
+        "ArcAdapter: manager wallet has no account (hoist an account on the WalletClient), refusing to send/simulate as the zero address",
+      );
+    return account;
+  }
+
+  /**
+   * The gas `call` needs, and its simulation: the exact bytes, from the platform's address. A
+   * revert throws `DirectCallRevertedError`; a transport failure is rethrown untouched, and viem's
+   * message then spells out the call's data, so a caller logs its `shortMessage` at most.
+   *
+   * Asked with the ADDRESS and not the account: viem then sends one `eth_estimateGas` with no fee
+   * in it, so what the platform holds does not shape the answer and a revert is the contract's.
+   *
+   * The number is the estimate and nothing more: headroom and ceilings are the caller's.
+   */
+  async estimateDirectCall(call: DirectCall): Promise<bigint> {
+    const { address } = this.directCallSender(call);
+    try {
+      return await this.d.publicClient.estimateGas({
+        account: address,
+        to: call.to,
+        data: call.data,
+      });
+    } catch (err) {
+      throw directCallError(err, call.label);
+    }
+  }
+
+  /**
+   * Everything the direct call's transaction needs except its nonce, with the caller's `gas`,
+   * fetched with NO LOCK held. As in {prepareRelayedCall}, whatever gas or nonce the preparation
+   * came back with counts for nothing: `request.gas` is always `gas`, and the nonce is picked by
+   * {signDirectCall}.
+   */
+  async prepareDirectCall(call: DirectCall, gas: bigint): Promise<PreparedDirectCall> {
+    const account = this.directCallSender(call);
+    const prepared = await this.prepareAsPlatform({ account, to: call.to, data: call.data, gas });
+    return { call, gas, request: { ...prepared, gas } };
+  }
+
+  /**
+   * SIGN a prepared direct call locally. Nothing is sent. One RPC: the nonce.
+   *
+   * The prepared object passed through the caller's hands, so everything is checked again BEFORE
+   * the nonce is read: the call is still one this server may send, and the transaction is that
+   * call and nothing else. What is signed is a copy taken before the checks, so a change made to
+   * the caller's object while the nonce is read never reaches the signature.
+   *
+   * ⚠ THE CALLER HOLDS THE SENDER LOCK, across sign → record → send ({signFundTreasury} says why).
+   * The nonce picker refuses outside it.
+   */
+  async signDirectCall(
+    prepared: PreparedDirectCall,
+  ): Promise<{ rawTx: Hex; txHash: Hex; nonce: number }> {
+    const { call, gas } = prepared;
+    const request = { ...prepared.request };
+    this.directCallSender(call);
+    assertRequestIsTheCall({ call, gas, request }, this.d.chainId);
+    return this.signPlatformTx(request, call.label);
+  }
+
+  /** Put a signed direct call on the wire: the same send as {sendRawRelayedCall}, with NO lock of
+   *  its own and the same word on bytes the node already has. */
+  async sendRawDirectCall(rawTx: Hex): Promise<Hex> {
     return this.sendRawPlatformTx(rawTx);
   }
 
@@ -972,8 +1066,8 @@ export class ArcAdapter {
   }
 
   /**
-   * The signer behind {signFundTreasury} and {signRelayedCall}: number a prepared platform
-   * transaction from the ledger and sign it locally. THE CALLER HOLDS THE SENDER LOCK.
+   * The signer behind {signFundTreasury}, {signRelayedCall} and {signDirectCall}: number a prepared
+   * platform transaction from the ledger and sign it locally. THE CALLER HOLDS THE SENDER LOCK.
    *
    * Any nonce already in `request` is replaced: the only nonce that counts is the one picked here,
    * inside the lock. `operation` names the caller in the refusal.
@@ -1022,8 +1116,9 @@ export class ArcAdapter {
   }
 
   /**
-   * The sender behind {sendRawFundTreasury} and {sendRawRelayedCall}: hand signed bytes to the
-   * node, then raise the platform's nonce floor if — and only if — the platform key signed them.
+   * The sender behind {sendRawFundTreasury}, {sendRawRelayedCall} and {sendRawDirectCall}: hand
+   * signed bytes to the node, then raise the platform's nonce floor if, and only if, the platform
+   * key signed them.
    */
   private async sendRawPlatformTx(rawTx: Hex): Promise<Hex> {
     // The bounded client (`clients.ts`): on the saga's path this call happens inside the lock.
