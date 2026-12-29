@@ -1154,6 +1154,7 @@ export const PREVIEW = {
   sampleWallet: "Sample: fill in a wallet",
   sampleSigns: "Sample: the wallet signs it",
   sampleForm: "Sample: sign the form",
+  sampleFiled: "Sample: Wyoming files the company",
   sampleImage: "Sample. This legal body does not exist.",
   codeIs: (code: string) => `Sample: the code is ${code}.`,
   places: "Sample: this preview serves the United States, Spain and France. The real list is not fixed yet.",

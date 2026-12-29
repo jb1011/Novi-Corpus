@@ -2345,6 +2345,9 @@ html[data-theme="dark"] .journey .j-brand img {
   display: grid;
   gap: 18px;
 }
+.journey .j-filing .j-sample {
+  justify-self: start;
+}
 .journey .j-track {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

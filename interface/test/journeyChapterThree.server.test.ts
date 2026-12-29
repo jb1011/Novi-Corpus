@@ -36,6 +36,11 @@ describe("the wait", () => {
     expect(kinds(drawn("wait", { ...filed, filing: "complete" }))).toEqual(Array(4).fill("done"));
   });
 
+  test("the preview can end the filing from the screen itself, once", () => {
+    expect(drawn("wait")).toContain(PREVIEW.sampleFiled);
+    expect(drawn("wait", filed)).not.toContain(PREVIEW.sampleFiled);
+  });
+
   test("begins with getting the line, or doing it by hand", () => {
     const html = drawn("wait");
     expect(button(html)).toBe(WAIT.get);

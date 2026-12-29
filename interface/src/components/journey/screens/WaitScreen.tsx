@@ -17,7 +17,7 @@ export function WaitScreen({ journey }: { journey: JourneyActions }) {
   const { act, body } = useConnect(journey);
   return (
     <Question journey={journey} act={act} says={saysOf(state)}>
-      <Filing state={state} />
+      <Filing journey={journey} />
       <section className="j-connect" aria-labelledby="j-connect-title">
         <h2 id="j-connect-title">{WAIT.connect(state.agentName)}</h2>
         {body}
@@ -35,7 +35,7 @@ function saysOf(state: JourneyState): string | undefined {
 }
 
 /** The stages of the filing, as the server knows them. */
-function Filing({ state }: { state: JourneyState }) {
+function Filing({ journey: { state, controls } }: { journey: JourneyActions }) {
   return (
     <div className="j-filing">
       <ol className="j-track" aria-label={WAIT.filing}>
@@ -58,6 +58,9 @@ function Filing({ state }: { state: JourneyState }) {
         ))}
       </ol>
       <p className="j-hint">{WAIT.email}</p>
+      {!isFiled(state) && (
+        <SampleButton onClick={controls.wyomingFiles}>{PREVIEW.sampleFiled}</SampleButton>
+      )}
     </div>
   );
 }
