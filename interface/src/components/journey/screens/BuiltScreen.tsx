@@ -1,31 +1,11 @@
-import { groupDigits } from "@/lib/journey/card";
+import { mayInShort } from "@/lib/journey/card";
 import { filedNameOf } from "@/lib/journey/company";
-import {
-  actsOn,
-  grantOf,
-  needsPerAct,
-  sharedLimits,
-  type Permissions,
-} from "@/lib/journey/permissions";
 import type { Screen } from "@/lib/journey/state";
 import { BUILT } from "@/lib/journey/words";
-import { HEAVY_ACTS } from "@/lib/legalBody/grantForm";
 import { TickIcon } from "../icons";
 import { Question } from "../Question";
 import { SignInIfMissing } from "../SignIn";
 import type { JourneyActions } from "../useJourney";
-
-function mayInShort(permissions: Permissions): string {
-  const grant = grantOf(permissions);
-  const heavy = HEAVY_ACTS.filter((act) => grant.heavyActs[act].mode !== "not_allowed");
-  const shared = sharedLimits(grant);
-  const limits = !needsPerAct(permissions)
-    ? ""
-    : shared === null
-      ? BUILT.mayOwn
-      : BUILT.mayUpTo(groupDigits(shared.perAct));
-  return `${BUILT.mayCount(actsOn(permissions).length + heavy.length)}${limits}`;
-}
 
 /** The end of the first chapter: what was made, and what the second one asks. */
 export function BuiltScreen({ journey }: { journey: JourneyActions }) {

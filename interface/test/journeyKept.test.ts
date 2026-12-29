@@ -55,6 +55,7 @@ describe("what the browser keeps", () => {
       having({ permissions: { ...good.kept.permissions, full: { acts: {} } } }),
       having({ live: "true" }),
       having({ filing: "toString" }),
+      having({ payMethod: "cash" }),
     ])
       expect(fromKept(broken), String(broken)).toBeNull();
   });
@@ -114,13 +115,18 @@ describe("the sample server", () => {
 
   test("a check passes or fails as the preview was told, one check at a time", async () => {
     const { server, controls } = make();
+    controls.checkAnswers("person");
+    expect(await server.readCheck("person"), "nobody asked for it").toBe("running");
+    await server.askPerson();
     expect(await server.readCheck("person")).toBe("running");
     controls.setNextCheck(false);
-    await server.startCheck("person");
-    controls.setNextCheck(true);
+    controls.checkAnswers("person");
     expect(await server.readCheck("person")).toBe("failed");
-    await server.startCheck("person");
+    controls.setNextCheck(true);
+    await server.askPerson();
+    controls.checkAnswers("person");
     expect(await server.readCheck("person")).toBe("passed");
+    expect(await server.readCheck("identity")).toBe("running");
   });
 
   test("Wyoming and the agent move only when somebody makes them", async () => {
@@ -137,12 +143,69 @@ describe("the sample server", () => {
     expect(await server.readAgentAnswer()).toEqual({ wallet: SAMPLE.wallet });
   });
 
-  test("a failed payment files nothing", async () => {
-    const { server, controls } = make(journeyAt("checkout"));
-    controls.setNextPayment(false);
-    const { checkout } = await server.openCheckout("card");
-    expect(await server.readPayment(checkout)).toEqual({ kind: "failed" });
+  test("a payment that does not go through says why, and files nothing", async () => {
+    const { server, wallets, controls } = make(journeyAt("checkout"));
+    for (const [how, card, usdc] of [
+      ["refused", "refused", "funds"],
+      ["late", "late", "late"],
+    ] as const) {
+      controls.setNextPayment(how);
+      const byCard = (await server.openCheckout("card")).checkout;
+      expect(await server.readPayment(byCard)).toEqual({ kind: "running" });
+      controls.cardPays(true);
+      expect(await server.readPayment(byCard)).toEqual({ kind: "failed", why: card });
+      const inUsdc = (await server.openCheckout("usdc")).checkout;
+      expect(await wallets.pay("one", inUsdc)).toBe(true);
+      expect(await server.readPayment(inUsdc)).toEqual({ kind: "failed", why: usdc });
+    }
+    const left = (await server.openCheckout("card")).checkout;
+    controls.cardPays(false);
+    expect(await server.readPayment(left)).toEqual({ kind: "failed", why: "closed" });
+    controls.setNextPayment("closed");
+    expect(await wallets.pay("one", (await server.openCheckout("usdc")).checkout)).toBe(false);
     expect((await server.readFiling()).stage).toBe("none");
+  });
+
+  test("a payment that goes through starts the filing, by card and in USDC", async () => {
+    for (const method of ["card", "usdc"] as const) {
+      const { server, wallets, controls } = make(journeyAt("checkout"));
+      const { checkout, page } = await server.openCheckout(method);
+      expect(page === null).toBe(method === "usdc");
+      if (method === "card") controls.cardPays(true);
+      else await wallets.pay("one", checkout);
+      expect((await server.readPayment(checkout)).kind).toBe("paid");
+      expect((await server.readFiling()).stage).toBe("inProgress");
+    }
+  });
+
+  test("a place is served or not, and the server says back what it was told", async () => {
+    const { server } = make();
+    const spain = { country: "ESP", region: null };
+    expect(await server.declareResidence({ country: "DEU", region: null })).toBe("notServed");
+    expect((await server.readFounder()).place).toBeNull();
+    expect(await server.declareResidence(spain)).toBe("served");
+    await server.sendCode("email", "founder@example.com");
+    expect(await server.readFounder()).toEqual({
+      name: null,
+      place: spain,
+      email: "founder@example.com",
+    });
+  });
+
+  test("after a reload it knows the name from the document, and nothing that was typed", async () => {
+    const { server } = make(journeyAt("review"));
+    expect(await server.readFounder()).toEqual({
+      name: SAMPLE.founder.name,
+      place: null,
+      email: null,
+    });
+  });
+
+  test("only the code that was sent is right", async () => {
+    const { server } = make();
+    expect(await server.checkCode("email", SAMPLE.code)).toBe(true);
+    for (const wrong of ["111111", "24681", ""])
+      expect(await server.checkCode("phone", wrong), wrong).toBe(false);
   });
 
   test("the approval goes through its four stages before it is live", async () => {

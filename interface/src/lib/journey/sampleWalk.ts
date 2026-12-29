@@ -8,72 +8,84 @@ import type { SampleControls } from "./sampleServer";
 import type { JourneyServer } from "./server";
 import { isFiled, type JourneyEvent, type JourneyState } from "./state";
 
-export type SampleStep =
-  | { kind: "event"; event: JourneyEvent }
-  | { kind: "paymentFailed" };
-
-const event = (e: JourneyEvent): SampleStep => ({ kind: "event", event: e });
-
 export async function* sampleWalk(
   state: JourneyState,
   server: JourneyServer,
   controls: SampleControls,
-): AsyncGenerator<SampleStep> {
+): AsyncGenerator<JourneyEvent> {
   const screen = state.screen;
   switch (screen) {
     case "save":
     case "built": {
       const result = await server.signIn({ way: "faceId", invitation: SAMPLE.invitation });
-      if (result.kind === "signedIn") yield event({ type: "signedIn", account: result.account });
+      if (result.kind === "signedIn") yield { type: "signedIn", account: result.account };
       return;
     }
     case "person":
-    case "residence":
-    case "identity":
-    case "reach": {
-      await server.startCheck(screen);
+    case "identity": {
+      if (screen === "person") await server.askPerson();
+      else await server.openIdentityCheck();
+      controls.checkAnswers(screen);
       const reading = await server.readCheck(screen);
-      if (reading !== "running") yield event({ type: "check", check: screen, result: reading });
+      if (reading !== "running") yield { type: "check", check: screen, result: reading };
+      return;
+    }
+    case "residence": {
+      const answer = await server.declareResidence(SAMPLE.founder.place);
+      yield { type: "check", check: screen, result: answer === "served" ? "passed" : "failed" };
+      return;
+    }
+    case "reach": {
+      for (const [way, to] of [["email", SAMPLE.founder.email], ["phone", "+13075550100"]] as const) {
+        await server.sendCode(way, to);
+        if (!(await server.checkCode(way, SAMPLE.code))) return;
+      }
+      const { place } = await server.readFounder();
+      await server.keepContact({
+        address: { street: "1 Sample Street", more: "", city: "Sampletown", area: "", postalCode: "00000", place },
+        socialSecurity: null,
+      });
+      yield { type: "check", check: screen, result: "passed" };
       return;
     }
     case "kit":
-      await server.keepKitAddress(SAMPLE.kitAddress);
-      yield event({ type: "kitKept" });
+      await server.keepKitAddresses(SAMPLE.kit.addresses);
+      yield { type: "kitKept" };
       return;
     case "checkout": {
       const { checkout } = await server.openCheckout("card");
+      controls.cardPays(true);
       const reading = await server.readPayment(checkout);
-      if (reading.kind === "paid") yield event({ type: "paid", reference: reading.reference });
-      if (reading.kind === "failed") yield { kind: "paymentFailed" };
+      if (reading.kind === "paid") yield { type: "paid", reference: reading.reference };
       return;
     }
     case "wait": {
       if (state.agentWallet === null) {
         controls.agentAnswers();
         const answer = await server.readAgentAnswer();
-        if (answer) yield event({ type: "agentAnswered", wallet: answer.wallet });
+        if (answer) yield { type: "agentAnswered", wallet: answer.wallet };
       }
       if (!state.walletWritten) {
         await server.writeAgentWallet();
-        yield event({ type: "walletWritten" });
+        yield { type: "walletWritten" };
       }
       if (!isFiled(state)) {
         controls.wyomingFiles();
-        yield event({ type: "filing", ...(await server.readFiling()) });
+        yield { type: "filing", ...(await server.readFiling()) };
       }
       return;
     }
     case "sign": {
       await server.freezeCharter();
-      yield event({ type: "finalCharterRead" });
+      yield { type: "finalCharterRead" };
       await server.confirmPresence();
-      yield event({ type: "presenceConfirmed" });
+      yield { type: "presenceConfirmed" };
       await server.startApproval();
       while ((await server.readApproval()) !== "live");
-      yield event({ type: "live" });
+      yield { type: "live" };
       return;
     }
     default:
-      for (const answer of sampleAnswer(screen)) yield event(answer);
+      for (const answer of sampleAnswer(screen)) yield answer;
   }
 }

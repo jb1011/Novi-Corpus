@@ -76,6 +76,62 @@ export function RecordIcon({ size = 18 }: { size?: number }) {
   );
 }
 
+export function ClockIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 7.5V12l3 2" />
+    </Icon>
+  );
+}
+
+export function EyeIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M3 12c2.4-4 5.4-6 9-6s6.6 2 9 6c-2.4 4-5.4 6-9 6s-6.6-2-9-6z" />
+      <circle cx="12" cy="12" r="2.5" />
+    </Icon>
+  );
+}
+
+export function CameraIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M4 8.500h3.500l1.5-2.500h6l1.5 2.500H20v10H4z" />
+      <circle cx="12" cy="13" r="3" />
+    </Icon>
+  );
+}
+
+export function DownloadIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M12 4v10.500M7.5 10.500l4.5 4.5 4.5-4.500M5 19.500h14" />
+    </Icon>
+  );
+}
+
+export function PrintIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M7.5 9V4h9v5M7.5 16.500H4.500V9h15v7.500h-3M7.5 13.500h9V20h-9z" />
+    </Icon>
+  );
+}
+
+export function MailIcon({ size = 18 }: { size?: number }) {
+  return <Icon size={size}>{CHECK_DRAWINGS.reach}</Icon>;
+}
+
+export function BankCardIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <rect x="3" y="5.5" width="18" height="13" rx="2.4" />
+      <path d="M3 10h18M6.5 14.500h4" />
+    </Icon>
+  );
+}
+
 export function WalletIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>

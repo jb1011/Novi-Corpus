@@ -27,6 +27,26 @@ export class Stage extends Component<StageProps> {
   private readonly question = createRef<HTMLDivElement>();
   private readonly gone = createRef<HTMLDivElement>();
   private readonly goneFromPage = createRef<HTMLDivElement>();
+  private focusInside = false;
+  private changes: MutationObserver | null = null;
+
+  /** Where an answer takes the place of what held the focus, the focus goes on to the main button,
+   *  and not back to the top of the page. A frame later, so that a part which knows better where
+   *  the focus belongs has put it there first. */
+  componentDidMount() {
+    this.changes = new MutationObserver(() =>
+      requestAnimationFrame(() => {
+        if (this.focusInside && document.activeElement === document.body)
+          this.question.current?.querySelector<HTMLElement>(".j-go")?.focus({ preventScroll: true });
+      }),
+    );
+    if (this.place.current)
+      this.changes.observe(this.place.current, { childList: true, subtree: true });
+  }
+
+  componentWillUnmount() {
+    this.changes?.disconnect();
+  }
 
   getSnapshotBeforeUpdate(before: StageProps): Leaving | null {
     const question = this.question.current;
@@ -117,7 +137,17 @@ export class Stage extends Component<StageProps> {
     return (
       <>
         <div ref={this.goneFromPage} className="j-gone" aria-hidden="true" inert />
-        <div ref={this.place} className="j-stage">
+        <div
+          ref={this.place}
+          className="j-stage"
+          onFocus={() => {
+            this.focusInside = true;
+          }}
+          // The founder went somewhere else. For what is taken away, React tells of no blur.
+          onBlur={() => {
+            this.focusInside = false;
+          }}
+        >
           <div ref={this.question} key={this.props.screen} className="j-question">
             {this.props.children}
           </div>

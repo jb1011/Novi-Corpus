@@ -17,24 +17,39 @@ export function namesIn(state: JourneyState): { agent: string; company: string }
   };
 }
 
+/** What the button does while the question is being answered, where that is more than going on. */
+export type Act = {
+  label: string;
+  /** Why it is locked, or null. */
+  lock?: string | null;
+  /** Something is being waited for: the button says what, and takes no other press. */
+  busy?: boolean;
+  run: () => void;
+};
+
 /**
  * One question: where it sits, the question, what answers it, and the way forward.
  *
  * The button is never dead. While it is locked it says why beside it, and pressing it points at the
- * reason and at the field. The moment the answer is there, the lock opens.
+ * reason and at the field. The moment the answer is there, the lock opens. Where answering takes a
+ * step of its own (asking for a code, paying), the same button does it (`act`): there is one place
+ * to press, and it always holds the next thing.
  */
 export function Question({
   journey,
+  act,
   children,
 }: {
   journey: JourneyActions;
+  act?: Act;
   children: ReactNode;
 }) {
   const { state } = journey;
   const [nudges, setNudges] = useState(0);
   const { title, line } = QUESTIONS[state.screen];
   const names = namesIn(state);
-  const lock = lockOf(state);
+  const lock = act ? (act.lock ?? null) : lockOf(state);
+  const busy = act?.busy === true;
   const step = stepOf(state.screen);
   const place = placeInStep(state.screen);
   const back = previousScreen(state);
@@ -45,7 +60,8 @@ export function Question({
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (lock === null) journey.next();
+        if (busy) return;
+        if (lock === null) (act?.run ?? journey.next)();
         else {
           setNudges(nudges + 1);
           event.currentTarget.querySelector<HTMLElement>("[data-first]")?.focus();
@@ -83,7 +99,12 @@ export function Question({
       {state.screen !== "live" && (
         <div className="j-nav">
           {back !== null && (
-            <button type="button" className="j-back" onClick={() => journey.go(back)}>
+            <button
+              type="button"
+              className="j-back"
+              disabled={busy}
+              onClick={() => journey.go(back)}
+            >
               {NAV.back}
             </button>
           )}
@@ -91,11 +112,16 @@ export function Question({
             type="submit"
             className="j-go"
             data-locked={lock !== null}
-            aria-disabled={lock !== null}
+            aria-disabled={lock !== null || busy}
+            aria-busy={busy || undefined}
             aria-describedby={lock === null ? undefined : "j-reason"}
           >
-            <span>{NAV.nextOn[state.screen] ?? NAV.next}</span>
-            <LockIcon open={lock === null} />
+            <span>{act?.label ?? NAV.nextOn[state.screen] ?? NAV.next}</span>
+            {busy ? (
+              <span className="j-spin" aria-hidden="true" />
+            ) : (
+              <LockIcon open={lock === null} />
+            )}
           </button>
           {/* Always in the page, so that a screen reader hears the reason change. */}
           <p id="j-reason" className="j-reason" role="status">

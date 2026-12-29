@@ -4,15 +4,19 @@
  * in the product, somebody has to do by hand here.
  */
 import { filedNameOf } from "./company";
-import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_WALLETS } from "./samples";
-import type { ApprovalStage, JourneyServer } from "./server";
+import { CODE_LENGTH } from "./contact";
+import type { KitMaker } from "./kit";
+import { sampleCharter } from "./sampleCharter";
+import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_SERVED, SAMPLE_WALLETS } from "./samples";
+import type { ApprovalStage, CheckReading, Founder, JourneyServer, OutsideCheck, PaymentReading } from "./server";
 import type { FounderWallets } from "./wallets";
-import type { CheckKey, FilingStage, JourneyState } from "./state";
+import type { FilingStage, JourneyState, PayMethod } from "./state";
 
 /** What the outside world has done so far. */
 type World = {
   filing: FilingStage;
   firstName: string;
+  founder: Founder;
   agentAnswered: boolean;
   approval: number;
 };
@@ -24,10 +28,18 @@ const CODE_MINUTES = 15;
 export const SIGN_INS = ["works", "oneDevice", "notInvited", "cancelled"] as const;
 export type SampleSignIn = (typeof SIGN_INS)[number];
 
+/** How the next payment goes. */
+export const PAYMENTS = ["works", "refused", "closed", "late"] as const;
+export type SamplePayment = (typeof PAYMENTS)[number];
+
 export type SampleControls = {
   setNextSignIn(how: SampleSignIn): void;
   setNextCheck(passes: boolean): void;
-  setNextPayment(passes: boolean): void;
+  setNextPayment(how: SamplePayment): void;
+  /** The World App or Stripe has finished with the founder. */
+  checkAnswers(check: OutsideCheck): void;
+  /** Stripe's payment page is finished, or closed. */
+  cardPays(pays: boolean): void;
   agentAnswers(): void;
   wyomingFiles(): void;
   /** Puts the world where a journey says it is: after a reload or a jump. */
@@ -40,23 +52,36 @@ export function createSampleServer(
     wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
     now = () => Date.now(),
   } = {},
-): { server: JourneyServer; wallets: FounderWallets; controls: SampleControls } {
-  const worldOf = (from: JourneyState): World => ({
+): { server: JourneyServer; wallets: FounderWallets; kits: KitMaker; controls: SampleControls } {
+  /** What the founder typed is gone after a reload: the browser keeps none of it. Their name was
+   *  never typed, so it is still known. */
+  const worldOf = (from: JourneyState, founder?: Founder): World => ({
     filing: from.filing,
     firstName: from.companyNames[0],
+    founder: {
+      name: from.checks.identity === "passed" ? SAMPLE.founder.name : null,
+      place: from.checks.residence === "passed" ? (founder?.place ?? null) : null,
+      email: from.checks.reach === "passed" ? (founder?.email ?? null) : null,
+    },
     agentAnswered: from.agentWallet !== null,
     approval: 0,
   });
   let world = worldOf(state);
   let nextSignIn: SampleSignIn = "works";
   let nextCheckPasses = true;
-  let nextPaymentPasses = true;
-  const running = new Map<CheckKey, boolean>();
-  const sampleText = (title: string, changed: readonly string[]) => ({
-    title,
-    text: "Sample text for this preview. It is not the real text and binds nobody.",
-    changed,
-  });
+  let nextPayment: SamplePayment = "works";
+  const checks = new Map<OutsideCheck, CheckReading>();
+  const payments = new Map<string, { method: PayMethod; reading: PaymentReading }>();
+  const about = (founder: Partial<Founder>) => {
+    world = { ...world, founder: { ...world.founder, ...founder } };
+  };
+  /** How a payment that the founder went through with ends. */
+  const ending = (method: PayMethod): PaymentReading => {
+    if (nextPayment === "works") return { kind: "paid", reference: SAMPLE.reference };
+    const why = nextPayment === "refused" && method === "usdc" ? "funds" : nextPayment;
+    return { kind: "failed", why };
+  };
+  let opened = 0;
 
   const server: JourneyServer = {
     async signIn(request) {
@@ -80,33 +105,65 @@ export function createSampleServer(
       await wait(250);
       return SAMPLE_INDUSTRIES;
     },
-    async startCheck(check) {
-      running.set(check, nextCheckPasses);
-      await wait(200);
+    async askPerson() {
+      await wait(500);
+      checks.set("person", "running");
+      return { link: "Sample. This code opens nothing.", code: "SAMP-LE42" };
+    },
+    async declareResidence(place) {
+      await wait(500);
+      const served = SAMPLE_SERVED.includes(place.country);
+      about({ place: served ? place : null });
+      return served ? "served" : "notServed";
+    },
+    async openIdentityCheck() {
+      await wait(500);
+      checks.set("identity", "running");
+      return { page: "" };
     },
     async readCheck(check) {
-      const passes = running.get(check);
-      if (passes === undefined) return "running";
+      await wait(200);
+      const reading = checks.get(check) ?? "running";
+      if (check === "identity" && reading === "passed") about({ name: SAMPLE.founder.name });
+      return reading;
+    },
+    async sendCode(way, to) {
+      await wait(500);
+      if (way === "email") about({ email: to });
+    },
+    async checkCode(_way, code) {
+      await wait(400);
+      return code.length === CODE_LENGTH && code === SAMPLE.code;
+    },
+    async keepContact() {
       await wait(700);
-      running.delete(check);
-      return passes ? "passed" : "failed";
     },
-    async keepKitAddress() {
-      await wait(300);
+    async readFounder() {
+      return world.founder;
     },
-    async readCharterPreview() {
-      await wait(300);
-      return sampleText("The Charter of the legal body, as a preview", []);
+    async keepKitAddresses() {
+      await wait(400);
     },
-    async openCheckout() {
+    async readCharterPreview(draft) {
       await wait(300);
-      return { checkout: SAMPLE.reference };
+      return {
+        title: "The Charter of the legal body, as a preview",
+        text: sampleCharter(draft),
+        changed: [],
+      };
+    },
+    async openCheckout(method) {
+      await wait(400);
+      opened += 1;
+      const checkout = `sample-checkout-${opened}`;
+      payments.set(checkout, { method, reading: { kind: "running" } });
+      return { checkout, page: method === "card" ? "" : null };
     },
     async readPayment(checkout) {
-      await wait(700);
-      if (!nextPaymentPasses) return { kind: "failed" };
-      world = { ...world, filing: "inProgress" };
-      return { kind: "paid", reference: checkout };
+      await wait(200);
+      const reading = payments.get(checkout)?.reading ?? { kind: "running" };
+      if (reading.kind === "paid") world = { ...world, filing: "inProgress" };
+      return reading;
     },
     async readFiling() {
       const filed = world.filing === "filed" || world.filing === "complete";
@@ -132,7 +189,11 @@ export function createSampleServer(
     },
     async freezeCharter() {
       await wait(300);
-      return sampleText("The Charter, final text", ["The company's name and filing number"]);
+      return {
+        title: "The Charter, final text",
+        text: "Sample text for this preview. It is not the Charter, and it binds nobody.",
+        changed: ["The company's name and filing number"],
+      };
     },
     async confirmPresence() {
       await wait(700);
@@ -159,6 +220,12 @@ export function createSampleServer(
       await wait(400);
       return SAMPLE_WALLETS.find((wallet) => wallet.id === id)?.address ?? null;
     },
+    async pay(_id, checkout) {
+      await wait(1100);
+      if (nextPayment === "closed") return false;
+      payments.set(checkout, { method: "usdc", reading: ending("usdc") });
+      return true;
+    },
   };
 
   const controls: SampleControls = {
@@ -168,8 +235,19 @@ export function createSampleServer(
     setNextCheck(passes) {
       nextCheckPasses = passes;
     },
-    setNextPayment(passes) {
-      nextPaymentPasses = passes;
+    setNextPayment(how) {
+      nextPayment = how;
+    },
+    checkAnswers(check) {
+      if (checks.has(check)) checks.set(check, nextCheckPasses ? "passed" : "failed");
+    },
+    cardPays(pays) {
+      for (const [checkout, { method, reading }] of payments)
+        if (method === "card" && reading.kind === "running")
+          payments.set(checkout, {
+            method,
+            reading: pays ? ending("card") : { kind: "failed", why: "closed" },
+          });
     },
     agentAnswers() {
       world = { ...world, agentAnswered: true };
@@ -178,9 +256,10 @@ export function createSampleServer(
       world = { ...world, filing: "filed" };
     },
     match(next) {
-      world = worldOf(next);
-      running.clear();
+      world = worldOf(next, SAMPLE.founder);
+      checks.clear();
+      payments.clear();
     },
   };
-  return { server, wallets, controls };
+  return { server, wallets, kits: { make: () => SAMPLE.kit }, controls };
 }

@@ -18,6 +18,7 @@ import { emptyPermissions, type Permissions } from "./permissions";
 import {
   CHECKS,
   FILING_STAGES,
+  PAY_METHODS,
   SCREENS,
   newJourney,
   type CheckState,
@@ -26,7 +27,7 @@ import {
 import { landing } from "./steps";
 
 export const STORAGE_NAME = "novi-journey-preview";
-const VERSION = 2;
+const VERSION = 3;
 
 export const KEPT = [
   "screen",
@@ -42,6 +43,7 @@ export const KEPT = [
   "checks",
   "kitKept",
   "charterReadOf",
+  "payMethod",
   "paymentReference",
   "filing",
   "filedName",
@@ -152,6 +154,7 @@ export function fromKept(saved: string | null): JourneyState | null {
     !isText(k.companyIndustry) ||
     !isFlag(k.kitKept) ||
     !isTextOrNull(k.charterReadOf) ||
+    (k.payMethod !== null && !oneOf(PAY_METHODS, k.payMethod)) ||
     !isTextOrNull(k.paymentReference) ||
     !oneOf(FILING_STAGES, k.filing) ||
     !isTextOrNull(k.filedName) ||
@@ -177,6 +180,7 @@ export function fromKept(saved: string | null): JourneyState | null {
     checks,
     kitKept: k.kitKept,
     charterReadOf: k.charterReadOf,
+    payMethod: k.payMethod,
     paymentReference: k.paymentReference,
     filing: k.filing,
     filedName: k.filedName,

@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { SCREENS, type Screen } from "@/lib/journey/state";
-import { SIGN_INS, type SampleSignIn } from "@/lib/journey/sampleServer";
+import {
+  PAYMENTS,
+  SIGN_INS,
+  type SamplePayment,
+  type SampleSignIn,
+} from "@/lib/journey/sampleServer";
 import { isDone } from "@/lib/journey/steps";
 import { PAGE, PREVIEW } from "@/lib/journey/words";
 import { MoonIcon, SunIcon } from "./icons";
@@ -68,29 +73,42 @@ export function TopBar({ journey }: { journey: JourneyActions }) {
   );
 }
 
+function Choice<T extends string | boolean>({
+  label,
+  options,
+  value,
+  onChoose,
+}: {
+  label: string;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChoose: (value: T) => void;
+}) {
+  return (
+    <div className="j-preview-row">
+      <span>{label}</span>
+      {options.map(([option, says]) => (
+        <button
+          key={says}
+          type="button"
+          className="j-chip"
+          aria-pressed={value === option}
+          onClick={() => onChoose(option)}
+        >
+          {says}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** What stands in for Stripe, Wyoming and the agent, and a way to any screen. */
 function PreviewControls({ journey }: { journey: JourneyActions }) {
   const { state, controls } = journey;
   const [signIn, setSignIn] = useState<SampleSignIn>("works");
   const [checkPasses, setCheckPasses] = useState(true);
-  const [paymentPasses, setPaymentPasses] = useState(true);
+  const [payment, setPayment] = useState<SamplePayment>("works");
   const paid = state.paymentReference !== null && !state.live;
-  const choice = (label: string, passes: boolean, set: (passes: boolean) => void) => (
-    <div className="j-preview-row">
-      <span>{label}</span>
-      {[true, false].map((value) => (
-        <button
-          key={String(value)}
-          type="button"
-          className="j-chip"
-          aria-pressed={passes === value}
-          onClick={() => set(value)}
-        >
-          {value ? PREVIEW.passes : PREVIEW.fails}
-        </button>
-      ))}
-    </div>
-  );
   return (
     <section id="j-preview" popover="auto" className="j-preview" aria-label={PREVIEW.heading}>
       <h2>{PREVIEW.heading}</h2>
@@ -117,31 +135,36 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
           </button>
         ))}
       </div>
-      <div className="j-preview-row">
-        <span>{PREVIEW.signIn}</span>
-        {SIGN_INS.map((how) => (
-          <button
-            key={how}
-            type="button"
-            className="j-chip"
-            aria-pressed={signIn === how}
-            onClick={() => {
-              setSignIn(how);
-              controls.setNextSignIn(how);
-            }}
-          >
-            {PREVIEW.signIns[how]}
-          </button>
-        ))}
-      </div>
-      {choice(PREVIEW.checks, checkPasses, (passes) => {
-        setCheckPasses(passes);
-        controls.setNextCheck(passes);
-      })}
-      {choice(PREVIEW.payment, paymentPasses, (passes) => {
-        setPaymentPasses(passes);
-        controls.setNextPayment(passes);
-      })}
+      <Choice
+        label={PREVIEW.signIn}
+        options={SIGN_INS.map((how) => [how, PREVIEW.signIns[how]])}
+        value={signIn}
+        onChoose={(how) => {
+          setSignIn(how);
+          controls.setNextSignIn(how);
+        }}
+      />
+      <Choice
+        label={PREVIEW.checks}
+        options={[
+          [true, PREVIEW.passes],
+          [false, PREVIEW.fails],
+        ]}
+        value={checkPasses}
+        onChoose={(passes) => {
+          setCheckPasses(passes);
+          controls.setNextCheck(passes);
+        }}
+      />
+      <Choice
+        label={PREVIEW.payment}
+        options={PAYMENTS.map((how) => [how, PREVIEW.payments[how]])}
+        value={payment}
+        onChoose={(how) => {
+          setPayment(how);
+          controls.setNextPayment(how);
+        }}
+      />
       <div className="j-preview-row">
         <span>{PREVIEW.world}</span>
         <button

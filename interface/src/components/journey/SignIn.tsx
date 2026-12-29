@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { SignInRequest } from "@/lib/journey/server";
 import type { Account } from "@/lib/journey/state";
-import { shortAddress } from "@/lib/journey/wallets";
 import { SAVE } from "@/lib/journey/words";
 import { Reveal, useFocusNext } from "./fields";
 import { FaceDrawing, TickIcon, WalletIcon } from "./icons";
 import type { JourneyActions } from "./useJourney";
+import { WalletAddress, WalletList } from "./wallet";
 
 type Way = SignInRequest["way"];
 type Problem = "missing" | "notInvited" | "cancelled";
@@ -153,27 +153,15 @@ export function SignIn({ journey }: { journey: JourneyActions }) {
       ) : (
         <div key="wallet" className="j-signin-form j-appear">
           {address === null ? (
-            <div className="j-wallets" role="group" aria-label={SAVE.walletLead}>
-              <p>
-                <strong>{SAVE.walletLead}</strong>
-              </p>
-              {journey.wallets.list().map(({ id, name }, i) => (
-                <button
-                  key={id}
-                  type="button"
-                  data-first={i === 0 || undefined}
-                  disabled={busy !== null}
-                  onClick={() => void connect(id)}
-                >
-                  <WalletIcon />
-                  {name}
-                </button>
-              ))}
-              <p className="j-hint">{busy === null ? SAVE.walletSample : SAVE.walletBusy}</p>
-            </div>
+            <WalletList
+              journey={journey}
+              lead={SAVE.walletLead}
+              busy={busy !== null}
+              onChoose={(id) => void connect(id)}
+            />
           ) : (
             <>
-              <Address address={address} />
+              <WalletAddress address={address} />
               <p>{SAVE.walletLinks}</p>
             </>
           )}
@@ -239,15 +227,6 @@ function Face({ way, state }: { way: Way; state: "idle" | "looking" | "known" })
   );
 }
 
-function Address({ address }: { address: string }) {
-  return (
-    <p className="j-address" title={address}>
-      <span className="j-sr">{address}</span>
-      <span aria-hidden="true">{shortAddress(address)}</span>
-    </p>
-  );
-}
-
 function Made({ account, onLeave }: { account: Account; onLeave: () => void }) {
   return (
     <div className="j-signin-form">
@@ -260,7 +239,7 @@ function Made({ account, onLeave }: { account: Account; onLeave: () => void }) {
         )
       ) : (
         <>
-          {account.address !== null && <Address address={account.address} />}
+          {account.address !== null && <WalletAddress address={account.address} />}
           <p>
             {SAVE.walletMade} {SAVE.walletLinks}
           </p>

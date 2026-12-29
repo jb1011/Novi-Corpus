@@ -10,13 +10,21 @@ import { Backdrop } from "./Engraving";
 import { FoldedPath, Path } from "./Path";
 import { ArriveScreen } from "./screens/ArriveScreen";
 import { BuiltScreen } from "./screens/BuiltScreen";
+import { CheckoutScreen } from "./screens/CheckoutScreen";
 import { CompanyDoesScreen } from "./screens/CompanyDoesScreen";
 import { CompanyNameScreen } from "./screens/CompanyNameScreen";
 import { DoesScreen } from "./screens/DoesScreen";
 import { EmptyScreen } from "./screens/EmptyScreen";
 import { HasCompanyScreen } from "./screens/HasCompanyScreen";
+import { IdentityScreen } from "./screens/IdentityScreen";
+import { KitScreen } from "./screens/KitScreen";
 import { MayScreen } from "./screens/MayScreen";
 import { NameScreen } from "./screens/NameScreen";
+import { PersonScreen } from "./screens/PersonScreen";
+import { ReachScreen } from "./screens/ReachScreen";
+import { ReceiptScreen } from "./screens/ReceiptScreen";
+import { ResidenceScreen } from "./screens/ResidenceScreen";
+import { ReviewScreen } from "./screens/ReviewScreen";
 import { SaveScreen } from "./screens/SaveScreen";
 import { Sheet } from "./Sheet";
 import { Mover, Stage } from "./Stage";
@@ -54,6 +62,22 @@ function ScreenOf({ journey }: { journey: JourneyActions }) {
       return <CompanyDoesScreen journey={journey} />;
     case "built":
       return <BuiltScreen journey={journey} />;
+    case "person":
+      return <PersonScreen journey={journey} />;
+    case "residence":
+      return <ResidenceScreen journey={journey} />;
+    case "identity":
+      return <IdentityScreen journey={journey} />;
+    case "reach":
+      return <ReachScreen journey={journey} />;
+    case "kit":
+      return <KitScreen journey={journey} />;
+    case "review":
+      return <ReviewScreen journey={journey} />;
+    case "checkout":
+      return <CheckoutScreen journey={journey} />;
+    case "receipt":
+      return <ReceiptScreen journey={journey} />;
     default:
       return <EmptyScreen journey={journey} />;
   }

@@ -21,9 +21,10 @@ import {
   needsPerAct,
   sharedLimits,
   wholeDollars,
+  type Permissions,
 } from "./permissions";
 import { isStill } from "./steps";
-import { CARD } from "./words";
+import { BUILT, CARD } from "./words";
 
 export type CardLine = "name" | "does" | "may" | "company" | "guardian" | "kit";
 export type CardStatus = "draft" | "filing" | "filed" | "live";
@@ -101,10 +102,10 @@ const amount = (typed: string): string => groupDigits(wholeDollars(typed)!);
 
 /** The sentences under the acts. While an amount or a choice is still missing there are none: half
  *  a limit is no limit. */
-function termsOf(state: JourneyState, grant: GrantFormState): string[] {
+function termsOf(permissions: Permissions, grant: GrantFormState): string[] {
   if (grantProblems(grant).length > 0) return [];
   const terms: string[] = [];
-  if (needsPerAct(state.permissions)) {
+  if (needsPerAct(permissions)) {
     const shared = sharedLimits(grant);
     terms.push(
       shared === null
@@ -126,10 +127,23 @@ function termsOf(state: JourneyState, grant: GrantFormState): string[] {
   return terms;
 }
 
-function mayOf(state: JourneyState): Card["may"] {
-  const acts = actsOn(state.permissions);
-  const terms = termsOf(state, grantOf(state.permissions));
+export function mayOf(permissions: Permissions): Card["may"] {
+  const acts = actsOn(permissions);
+  const terms = termsOf(permissions, grantOf(permissions));
   return acts.length === 0 && terms.length === 0 ? null : { acts, terms };
+}
+
+/** What the agent may do, in one line: "5 things allowed, up to 500 US dollars per act". */
+export function mayInShort(permissions: Permissions): string {
+  const grant = grantOf(permissions);
+  const heavy = HEAVY_ACTS.filter((act) => grant.heavyActs[act].mode !== "not_allowed");
+  const shared = sharedLimits(grant);
+  const limits = !needsPerAct(permissions)
+    ? ""
+    : shared === null
+      ? BUILT.mayOwn
+      : BUILT.mayUpTo(groupDigits(shared.perAct));
+  return `${BUILT.mayCount(actsOn(permissions).length + heavy.length)}${limits}`;
 }
 
 /** The same as one text. */
@@ -152,7 +166,7 @@ export function cardOf(state: JourneyState): Card {
   return {
     name: state.agentName.trim() || null,
     does: state.agentDoes.trim() || null,
-    may: mayOf(state),
+    may: mayOf(state.permissions),
     company:
       state.filedName !== null
         ? { name: state.filedName, number: state.filingNumber }

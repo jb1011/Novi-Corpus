@@ -1,27 +1,11 @@
 /** Chapter one as it is drawn: what each screen says in each of its states, without a browser. */
-import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import { JourneyRoom } from "@/components/journey/Journey";
 import { industriesNear } from "@/lib/journey/company";
 import { emptyPermissions, fullFromShort } from "@/lib/journey/permissions";
-import { SAMPLE, SAMPLE_INDUSTRIES, journeyAt, samplePermissions } from "@/lib/journey/samples";
-import type { Account, JourneyState, Screen } from "@/lib/journey/state";
+import { SAMPLE, SAMPLE_INDUSTRIES, samplePermissions } from "@/lib/journey/samples";
+import type { Account } from "@/lib/journey/state";
 import { BUILT, COMPANY, DOES, LOCKS, MAY, NAV, SAVE } from "@/lib/journey/words";
-
-/** The question alone: the card and the preview's controls are left out. */
-function drawn(screen: Screen, more: Partial<JourneyState> = {}): string {
-  const html = renderToString(
-    createElement(JourneyRoom, { initial: { ...journeyAt(screen), ...more } }),
-  ).replaceAll("<!-- -->", "");
-  return html
-    .slice(html.indexOf('<form class="j-ask"'), html.indexOf("</form>"))
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#x27;", "'")
-    .replaceAll("&amp;", "&");
-}
-const locked = (html: string): boolean => /class="j-go" data-locked="true"/.test(html);
-const count = (html: string, what: RegExp): number => (html.match(what) ?? []).length;
+import { count, drawn, locked } from "./journeyDrawn";
 
 describe("what the agent does", () => {
   test("starts empty, says that the line is public, and offers three examples", () => {

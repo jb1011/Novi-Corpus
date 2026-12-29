@@ -1416,7 +1416,7 @@ html[data-theme="dark"] .journey .j-brand img {
 /* Built */
 .journey .j-recap li {
   display: grid;
-  grid-template-columns: 24px 74px minmax(0, 1fr) auto;
+  grid-template-columns: 24px 82px minmax(0, 1fr) auto;
   gap: 0 16px;
   align-items: start;
   padding: 13px 0;
@@ -1473,6 +1473,674 @@ html[data-theme="dark"] .journey .j-brand img {
   color: var(--ink);
 }
 
+/* What a check says before it starts, while it waits, and when it is over */
+.journey .j-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0 0 10px;
+  font-size: 15.5px;
+}
+.journey .j-facts > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.journey .j-facts dt {
+  display: grid;
+  color: var(--muted);
+}
+.journey .j-facts dd {
+  margin: 0;
+}
+.journey .j-check {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  gap: 32px;
+  align-items: center;
+}
+.journey .j-check .j-facts {
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+}
+.journey .j-square {
+  display: grid;
+  place-items: center;
+  width: 216px;
+  height: 216px;
+  border: 1.5px dashed var(--dim);
+  border-radius: 26px;
+  color: var(--muted);
+}
+.journey .j-square[data-ready="true"] {
+  overflow: clip;
+  border: 1px solid var(--line-2);
+  background: #ffffff;
+  box-shadow: 0 18px 34px -24px rgba(30, 24, 8, 0.5);
+}
+.journey .j-square-to-come {
+  width: 100%;
+  color: var(--line-2);
+}
+.journey .j-square-person {
+  color: var(--ink);
+}
+.journey .j-square-person * {
+  stroke: currentColor;
+}
+.journey .j-square-code {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: #0b0b0c;
+}
+.journey .j-check-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.journey .j-on-phone {
+  display: none;
+}
+.journey .j-check-says {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.journey .j-check-lead {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.journey .j-code {
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: var(--panel-3);
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
+}
+.journey .j-waits {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+/* What the preview does by hand looks like the preview's own button in the bar. */
+.journey .j-sample {
+  min-height: 42px;
+  padding: 6px 18px;
+  border: 1px dashed var(--dim);
+  border-radius: 999px;
+  font-size: 14.5px;
+  text-align: left;
+}
+.journey .j-sample:hover {
+  border-color: var(--ink);
+}
+.journey .j-passed {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+}
+.journey .j-passed-says {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.journey .j-big-stamp {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 124px;
+  height: 124px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow:
+    inset 0 0 0 7px var(--ink),
+    inset 0 0 0 8.5px color-mix(in srgb, var(--panel) 45%, transparent);
+  color: var(--panel);
+  rotate: -7deg;
+}
+.journey .j-place {
+  display: grid;
+  gap: 10px;
+  max-width: 620px;
+}
+.journey .j-place-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+}
+.journey .j-place-label {
+  font-weight: 500;
+}
+.journey .j-needs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 14px;
+  margin: 6px 0 12px;
+}
+.journey .j-needs li {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel-2);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.journey .j-needs svg {
+  margin-bottom: 8px;
+}
+.journey .j-needs strong {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.journey .j-needs span {
+  color: var(--muted);
+}
+.journey .j-reading {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 16px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel-2);
+}
+.journey .j-reading .j-spin {
+  width: 20px;
+  height: 20px;
+  margin-top: 5px;
+}
+
+/* Where to reach the founder: one stop open at a time */
+.journey .j-stops {
+  display: grid;
+  margin-top: 6px;
+}
+.journey .j-stops > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 18px;
+  padding-bottom: 24px;
+}
+.journey .j-stops > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 32px;
+  bottom: 4px;
+  left: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--line-2);
+}
+.journey .j-stops > li[data-kind="done"]::before {
+  background: var(--ink);
+}
+.journey .j-stops .j-dot,
+.journey .j-after .j-dot {
+  width: 26px;
+  height: 26px;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.journey .j-stops > li:not([data-kind="done"]) .j-dot,
+.journey .j-after .j-dot {
+  border: 1.5px solid var(--dim);
+  background: none;
+  color: var(--muted);
+}
+.journey .j-stops > li[data-kind="open"] .j-dot {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.journey .j-stops h2 {
+  font-size: 18px;
+  line-height: 26px;
+  letter-spacing: -0.015em;
+}
+.journey .j-stops > li[data-kind="next"] h2 {
+  color: var(--muted);
+  font-weight: 500;
+}
+.journey .j-stop-says {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 18px;
+  overflow-wrap: anywhere;
+}
+.journey .j-stop-says .j-quiet {
+  padding: 4px 0;
+}
+.journey .j-stop-in {
+  display: grid;
+  gap: 12px;
+  max-width: 480px;
+  margin-top: 12px;
+}
+.journey .j-line-field {
+  max-width: none;
+}
+.journey .j-line-field input {
+  width: 100%;
+  letter-spacing: 0;
+}
+.journey .j-field input::placeholder {
+  color: var(--dim);
+}
+.journey .j-digits input {
+  width: 220px;
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  font-variant-numeric: tabular-nums;
+}
+.journey .j-address-lines {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+}
+.journey .j-line-field[data-wide="true"] {
+  grid-column: 1 / -1;
+}
+.journey .j-four {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.journey .j-four ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px 30px;
+  margin-bottom: 20px;
+}
+.journey .j-four li {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: 104px;
+  font-size: 14px;
+  line-height: 1.3;
+  text-align: center;
+}
+.journey .j-four .j-big-stamp {
+  width: 88px;
+  height: 88px;
+}
+.journey .j-four li:nth-child(even) .j-big-stamp {
+  rotate: 6deg;
+}
+
+/* The recovery kit */
+.journey .j-kit-page {
+  position: relative;
+  max-width: 620px;
+  margin-bottom: 8px;
+  padding: 20px 28px 22px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: var(--card-shadow);
+}
+.journey .j-kit-page::before {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border: 1px solid var(--engrave);
+  border-radius: 3px;
+  pointer-events: none;
+}
+.journey .j-kit-page header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.journey .j-kit-page h2 {
+  flex: 1;
+  font-size: 23px;
+  letter-spacing: -0.025em;
+}
+.journey .j-kit-page .j-small-mark {
+  flex: none;
+  width: 58px;
+  height: 58px;
+}
+.journey .j-kit-page .j-small-mark .j-letter {
+  font-size: 44px;
+}
+.journey .j-kit-page ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 20px;
+  margin-top: 12px;
+}
+.journey .j-kit-page li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.journey .j-kit-page li span {
+  min-width: 18px;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.journey .j-kit-paper {
+  display: none;
+}
+.journey .j-kit-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.journey a.j-ghost:hover {
+  border-color: var(--ink);
+}
+.journey .j-kit-says {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 62ch;
+  margin-top: 16px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.journey .j-kit-ask {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+.journey .j-kit-ask h2 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+.journey .j-kit-words {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 210px));
+  gap: 16px;
+  margin: 10px 0 6px;
+}
+.journey .j-kit-words input {
+  width: 100%;
+  letter-spacing: 0;
+}
+.journey .j-kit-kept {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+}
+.journey .j-kit-shield {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 124px;
+  height: 124px;
+  border-radius: 32px;
+  background: var(--ink);
+  color: var(--panel);
+}
+
+/* The review */
+.journey .j-ask-body > section {
+  margin-top: 22px;
+}
+.journey .j-charter {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 20px;
+  padding: 24px;
+  border: 1px solid var(--line-2);
+  border-radius: 20px;
+  background: var(--panel-2);
+}
+.journey .j-charter > div {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.journey .j-charter .j-ghost {
+  margin-top: 6px;
+}
+.journey .j-charter-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.journey .j-charter[data-read="true"] .j-charter-icon {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--panel);
+}
+.journey .j-price {
+  display: grid;
+  gap: 8px;
+  max-width: 62ch;
+}
+.journey .j-price-number {
+  font-size: 38px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+.journey .j-price .j-note {
+  margin-top: 6px;
+  font-weight: 500;
+}
+.journey .j-methods {
+  margin-top: 12px;
+}
+.journey .j-methods .j-choice {
+  gap: 4px;
+  padding: 20px;
+}
+.journey .j-methods svg {
+  margin-bottom: 6px;
+}
+.journey .j-methods .j-choice-tick svg {
+  margin: 0;
+}
+
+/* A long text, in a panel of its own */
+.journey :is(.j-reader, .j-window) {
+  margin: auto;
+  padding: 0;
+  overflow: visible;
+  border: 1px solid var(--line-2);
+  border-radius: 24px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 40px 90px -40px rgba(0, 0, 0, 0.6);
+}
+.journey :is(.j-reader, .j-window)::backdrop {
+  background: rgba(9, 9, 9, 0.55);
+}
+.journey .j-reader {
+  width: min(720px, calc(100vw - 32px));
+}
+.journey .j-reader-in {
+  display: flex;
+  flex-direction: column;
+  height: min(780px, calc(100dvh - 48px));
+}
+.journey .j-reader header {
+  position: relative;
+  flex: none;
+  padding: 20px 64px 18px 32px;
+  border-bottom: 1px solid var(--line);
+}
+.journey .j-reader header h2 {
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+.journey .j-reader header .j-sheet-close {
+  top: 13px;
+}
+.journey .j-reader-text {
+  flex: 1;
+  min-height: 0;
+  padding: 26px 32px 32px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 24px 24px;
+  outline-offset: -3px;
+}
+.journey .j-reader-text > div {
+  gap: 16px;
+  max-width: 68ch;
+}
+.journey .j-reader-text :is(p, li, ul) {
+  font-size: 16px;
+  line-height: 1.6;
+}
+.journey .j-reader-text :is(h3, h4, h5) {
+  margin-top: 14px;
+  font-size: 18px;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+.journey .j-reader-text h3 {
+  font-size: 24px;
+}
+.journey .j-reader-text .j-ink {
+  margin-top: 28px;
+}
+
+/* The payment */
+.journey .j-window {
+  width: min(460px, calc(100vw - 32px));
+  padding: 30px;
+  border-style: dashed;
+}
+.journey .j-window h2 {
+  margin-bottom: 10px;
+  font-size: 22px;
+  letter-spacing: -0.025em;
+}
+.journey .j-window-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  margin-top: 22px;
+}
+.journey .j-bill {
+  display: grid;
+  gap: 8px;
+  max-width: 620px;
+  margin-bottom: 14px;
+  padding: 22px 0;
+  border-block: 1px solid var(--line-2);
+}
+.journey .j-bill p:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 28px;
+  font-size: 18px;
+  line-height: 1.4;
+}
+.journey .j-bill strong {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.journey .j-payer {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+.journey .j-other-way {
+  justify-self: start;
+}
+
+/* The receipt */
+.journey .j-receipt {
+  --bite: 7px;
+  max-width: 620px;
+  padding: 24px 28px 34px;
+  background: var(--panel-3);
+  mask:
+    linear-gradient(#000 0 0) 0 0 / 100% calc(100% - var(--bite)) no-repeat,
+    radial-gradient(circle at 50% 0, #000 calc(var(--bite) - 0.5px), transparent var(--bite)) 0 100% / calc(var(--bite) * 2) var(--bite) round no-repeat;
+  border-radius: 18px 18px 0 0;
+}
+.journey .j-receipt header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 18px;
+  border-bottom: 1px dashed var(--dim);
+}
+.journey .j-receipt header span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.journey .j-receipt header strong {
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.journey .j-receipt dl {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+}
+.journey .j-receipt dl > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 16px;
+}
+.journey .j-receipt dt {
+  color: var(--muted);
+}
+.journey .j-receipt dd {
+  margin: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.journey .j-after h2 {
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+.journey .j-after ol {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+}
+.journey .j-after li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 16px;
+}
+.journey .j-after li p {
+  color: var(--muted);
+}
+
 /* A screen that is not drawn yet */
 .journey .j-empty {
   display: grid;
@@ -1498,6 +2166,9 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-problem {
   font-size: 15px;
   color: var(--red);
+}
+.journey .j-problem + .j-quiet {
+  justify-self: start;
 }
 .journey .j-spin {
   width: 14px;
@@ -2102,6 +2773,65 @@ html[data-theme="dark"] .journey .j-brand img {
   .journey .j-recap .j-quiet {
     grid-area: 1 / 3;
   }
+  .journey :is(.j-passed, .j-kit-kept) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 22px;
+  }
+  .journey :is(.j-big-stamp, .j-kit-shield) {
+    width: 104px;
+    height: 104px;
+  }
+  .journey .j-four ul {
+    gap: 20px 12px;
+  }
+  .journey .j-four li {
+    width: 144px;
+  }
+  .journey .j-check {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  .journey .j-on-phone {
+    display: inline-flex;
+  }
+  .journey .j-stops > li {
+    gap: 14px;
+  }
+  .journey .j-kit-page {
+    padding: 22px 20px;
+  }
+  .journey .j-kit-page ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .journey .j-kit-ways .j-ghost {
+    flex: 1 1 140px;
+  }
+  .journey .j-kit-words {
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .journey .j-charter {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 20px;
+  }
+  .journey .j-reader header {
+    padding-left: 22px;
+  }
+  .journey .j-reader-text {
+    padding: 20px 22px 26px;
+  }
+  .journey .j-reader-text .j-ink {
+    width: 100%;
+  }
+  .journey .j-receipt {
+    padding: 20px 20px 30px;
+  }
+  .journey .j-receipt dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
   /* Empty, it takes no room, and stays in the page to be heard when it changes. */
   .journey .j-reason:empty {
     min-height: 0;
@@ -2111,8 +2841,17 @@ html[data-theme="dark"] .journey .j-brand img {
     order: -1;
     flex-basis: 100%;
   }
+  /* One row, however long the button's text is: the text takes two lines before the button does. */
   .journey .j-go {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 6px 18px;
+    line-height: 1.2;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .journey .j-back {
+    padding: 0 20px;
   }
   .journey .j-arrive-start {
     flex-direction: column;
@@ -2360,6 +3099,40 @@ html[data-theme="dark"] .journey .j-brand img {
     stroke-dasharray: 1;
     animation: j-draw 700ms ease-out;
   }
+  /* The same stamp in the answer, large, a moment before the one on the card. */
+  .journey .j-big-stamp {
+    animation: j-stamp 420ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+  .journey .j-four li:nth-child(2) .j-big-stamp {
+    animation-delay: 70ms;
+  }
+  .journey .j-four li:nth-child(3) .j-big-stamp {
+    animation-delay: 140ms;
+  }
+  .journey .j-four li:nth-child(4) .j-big-stamp {
+    animation-delay: 210ms;
+  }
+  .journey .j-four .j-big-stamp {
+    animation-fill-mode: backwards;
+  }
+  .journey .j-kit-shield .j-shield {
+    stroke-dasharray: 1;
+    animation: j-draw 900ms ease-out;
+  }
+  .journey .j-square[data-ready="true"] .j-square-code {
+    animation: j-fade 260ms ease-out;
+  }
+  .journey .j-stops .j-dot {
+    transition:
+      background-color 200ms ease-out,
+      border-color 200ms ease-out;
+  }
+  .journey a.j-ghost {
+    transition: border-color 140ms ease-out;
+  }
+  .journey .j-window[open] {
+    animation: j-rise 220ms ease-out;
+  }
   .journey .j-seal[data-closed="true"] svg {
     animation: j-seal 760ms cubic-bezier(0.2, 0.9, 0.3, 1);
   }
@@ -2384,12 +3157,19 @@ html[data-theme="dark"] .journey .j-brand img {
   }
 
   /* Nothing moves on the review, the payment and the signature, whatever the rules above say. */
-  .journey[data-still="true"] :is(.j-card, .j-path, .j-backdrop, .j-strip) *,
-  .journey[data-still="true"] :is(.j-sheet, .j-rail, .j-strip),
-  .journey[data-still="true"] .j-sheet::backdrop {
+  .journey[data-still="true"],
+  .journey[data-still="true"] *,
+  .journey[data-still="true"] ::before,
+  .journey[data-still="true"] ::after,
+  .journey[data-still="true"] ::backdrop {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* There a wait is said in words: a wheel that does not turn says nothing. */
+.journey[data-still="true"] .j-spin {
+  display: none;
 }
 
 @keyframes j-rise {
@@ -2489,5 +3269,54 @@ html[data-theme="dark"] .journey .j-brand img {
 @keyframes j-spin {
   to {
     transform: rotate(1turn);
+  }
+}
+
+/* On paper: the page of the recovery kit, alone, black on white. */
+@page kit {
+  margin: 18mm;
+}
+@media print {
+  body:has(.j-kit-page) > :not(:has(.j-kit-page)),
+  .journey:has(.j-kit-page) :not(:has(.j-kit-page), .j-kit-page, .j-kit-page *) {
+    display: none !important;
+  }
+  html:has(.j-kit-page) .journey {
+    --ink: #000000;
+    --muted: #333333;
+    --panel: #ffffff;
+    --line: #bbbbbb;
+    --engrave: #999999;
+    --engrave-strong: #555555;
+    background: #ffffff;
+  }
+  html:has(.j-kit-page),
+  html body:has(.j-kit-page) {
+    background: #ffffff;
+  }
+  .journey[data-layout] :has(.j-kit-page) {
+    display: block;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+    background: none;
+    box-shadow: none;
+  }
+  .journey .j-kit-page {
+    page: kit;
+    max-width: none;
+    padding: 40px;
+    border-color: #999999;
+    box-shadow: none;
+  }
+  .journey .j-kit-page ol {
+    margin: 24px 0;
+  }
+  .journey .j-kit-paper {
+    display: grid;
+    gap: 10px;
+    font-size: 15px;
   }
 }

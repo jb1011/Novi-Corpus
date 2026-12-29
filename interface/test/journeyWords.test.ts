@@ -18,7 +18,8 @@ function called(value: unknown): unknown {
 }
 
 const names = { agent: "Atlas", company: "Atlas Freight DAO LLC" };
-const { BUILT, CARD, COMPANY, DOES, LOCKS, MAY, PATH, PREVIEW, QUESTIONS, SAVE } = words;
+const { BUILT, CARD, COMPANY, DIRECTORY, DOES, IDENTITY, KIT, LOCKS, MAY, PATH, PREVIEW } = words;
+const { QUESTIONS, REACH, RECEIPT, RESIDENCE, REVIEW, SAVE } = words;
 /** Said by the design, word for word: it says that nothing holds the agent to its limits. */
 const DECLARED = MAY.declared;
 const FROM_FUNCTIONS = [
@@ -49,8 +50,18 @@ const FROM_FUNCTIONS = [
   COMPANY.prefer("Atlas Freight"),
   COMPANY.prefer(""),
   COMPANY.purposeCount(3, 50),
-  COMPANY.industryCount(1),
-  COMPANY.industryFound(1),
+  DIRECTORY.count(1),
+  DIRECTORY.found(1),
+  ...[null, "Spain"].flatMap((place) => [RESIDENCE.served(place), RESIDENCE.notServed(place)]),
+  IDENTITY.passedName("Sam Sample"),
+  REACH.sent("sam@example.com"),
+  KIT.word(7),
+  REVIEW.place("Spain"),
+  REVIEW.email("sam@example.com"),
+  RECEIPT.copy(null),
+  RECEIPT.copy("sam@example.com"),
+  ...sentencesOf(RECEIPT.steps("")),
+  ...sentencesOf(RECEIPT.steps("Atlas")),
   BUILT.mayCount(1),
   BUILT.mayCount(2),
   BUILT.mayUpTo("500"),
@@ -69,7 +80,7 @@ const FROM_FUNCTIONS = [
   ...Object.values(LOCKS.companyName).flatMap((say) => [say(0), say(1), say(2)]),
   LOCKS.agent(""),
   LOCKS.agent("Atlas"),
-  PREVIEW.emptyLine(2),
+  PREVIEW.codeIs("246810"),
 ];
 const ALL = [...sentencesOf(called({ ...words })), ...FROM_FUNCTIONS].filter(Boolean);
 

@@ -8,8 +8,10 @@
 import type { Above, ActKey, Counterparties, HeavyAct, HeavyMode } from "@/lib/legalBody/grantForm";
 import type { NameProblem, PurposeProblem } from "./company";
 import type { PermissionsLine, PermissionsProblem } from "./permissions";
-import type { SampleSignIn } from "./sampleServer";
-import type { CheckKey, Screen } from "./state";
+import type { CodeWay, ContactProblem } from "./contact";
+import type { SamplePayment, SampleSignIn } from "./sampleServer";
+import type { PaymentProblem } from "./server";
+import type { CheckKey, PayMethod, Screen } from "./state";
 import type { CardLine, CardStatus } from "./card";
 import type { Chapter, Step, WaitingOn } from "./steps";
 
@@ -179,7 +181,7 @@ export const NAV = {
   enter: "Enter",
   nextOn: {
     built: "Make it official",
-    review: "Go to the payment",
+    review: `Pay ${PRICE} and file with Wyoming`,
     receipt: "Follow the filing",
     wait: "Go to your approval",
   } as Partial<Record<Screen, string>>,
@@ -230,39 +232,37 @@ export const QUESTIONS: Record<Screen, Question> = {
   person: {
     title: () => "Show that you are a real person.",
     line: () =>
-      "A code to scan with the World App. About ten seconds. We learn that you are one person, never who.",
+      "Before we file, confirm it is you. First, that one real person stands behind this company.",
   },
   residence: {
     title: () => "Where do you live?",
-    line: () => "We can only form companies for residents of some places. Seen by us only.",
+    line: () => "We can only form companies for residents of some places.",
   },
   identity: {
     title: () => "Confirm your identity.",
-    line: () =>
-      "A photo of your document and a short selfie, checked by Stripe. About two minutes. The company is filed in your name.",
+    line: () => "The company is filed in your name, and a document has to show it.",
   },
   reach: {
     title: () => "Where can we reach you?",
     line: () =>
-      "Your email and phone, each with a code, and your address. They go on the filing: you are the person responsible for the company.",
+      "It is how we warn you if anyone tries to take your account. The filing needs it too: you are the person responsible for the company.",
   },
   kit: {
     title: () => "Keep your recovery kit.",
     line: () =>
-      "One page with twelve words. It gets your account back if you lose your sign-in, after a 7-day wait.",
+      "One page with twelve words. It gets your account back if you lose your sign-in, after a 7-day wait. Keep it where you keep your passport.",
   },
   review: {
     title: () => "Check everything, then pay.",
-    line: () => "Once the filing has started it cannot be undone and is not refunded.",
+    line: () => "Nothing is paid and nothing is filed yet.",
   },
   checkout: {
     title: () => `Pay ${PRICE}.`,
-    line: () => "By card, or in USDC from any wallet. If the payment fails, nothing is filed.",
+    line: () => "If the payment does not go through, nothing is filed.",
   },
   receipt: {
     title: () => "Paid. The filing has started.",
-    line: () =>
-      "We create your account with your kit named in it, and Wyoming files the company. There is nothing to approve.",
+    line: () => "Here is your receipt, and what happens now.",
   },
   wait: {
     title: ({ company }) => company,
@@ -468,14 +468,18 @@ export const COMPANY = {
   purposeFrom: (agent: string) => `Taken from what ${agentWord(agent)} does. Change it if you like.`,
   purposeCount: (count: number, of: number) => `${count} of ${of}`,
   industry: "Its industry",
-  industryPlaceholder: "Search the list",
   industryNear: "Close to your line",
-  industryNone: "Nothing in the list has these letters. Try a wider word.",
-  industryLoading: "Reading the list",
-  industryCount: (count: number) => `${count} in the list`,
-  industryFound: (count: number) => `${count} found`,
   industryChange: "Change the industry",
   industrySample: "A sample of the filing service's list, which has more than 800.",
+} as const;
+
+/** A list with a search over it. */
+export const DIRECTORY = {
+  search: "Search the list",
+  loading: "Reading the list",
+  none: "Nothing in the list has these letters. Try a wider word.",
+  count: (count: number) => `${count} in the list`,
+  found: (count: number) => `${count} found`,
 } as const;
 
 export const BUILT = {
@@ -498,6 +502,253 @@ export const BUILT = {
     { lead: "Pay, and we file", text: "You read the Charter first. Wyoming takes a few days." },
   ],
   saveLead: "Save it first. From here on you need your account.",
+} as const;
+
+/** What each check says before it starts: how long it takes, and who sees it. */
+export const FACTS: Record<CheckKey, { time: string; seen: string }> = {
+  person: { time: "About ten seconds", seen: "We learn that you are one person, never who" },
+  residence: { time: "One choice", seen: "Seen by us only" },
+  identity: { time: "About two minutes", seen: "Checked by Stripe" },
+  reach: { time: "About a minute", seen: "Seen by us and by the filing service" },
+};
+export const FACTS_LABELS = { time: "How long", seen: "Who sees it" } as const;
+
+export const PERSON = {
+  show: "Show the code",
+  showBusy: "Asking for a code",
+  lead: "Scan this with the World App.",
+  square: "The code to scan",
+  onPhone: "Open the World App",
+  codeOpen: "Use a code",
+  codeLead: "Type this in the World App.",
+  codeNote: "No World App yet? Use a code: it still holds once you have installed it.",
+  codeBack: "Scan the square instead",
+  waiting: "Waiting for the World App",
+  passed: "You are a real person.",
+  passedNote: "We know that you are one person. We do not know which one.",
+  failed: "The World App did not confirm it.",
+  failedNote: "Nothing is lost. Ask for a new code and try again.",
+  again: "Show a new code",
+} as const;
+
+export const RESIDENCE = {
+  list: "The place where you live",
+  state: "Which state?",
+  busy: "One moment",
+  served: (place: string | null) =>
+    place === null
+      ? "We can form a company for a resident of the place you gave."
+      : `We can form a company for a resident of ${place}.`,
+  notServed: (place: string | null) =>
+    place === null
+      ? "We cannot form a company for residents there yet."
+      : `We cannot form a company for residents of ${place} yet.`,
+  notServedNote: "What you made is kept. Choose again if this is not where you live.",
+  change: "Choose another place",
+} as const;
+
+export const IDENTITY = {
+  need: "What you need",
+  needs: [
+    { lead: "A document", text: "A passport, an identity card or a driving licence." },
+    { lead: "A camera", text: "For a photo of it and a short selfie." },
+  ],
+  name: "Your name is read from the document. You never type it.",
+  start: "Continue with Stripe",
+  opening: "Opening Stripe",
+  reading: "Stripe is checking your document",
+  readingNote: "It can take a minute. You can stay here, or come back to this step.",
+  passed: "Your identity is confirmed.",
+  passedName: (name: string) => `The company is filed in the name of ${name}.`,
+  passedNote: "Not your name? Write to us before you pay.",
+  failed: "Stripe could not confirm your document.",
+  failedNote:
+    "The usual reasons: a photo that is not sharp, a document out of date, or a face in the dark.",
+  again: "Start again with Stripe",
+} as const;
+
+export const REACH = {
+  stops: {
+    email: {
+      title: "Your email",
+      label: "Email address",
+      placeholder: "you@example.com",
+      note: "We send you a code.",
+      other: "Use another address",
+    },
+    phone: {
+      title: "Your phone",
+      label: "Phone number, with its country code",
+      placeholder: "+1 307 555 0100",
+      note: "We text you a code. If anyone ever uses your recovery kit, we also call this number.",
+      other: "Use another number",
+    },
+  } satisfies Record<CodeWay, Record<string, string>>,
+  send: "Send the code",
+  sending: "Sending the code",
+  sent: (to: string) => `The code is on its way to ${to}.`,
+  code: "The six digits",
+  wrong: "This is not the code we sent, or it is too old. Type it again, or ask for a new one.",
+  newCode: "Send a new code",
+  newCodeSent: "A new code is on its way.",
+  change: "Change",
+  address: {
+    title: "Your address",
+    note: "It goes on the filing.",
+    street: "Street and number",
+    more: "Apartment or floor, if there is one",
+    city: "City",
+    area: "Province or region, if there is one",
+    postalCode: "Postal code",
+    place: "Country",
+    placeChange: "Change the country",
+  },
+  taxNumber: {
+    title: "Your Social Security number",
+    note: "With it, the company gets its tax number in days instead of weeks.",
+    ask: "Do you want to give it?",
+    options: { yes: "Yes, I give it", no: "I prefer not to" },
+    label: "Social Security number, or ITIN",
+    placeholder: "000-00-0000",
+    kept: "Encrypted at once, sent once to the filing service, and deleted when the company is filed, or after 7 days if nothing is filed.",
+    without: "That is fine. You sign one form while Wyoming files, and the tax number takes longer.",
+  },
+  go: "Continue",
+  confirm: "Confirm",
+  confirming: "One moment",
+  passed: "It is you. All four passed.",
+  passedNote: "Done once. A second company or agent will not ask again.",
+  again: "Change how we reach you",
+} as const;
+
+export const KIT = {
+  /** The page itself, on the screen, on paper and in the file. */
+  page: {
+    title: "Recovery kit",
+    sample: "Sample page: these words open nothing.",
+    lines: [
+      "This page gets your Novi Corpus account back if you lose your sign-in, after a 7-day wait.",
+      "Keep it where you keep your passport. One kit holds for all your companies.",
+      "If anyone else ever uses it, we warn you by email, text and phone during those 7 days, and you stop it with your sign-in.",
+      "If you lose both your sign-in and this kit, nobody can get the account back. Not us either.",
+    ],
+  },
+  words: "The twelve words",
+  ways: "Ways to keep it",
+  download: "Download",
+  print: "Print",
+  mail: "Email it to myself",
+  mailNote: "The email opens in your own mail program. We never see your kit.",
+  warn: "If anyone else ever uses your kit, we warn you by email, text and phone during those 7 days, and you stop it with your sign-in. You then make a new kit.",
+  both: "If you lose both your sign-in and this kit, nobody can get the account back. Not us either.",
+  stolen: "The kit does not protect you from a stolen sign-in.",
+  oneDevice:
+    "Your sign-in is kept on this device only, so this kit is your one way back if you lose the device.",
+  moreOpen: "What the kit does not cover",
+  moreClose: "Hide what it does not cover",
+  more: [
+    {
+      lead: "A stolen sign-in",
+      text: "Someone who can sign in as you can also stop a recovery and replace the kit.",
+    },
+    {
+      lead: "A stolen kit that nobody stops",
+      text: "If no warning is read for 7 days, the kit wins.",
+    },
+    {
+      lead: "Companies you want to keep apart",
+      text: "A recovery brings back all your companies at the same moment. Someone who watches the public record could guess that they belong together.",
+    },
+    {
+      lead: "A new phone",
+      text: "You do not need the kit for it, as long as your sign-in is backed up.",
+    },
+  ],
+  kept: "I have kept it",
+  askLead: "Now two of its words.",
+  askNote: "Read them on the page you kept. They are checked in this browser and sent nowhere.",
+  word: (place: number) => `Word ${place}`,
+  check: "Check the two words",
+  checking: "One moment",
+  wrong: "These are not the words at those places.",
+  wrongNote:
+    "Look at the numbers on your page. Each time this step opens it makes a new kit, so a page you kept earlier has other words.",
+  show: "Show the page again",
+  done: "Kept.",
+  doneNote: "Your account is created after the payment, with this kit named in it.",
+  another: "Make a new kit",
+  anotherNote: "The page you kept before then opens nothing.",
+} as const;
+
+export const REVIEW = {
+  lines: { agent: "Your agent", company: "Its company", you: "You" },
+  person: "A verified person",
+  place: (place: string) => `Living in ${place}.`,
+  email: (email: string) => `Reached at ${email}.`,
+  kit: "Your recovery kit is kept.",
+  charter: "The Charter of the legal body, as a preview",
+  charterNote:
+    "Complete but for the company's filed name and its filing number. The company's own operating agreement comes later, with the filing documents.",
+  charterChanged: "You changed an answer, so the Charter changed.",
+  open: "Open and read it",
+  readAgain: "Read again",
+  read: "Read and confirmed",
+  confirm: "I have read the Charter",
+  close: "Close the Charter",
+  reading: "Reading the Charter",
+  price: "What you pay",
+  final: "Once the filing has started it cannot be undone and is not refunded.",
+  method: "How you pay",
+  methods: {
+    card: { title: "By card", line: "On Stripe's own page." },
+    usdc: { title: "In USDC", line: "On Arc, from any wallet." },
+  } satisfies Record<PayMethod, { title: string; line: string }>,
+} as const;
+
+export const CHECKOUT = {
+  item: "The formation of your company in Wyoming, and its first year",
+  card: {
+    line: "You pay on Stripe's own page. We never see your card.",
+    go: "Continue to Stripe",
+    busy: "Waiting for Stripe",
+    other: "Pay in USDC instead",
+  },
+  usdc: {
+    lead: "Choose the wallet that pays.",
+    only: "It only pays: it gets no role in your account or your company.",
+    from: "This wallet pays",
+    another: "Use another wallet",
+    go: `Pay ${PRICE} from this wallet`,
+    busy: "Waiting for your wallet",
+    other: "Pay by card instead",
+  },
+  failed: {
+    refused: "Your card was refused. Your bank can say why.",
+    closed: "The payment was closed before the end.",
+    funds: "This wallet does not hold enough USDC on Arc.",
+    late: "This payment was open for too long, so it closed.",
+  } satisfies Record<PaymentProblem, string>,
+  nothing: "Nothing is paid and nothing is filed. You can try again.",
+  walletClosed: "The wallet was closed. Choose it again, or choose another one.",
+} as const;
+
+export const RECEIPT = {
+  title: "Receipt",
+  item: "For",
+  method: "How",
+  methods: { card: "By card", usdc: "In USDC, on Arc" } satisfies Record<PayMethod, string>,
+  reference: "Reference",
+  copy: (email: string | null) => `A copy goes to ${email ?? "your email"}.`,
+  next: "What happens now",
+  steps: (agent: string) => [
+    {
+      lead: "We create your account",
+      text: "With your recovery kit named in it. There is nothing to approve.",
+    },
+    { lead: "Wyoming files your company", text: "It takes a few days. Wyoming controls this part." },
+    { lead: `${agentWordFirst(agent)} connects`, text: "You can do this while Wyoming files." },
+    { lead: "You give the last approval", text: "Then the legal body is live." },
+  ],
 } as const;
 
 /** Doors that lead to a screen nobody has drawn yet. */
@@ -555,12 +806,32 @@ export const LOCKS = {
     person: "Scan the code to go on.",
     residence: "Say where you live.",
     identity: "Have your document checked.",
-    reach: "Confirm both codes.",
+    reach: "Say where we can reach you.",
   } satisfies Record<CheckKey, string>,
   checkFailed: "This check did not pass. You can do it again.",
+  notServed: "We cannot form a company for residents there yet.",
+  state: "Choose the state.",
+  reading: "Stripe is still checking.",
+  contact: {
+    email: "Give your email address.",
+    emailWrong: "This email address is not complete.",
+    emailCode: "Type the code we sent to your email.",
+    phone: "Give your phone number.",
+    phoneWrong: "Start with + and the country code, then the number.",
+    phoneCode: "Type the code we sent to your phone.",
+    street: "Give your street and number.",
+    city: "Give your city.",
+    postalCode: "Give your postal code.",
+    place: "Choose your country.",
+    gives: "Give the number, or say that you prefer not to.",
+    socialSecurity: "The number has nine digits.",
+  } satisfies Record<ContactProblem, string>,
   kit: "Keep the kit, then give two of its words.",
+  kitWords: "Give the two words.",
   charter: "Open the Charter, read it and confirm it.",
   charterChanged: "You changed an answer, so the Charter changed. Read it again.",
+  payMethod: "Choose how you pay.",
+  payer: "Choose the wallet that pays.",
   checkout: "The filing starts when the payment is in.",
   agent: (agent: string) => `Waiting for ${agentWord(agent)} to answer.`,
   walletApproval: "One approval from you writes its wallet on its identity.",
@@ -610,15 +881,31 @@ export const PREVIEW = {
   passes: "Passes",
   fails: "Fails",
   payment: "The next payment",
+  payments: {
+    works: "Goes through",
+    refused: "Refused",
+    closed: "Closed",
+    late: "Too late",
+  } satisfies Record<SamplePayment, string>,
   world: "While waiting",
   agentAnswers: "The agent answers",
   wyomingFiles: "Wyoming files",
   startOver: "Start over",
   emptyTitle: "This screen is not drawn yet",
-  emptyLine: (round: number) =>
-    `It comes in round ${round}. The sample answer goes through the real state, so the card, the path and the lock react as they will.`,
+  emptyLine:
+    "It comes in round 4. The sample answer goes through the real state, so the card, the path and the lock react as they will.",
   sample: "Give a sample answer",
   sampleBusy: "One moment",
   sampleDone: "Answered with a sample.",
-  paymentFailed: "The payment did not go through. Nothing is filed. You can try again.",
+  /** What Stripe and the World App do on their own in the product. */
+  worldConfirms: "Sample: the World App confirms",
+  codeIs: (code: string) => `Sample: the code is ${code}.`,
+  places: "Sample: this preview serves the United States, Spain and France. The real list is not fixed yet.",
+  stripe: "Stripe's own page opens here",
+  stripeDocument:
+    "There, Stripe asks for your document and a short selfie. This sample asks for nothing.",
+  stripeDocumentDone: "Sample: finish the check",
+  stripeCard: "There, you give your card to Stripe. This sample asks for no card.",
+  stripeCardDone: "Sample: pay by card",
+  stripeClose: "Close this page",
 } as const;

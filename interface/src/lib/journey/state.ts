@@ -48,7 +48,8 @@ export type KeptOn = "passwordManager" | "thisDevice";
  *  Face ID sign-in. It is an address, public by nature, and never more than that. */
 export type Account = { way: SignInWay; keptOn: KeptOn | null; address: string | null };
 
-export type PayMethod = "card" | "usdc";
+export const PAY_METHODS = ["card", "usdc"] as const;
+export type PayMethod = (typeof PAY_METHODS)[number];
 export type FilingStage = "none" | "paid" | "inProgress" | "filed" | "complete";
 export const FILING_STAGES: readonly FilingStage[] = [
   "none",
@@ -78,6 +79,7 @@ export type JourneyState = {
   /** What the Charter said when the founder confirmed it (`charterKey`), or null. An answer
    *  changed afterwards makes another Charter, and that one has not been read. */
   charterReadOf: string | null;
+  payMethod: PayMethod | null;
   paymentReference: string | null;
   filing: FilingStage;
   filedName: string | null;
@@ -104,6 +106,7 @@ export function newJourney(): JourneyState {
     checks: { person: "todo", residence: "todo", identity: "todo", reach: "todo" },
     kitKept: false,
     charterReadOf: null,
+    payMethod: null,
     paymentReference: null,
     filing: "none",
     filedName: null,
@@ -140,6 +143,7 @@ export type JourneyEvent =
   | { type: "check"; check: CheckKey; result: "passed" | "failed" }
   | { type: "kitKept" }
   | { type: "charterRead" }
+  | { type: "payMethod"; value: PayMethod }
   | { type: "paid"; reference: string }
   | { type: "filing"; stage: FilingStage; name: string | null; number: string | null }
   | { type: "agentAnswered"; wallet: string }
@@ -179,6 +183,8 @@ export function applyEvent(state: JourneyState, event: JourneyEvent): JourneySta
       return { ...state, kitKept: true };
     case "charterRead":
       return { ...state, charterReadOf: charterKey(state) };
+    case "payMethod":
+      return state.paymentReference === null ? { ...state, payMethod: event.value } : state;
     case "paid":
       return {
         ...state,

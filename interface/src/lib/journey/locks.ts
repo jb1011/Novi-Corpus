@@ -3,7 +3,7 @@
 import { nameProblems, purposeProblem } from "./company";
 import { permissionsProblem } from "./permissions";
 import { isFiled, type JourneyState, type Screen } from "./state";
-import { isDone } from "./steps";
+import { charterIsRead, isDone } from "./steps";
 import { LOCKS, MAY } from "./words";
 
 export function lockOf(state: JourneyState, screen: Screen = state.screen): string | null {
@@ -35,15 +35,17 @@ export function lockOf(state: JourneyState, screen: Screen = state.screen): stri
     }
     case "built":
       return LOCKS.built;
-    case "person":
     case "residence":
+      return state.checks.residence === "failed" ? LOCKS.notServed : LOCKS.check.residence;
+    case "person":
     case "identity":
     case "reach":
       return state.checks[screen] === "failed" ? LOCKS.checkFailed : LOCKS.check[screen];
     case "kit":
       return LOCKS.kit;
     case "review":
-      return state.charterReadOf === null ? LOCKS.charter : LOCKS.charterChanged;
+      if (state.charterReadOf === null) return LOCKS.charter;
+      return charterIsRead(state) ? LOCKS.payMethod : LOCKS.charterChanged;
     case "checkout":
       return LOCKS.checkout;
     case "wait":

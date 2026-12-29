@@ -41,9 +41,8 @@ const SAVE_AFTER = 400;
 
 export function useJourney(initial: JourneyState) {
   const [state, act] = useReducer(reduce, initial);
-  const [{ server, wallets, controls }] = useState(() => createSampleServer(initial));
+  const [{ server, wallets, kits, controls }] = useState(() => createSampleServer(initial));
   const [busy, setBusy] = useState(false);
-  const [paymentFailed, setPaymentFailed] = useState(false);
   /** An answer that arrives after the founder went somewhere else is dropped. */
   const turn = useRef(0);
 
@@ -76,11 +75,9 @@ export function useJourney(initial: JourneyState) {
   async function giveSample() {
     const mine = ++turn.current;
     setBusy(true);
-    setPaymentFailed(false);
-    for await (const step of sampleWalk(state, server, controls)) {
+    for await (const event of sampleWalk(state, server, controls)) {
       if (turn.current !== mine) return;
-      if (step.kind === "event") act({ do: "event", event: step.event });
-      else setPaymentFailed(true);
+      act({ do: "event", event });
     }
     if (turn.current === mine) setBusy(false);
   }
@@ -98,7 +95,13 @@ export function useJourney(initial: JourneyState) {
   function leaveTurn() {
     turn.current++;
     setBusy(false);
-    setPaymentFailed(false);
+  }
+
+  /** Runs `then` with an answer, unless the founder went somewhere else in the meantime. */
+  async function after<T>(answer: Promise<T>, then: (answer: T) => void) {
+    const mine = turn.current;
+    const given = await answer;
+    if (turn.current === mine) then(given);
   }
 
   function open(next: JourneyState) {
@@ -110,10 +113,11 @@ export function useJourney(initial: JourneyState) {
   return {
     state,
     busy,
-    paymentFailed,
     server,
     wallets,
+    kits,
     controls,
+    after,
     signIn,
     send: (event: JourneyEvent) => act({ do: "event", event }),
     go: (screen: Screen) => {

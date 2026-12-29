@@ -6,11 +6,13 @@
  * started with one call and read with another, because the real answers come from Stripe, from
  * Wyoming, from the agent and from the chain, and the page may have been closed in between.
  *
- * Two things never go through this door: the words of the recovery kit (only the address made from
- * them does) and the founder's sign-in itself.
+ * Two things never go through this door: the words of the recovery kit (only the addresses made from
+ * them do) and the founder's sign-in itself.
  */
+import type { ResidencePlace } from "@/lib/legalBody/residence";
+import type { CodeWay, ContactSent } from "./contact";
 import type { Permissions } from "./permissions";
-import type { Account, CheckKey, FilingStage, JourneyState, PayMethod } from "./state";
+import type { Account, FilingStage, JourneyState, PayMethod } from "./state";
 
 /** What the founder prepared before paying. */
 export type Draft = {
@@ -43,11 +45,21 @@ export type SignInResult =
   /** The founder closed the device's or the wallet's own window. */
   | { kind: "cancelled" };
 
+/** The two checks that somebody else makes: the World App, and Stripe. */
+export type OutsideCheck = "person" | "identity";
 export type CheckReading = "running" | "passed" | "failed";
+/** The same request twice: what the square code says, and the code to type in the World App. */
+export type PersonRequest = { link: string; code: string };
+/** What the server knows of the founder, to say it back to them. It is never kept in the browser. */
+export type Founder = { name: string | null; place: ResidencePlace | null; email: string | null };
+
+/** `page` is Stripe's own page, for a card. */
+export type Checkout = { checkout: string; page: string | null };
+export type PaymentProblem = "refused" | "closed" | "funds" | "late";
 export type PaymentReading =
   | { kind: "running" }
   | { kind: "paid"; reference: string }
-  | { kind: "failed" };
+  | { kind: "failed"; why: PaymentProblem };
 export type FilingReading = { stage: FilingStage; name: string | null; number: string | null };
 /** `expiresAt` is in milliseconds since 1970. The clock on the page is this one. */
 export type AgentCode = { code: string; line: string; expiresAt: number };
@@ -61,14 +73,25 @@ export interface JourneyServer {
   /** The industries a company can be filed under, as the filing service names them. */
   readIndustries(): Promise<readonly string[]>;
 
-  startCheck(check: CheckKey): Promise<void>;
-  readCheck(check: CheckKey): Promise<CheckReading>;
+  askPerson(): Promise<PersonRequest>;
+  /** Whether we can form a company for a resident of this place. */
+  declareResidence(place: ResidencePlace): Promise<"served" | "notServed">;
+  /** Opens a check of the founder's document at Stripe, on Stripe's own page. */
+  openIdentityCheck(): Promise<{ page: string }>;
+  readCheck(check: OutsideCheck): Promise<CheckReading>;
+  /** Sends a code to an email address or a phone. */
+  sendCode(way: CodeWay, to: string): Promise<void>;
+  /** Whether it is the code that was sent. */
+  checkCode(way: CodeWay, code: string): Promise<boolean>;
+  /** The address, and the Social Security number when it is given. Both codes come first. */
+  keepContact(contact: ContactSent): Promise<void>;
+  readFounder(): Promise<Founder>;
 
-  keepKitAddress(address: string): Promise<void>;
+  keepKitAddresses(addresses: readonly string[]): Promise<void>;
 
   /** The Charter as it stands before the filing: complete but for the filed name and number. */
   readCharterPreview(draft: Draft): Promise<LegalTextReading>;
-  openCheckout(method: PayMethod): Promise<{ checkout: string }>;
+  openCheckout(method: PayMethod): Promise<Checkout>;
   readPayment(checkout: string): Promise<PaymentReading>;
 
   readFiling(): Promise<FilingReading>;

@@ -49,6 +49,10 @@ export function placeInStep(screen: Screen): { at: number; of: number } | null {
   return screens.length > 1 ? { at: screens.indexOf(screen) + 1, of: screens.length } : null;
 }
 
+/** Read and confirmed as it stands now: an answer changed since then makes another Charter. */
+export const charterIsRead = (state: JourneyState): boolean =>
+  state.charterReadOf !== null && state.charterReadOf === charterKey(state);
+
 /** Whether what a screen asks for is given. */
 export function isDone(state: JourneyState, screen: Screen): boolean {
   switch (screen) {
@@ -79,7 +83,7 @@ export function isDone(state: JourneyState, screen: Screen): boolean {
     case "kit":
       return state.kitKept;
     case "review":
-      return state.charterReadOf !== null && state.charterReadOf === charterKey(state);
+      return charterIsRead(state) && state.payMethod !== null;
     case "checkout":
     case "receipt":
       return state.paymentReference !== null;

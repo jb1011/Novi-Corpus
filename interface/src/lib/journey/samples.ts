@@ -2,6 +2,8 @@
  *  controls: the product itself proposes nothing. */
 import { filedNameOf } from "./company";
 import { emptyPermissions, type Permissions } from "./permissions";
+import type { Kit } from "./kit";
+import type { Founder } from "./server";
 import type { FounderWallet } from "./wallets";
 import {
   CHECKS,
@@ -24,13 +26,26 @@ export const SAMPLE = {
   companyIndustry: "Freight transportation",
   invitation: "SAMPLE-CODE",
   account: { way: "faceId", keptOn: "passwordManager", address: null },
-  kitAddress: "0x0000000000000000000000000000000000005a3e",
+  /** Said back to the founder as what the server knows of them. */
+  founder: {
+    name: "Sam Sample",
+    place: { country: "ESP", region: null },
+    email: "sam@example.com",
+  },
+  code: "246810",
+  /** They say what they are, so nobody takes them for the words of a real kit. */
+  kit: {
+    words: "these twelve words are only a sample and they open nothing anywhere".split(" "),
+    addresses: ["0x0000000000000000000000000000000000005a3e"],
+  },
   wallet: "0x0000000000000000000000000000000000005a4d",
   reference: "SAMPLE-0001",
   filingNumber: "SAMPLE-2026-000000",
 } as const satisfies {
   account: Account;
   companyNames: readonly [string, string, string];
+  founder: Founder;
+  kit: Kit;
   [key: string]: unknown;
 };
 
@@ -51,6 +66,9 @@ export function samplePermissions(): Permissions {
     above: "guardian_signature",
   };
 }
+
+/** Where the preview forms companies. Which places are open is not decided. */
+export const SAMPLE_SERVED: readonly string[] = ["USA", "ESP", "FRA"];
 
 /** Labels of the filing service's own list, which has 821. The product serves the whole list. */
 export const SAMPLE_INDUSTRIES: readonly string[] = [
@@ -135,7 +153,7 @@ const ANSWERS: Partial<Record<Screen, readonly JourneyEvent[]>> = {
     CHECKS.map((check) => [check, [{ type: "check", check, result: "passed" }]]),
   ),
   kit: [{ type: "kitKept" }],
-  review: [{ type: "charterRead" }],
+  review: [{ type: "charterRead" }, { type: "payMethod", value: "card" }],
   checkout: [{ type: "paid", reference: SAMPLE.reference }],
   wait: [
     { type: "agentAnswered", wallet: SAMPLE.wallet },
