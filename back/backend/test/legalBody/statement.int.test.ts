@@ -2,7 +2,8 @@
  * THE PUBLIC LEGAL-BODY STATEMENT ON A LOCAL CHAIN: a linked legal body of a checked company is
  * stated by agent and by address, signed, and read at one block, through the canonical Multicall3
  * and without it; and each later fact (a revocation, a cleared pointer, a dissolution, a transfer,
- * a node that throttles, a payment, a filing) changes what the next statement says.
+ * a node that throttles, a payment, a filing, a change of guardian) changes what the next
+ * statement says.
  *
  * The real API app with its order doors, the public lookup by address and the statement by agent;
  * the real repositories over a database file and a file document store; the real sweeper; and the
@@ -10,6 +11,11 @@
  * LegalBodyFactory. The identity registry is the mock registry the factory reads. The canonical
  * Multicall3 runtime code is installed at its canonical address. The full product's resolver reads
  * an entity table that holds no entity, so every address goes to the Minimal legal body's answer.
+ * The deployment serves the Charter pair of the changeable guardian (`2026-12-draft-8`), once the
+ * checks the server runs at start for that pair pass against this file's factory. Its agreement has
+ * the words of adoption the factory's form signs: its companies are declared under that pair's
+ * declaration, and each order carries grant `A` of the grant fixtures. The Charter record is wired
+ * in the last case only, where its block is read; every other answer carries no `charter` block.
  *
  * Two chain adapters over the same node: one reads a statement's chain facts through Multicall3,
  * the other with separate reads. Every case runs on the first; the first case and the case of the
@@ -33,7 +39,6 @@ import type Database from "better-sqlite3";
 import {
   http,
   type Address,
-  type Hex,
   type PublicClient,
   type TestClient,
   createPublicClient,
@@ -44,11 +49,7 @@ import {
   zeroAddress,
 } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  iIdentityRegistryAbi,
-  legalBodyFactoryAbi,
-  legalManagerAbi,
-} from "../../src/abis/generated";
+import { iIdentityRegistryAbi, legalBodyAbi, legalBodyFactoryAbi } from "../../src/abis/generated";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { LegalBodyChain } from "../../src/adapters/arc/legalBodyChain";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
@@ -59,6 +60,7 @@ import {
   LEGAL_BODY_FLOW_DEFAULTS,
 } from "../../src/config/env";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { CHARTER_RECORD_NOTES, type CharterRecordDeps } from "../../src/legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../../src/legalBody/customerCompany";
 import { expireEvidenceBytes } from "../../src/legalBody/evidence";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
@@ -69,10 +71,11 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
-import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import { legalTextsOf } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
 import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
+import { SqliteCharterPublicationRepository } from "../../src/persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -90,15 +93,18 @@ import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { sandboxCustomerCompanyDeps, worldFor } from "../helpers/customerCompanyFixtures";
 import type { Json } from "../helpers/legalBodyFixtures";
 import {
+  CHARTER_VERSION,
   COMPANY_NAME,
   type CheckedFilings,
   type Guardian,
   JWT_SECRET,
   type LinkedHarness,
   asGuardian,
+  assertServedAtStart,
   identityOfKey,
   keyAt,
   linkedOrder,
+  mined,
   newGuardian,
   recordPassedCheck,
   setAgentWallet,
@@ -109,8 +115,9 @@ import {
 import { type LegalBodyStack, deployLegalBodyStack } from "../helpers/legalBodyStack";
 import { MULTICALL3_ADDRESS, MULTICALL3_CODE_HASH, installMulticall3 } from "../helpers/multicall3";
 
-/** This file's own port: 8545 to 8554 belong to the other anvil-based files. */
-const PORT = 8555;
+/** This file's own port: 8545 to 8557 belong to the other anvil-based files and the local chain
+ *  of the runbook (8555). */
+const PORT = 8558;
 
 /** Signs and pays for every create: the backend's platform key. */
 const executor = keyAt(0);
@@ -130,6 +137,8 @@ const attestor = keyAt(6);
 const FIRST_GUARDIAN_INDEX = 10;
 /** A wallet the owner binds to its identity after the link. It never pays for anything. */
 const secondWallet = keyAt(1_001);
+/** The wallet a change of guardian hands a body to. It only signs. */
+const nextGuardianWallet = keyAt(1_002);
 
 /** The links the deployment serves: placeholders. */
 const TRANSPARENCY = "https://www.example.test/transparency";
@@ -219,6 +228,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   await installMulticall3(node);
   arc = new ArcAdapter({
     publicClient: pub,
@@ -238,6 +250,8 @@ beforeAll(async () => {
     identityRegistry: stack.registry,
     // The stack deploys a factory that lists versions, proved so at start in production.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
     maxHeadAgeSeconds: 120,
     now,
   };
@@ -264,6 +278,8 @@ interface DeployOptions {
   charging?: boolean;
   /** How the statement's snapshot reads the chain. */
   reads?: "multicall3" | "separate";
+  /** The Charter record wired: each answer beside a statement carries its `charter` block. */
+  charter?: boolean;
 }
 
 let dir: string;
@@ -298,12 +314,15 @@ function deploy(opts: DeployOptions = {}): Deployment {
   const world = worldFor(store);
   const chain = opts.reads === "separate" ? withSeparateReads : throughMulticall3;
   const deployment = { chainId: anvilChain.id, factory: stack.factory };
+  const texts = legalTextsOf(CHARTER_VERSION);
+  const grants = new SqliteCharterGrantRepository(db);
+  const grantChanges = new SqliteCharterGrantChangeRepository(db);
 
   const orderDeps: LegalBodyOrderDeps = {
     repo: legalBodies,
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
-    grants: new SqliteCharterGrantRepository(db),
-    grantChanges: new SqliteCharterGrantChangeRepository(db),
+    grants,
+    grantChanges,
     companies,
     declarations,
     checks,
@@ -315,8 +334,8 @@ function deploy(opts: DeployOptions = {}): Deployment {
     docStore,
     deployment,
     identityRegistry: stack.registry,
-    texts: octoberLegalTexts(),
-    // The agreement's wording is a draft, which only a sandbox serves.
+    texts,
+    // The Charter's wording is a draft, which only a sandbox serves.
     environment: "sandbox",
     ...LEGAL_BODY_FLOW_DEFAULTS,
     doorBudget: open(),
@@ -334,6 +353,8 @@ function deploy(opts: DeployOptions = {}): Deployment {
       factory: stack.factory,
       paymentRequired: opts.charging === true,
       world,
+      text: texts.declaration,
+      productionNeeds: texts.productionNeeds,
     },
   );
   const sweeper = new LegalBodySweeper({
@@ -379,6 +400,15 @@ function deploy(opts: DeployOptions = {}): Deployment {
     links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
     now,
   };
+  const legalBodyCharter: CharterRecordDeps | undefined = opts.charter
+    ? {
+        bodies: legalBodies,
+        grants,
+        grantChanges,
+        publications: new SqliteCharterPublicationRepository(db),
+        docStore,
+      }
+    : undefined;
   /** The full product's two chain reads: never made, since no entity of the full product exists. */
   const noFullProductRead = async (): Promise<never> => {
     throw new Error("the full product's chain was read");
@@ -402,6 +432,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
     },
     legalBodyOrders: orderDeps,
     legalBodyStatements,
+    ...(legalBodyCharter ? { legalBodyCharter } : {}),
     legalBody: {
       resolver: createLegalBodyResolver({
         findByPocketAddress: (a) => entities.findByPocketAddress(a),
@@ -651,16 +682,22 @@ describe.each([
     const creator = await pub.readContract({
       address: stack.factory,
       abi: legalBodyFactoryAbi,
-      functionName: "identityOwnerAtCreation",
+      functionName: "identityOwnerOf",
       args: [body],
       blockNumber: at,
     });
-    const [, , agreementHash, metaAgentId] = (await pub.readContract({
+    const bodyAgentId = await pub.readContract({
       address: body,
-      abi: legalManagerAbi,
-      functionName: "meta",
+      abi: legalBodyAbi,
+      functionName: "agentId",
       blockNumber: at,
-    })) as readonly [string, bigint, Hex, bigint];
+    });
+    const agreementHash = await pub.readContract({
+      address: body,
+      abi: legalBodyAbi,
+      functionName: "operatingAgreementHash",
+      blockNumber: at,
+    });
     const wallet = await pub.readContract({
       address: stack.registry,
       abi: iIdentityRegistryAbi,
@@ -669,14 +706,14 @@ describe.each([
       blockNumber: at,
     });
     expect(linked).toBe(body);
-    expect(metaAgentId).toBe(agentId);
+    expect(bodyAgentId).toBe(agentId);
     expect(creator).toBe(owner.address);
     expect(m).toMatchObject({
       chainId: String(anvilChain.id),
       identityRegistry: stack.registry,
       factory: stack.factory,
       legalBody: linked,
-      agentId: metaAgentId.toString(),
+      agentId: bodyAgentId.toString(),
       agentWallet: wallet,
       identityOwnerAtCreation: creator,
       oaManifestHash: agreementHash.toLowerCase(),
@@ -726,12 +763,13 @@ describe.each([
       });
       expect(toMulticall3).toHaveLength(3);
     } else {
-      // linkedLegalBody and getAgentWallet; the body's creator, status() and meta(); the factory's
-      // versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the versionInfo() of the
-      // version the body runs.
+      // linkedLegalBody and getAgentWallet; the body's creator, its record (the guardian),
+      // status(), agentId() and operatingAgreementHash(); the factory's versionOf(),
+      // pendingUpgrade() and EXECUTION_WINDOW(); and the versionInfo() of the version the body
+      // runs.
       expect(byMethod(during)).toEqual({
         eth_getBlockByNumber: 1,
-        eth_call: 9,
+        eth_call: 11,
         eth_getCode: 2,
         eth_getStorageAt: 1,
       });
@@ -987,6 +1025,58 @@ test("the identity is transferred: inactive; the test registry keeps the wallet,
   expect(await verifies(byFormerOwner.body.statement)).toBe(true);
 });
 
+test("the identity is transferred and the body re-linked to its new owner: the statement is active again and names the owner the factory records, which the order's row does not", async () => {
+  const { g, agentId, id, body } = await linkedBody();
+  const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+
+  await transferIdentity(d.h, owner, buyer.address, agentId);
+  const transferred = await byAgent(agentId);
+  expect(transferred.body.statement.message).toMatchObject({
+    bindingState: "broken",
+    standing: "inactive",
+    identityOwnerAtCreation: owner.address,
+  });
+
+  // The guardian signs the factory's own digest of the re-link; the new owner approves it by
+  // sending it, with an empty signature of its own.
+  const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+  const deadline = timestamp + 600n;
+  const nonce = await pub.readContract({ ...factory, functionName: "relinkNonce", args: [body] });
+  const digest = await pub.readContract({
+    ...factory,
+    functionName: "relinkDigest",
+    args: [body, agentId, buyer.address, nonce, deadline],
+  });
+  await mined(
+    pub,
+    await walletOf(rpcUrl, buyer).writeContract({
+      ...factory,
+      functionName: "relink",
+      args: [body, deadline, "0x", await g.account.sign({ hash: digest })],
+      account: buyer,
+      chain: anvilChain,
+    }),
+  );
+  await expect(
+    pub.readContract({ ...factory, functionName: "identityOwnerOf", args: [body] }),
+  ).resolves.toBe(buyer.address);
+  // The row still records the owner the link was accepted from.
+  expect(d.legalBodies.findById(id)?.identityOwner).toBe(owner.address);
+
+  await pastMemo();
+  const res = await byAgent(agentId);
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({ legalBody: true, standing: "active" });
+  expect(res.body.statement.message).toMatchObject({
+    legalBody: body,
+    bindingState: "linked",
+    standing: "active",
+    identityOwnerAtCreation: buyer.address,
+  });
+  expect(await verifies(res.body.statement)).toBe(true);
+  expect(opsLines("legal_body_statement_integrity")).toEqual([]);
+});
+
 test("a node that answers 429: unknown, unsigned and not stored, with no memo entry and no log row; the next request once it recovers is active", async () => {
   const { agentId } = await linkedBody();
 
@@ -1133,4 +1223,157 @@ test("/transparency lists the active body, with what its statement states and no
   expect(after.body.legalBodiesAvailable).toBe(true);
   expect(after.body.legalBodies).toEqual([]);
   expect(after.body.stats.legalBodies).toBe(0);
+});
+
+/**
+ * Last in the file: it moves the chain's clock and the shared one by the change's wait, two weeks.
+ */
+test("a change of guardian, scheduled with both wallets' signatures and executed after its wait: the statement reads inactive and no longer calls the guardian verified, and is still signed and served; the Charter block's grant reads standing_not_active", async () => {
+  const { g, agentId, id, body } = await linkedBody();
+  const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+
+  const before = await byAgent(agentId);
+  expect(before.body.statement.message).toMatchObject({
+    standing: "active",
+    guardianHumanVerified: true,
+  });
+  expect(d.statementLog.latest(id)?.evidence).toMatchObject({ humanVerified: true });
+
+  // Both wallets sign the factory's own digest of the change, over the body's agreement and the
+  // guardian nonce; a key that owns nothing sends it.
+  const words = "I take over as the guardian of this legal body, under its operating agreement.";
+  const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+  const deadline = timestamp + 600n;
+  const agreementHash = await pub.readContract({
+    address: body,
+    abi: legalBodyAbi,
+    functionName: "operatingAgreementHash",
+  });
+  const nonce = await pub.readContract({ ...factory, functionName: "guardianNonce", args: [body] });
+  const digest = await pub.readContract({
+    ...factory,
+    functionName: "guardianChangeDigest",
+    args: [words, body, g.address, nextGuardianWallet.address, agreementHash, nonce, deadline],
+  });
+  const scheduled = await mined(
+    pub,
+    await walletOf(rpcUrl, stranger).writeContract({
+      ...factory,
+      functionName: "scheduleGuardianChange",
+      args: [
+        body,
+        nextGuardianWallet.address,
+        words,
+        deadline,
+        await g.account.sign({ hash: digest }),
+        await nextGuardianWallet.sign({ hash: digest }),
+      ],
+      account: stranger,
+      chain: anvilChain,
+    }),
+  );
+
+  // It waits the longer of the body's delay and the factory's least wait for a change of guardian.
+  const scheduledAt = (await pub.getBlock({ blockNumber: scheduled.blockNumber })).timestamp;
+  const [, delay] = await pub.readContract({
+    ...factory,
+    functionName: "bodyRecord",
+    args: [body],
+  });
+  const minDelay = await pub.readContract({
+    ...factory,
+    functionName: "GUARDIAN_CHANGE_MIN_DELAY",
+  });
+  const [pendingGuardian, executableAt] = await pub.readContract({
+    ...factory,
+    functionName: "pendingGuardianChange",
+    args: [body],
+  });
+  expect(minDelay).toBe(1_209_600n);
+  expect(pendingGuardian).toBe(nextGuardianWallet.address);
+  expect(executableAt).toBe(scheduledAt + (delay > minDelay ? delay : minDelay));
+
+  // Scheduled is not done: the factory still records the guardian, who is still verified.
+  await pastMemo();
+  const pending = await byAgent(agentId);
+  expect(pending.body.statement.message.guardianHumanVerified).toBe(true);
+  expect(opsLines("legal_body_guardian_differs")).toEqual([]);
+
+  // Past the wait, inside the window, anyone completes it.
+  const head = await pub.getBlock({ blockTag: "latest" });
+  await moveTime(Number(executableAt - head.timestamp) + 1);
+  const window = await pub.readContract({ ...factory, functionName: "EXECUTION_WINDOW" });
+  expect((await pub.getBlock({ blockTag: "latest" })).timestamp).toBeLessThan(
+    executableAt + window,
+  );
+  // The wait has passed and nothing is executed yet: the statement, read at a block past the wait,
+  // still reads active. Time alone moves nothing; the change does.
+  const due = await byAgent(agentId);
+  expect(due.body.standing).toBe("active");
+  expect(due.body.statement.message).toMatchObject({
+    standing: "active",
+    guardianHumanVerified: true,
+  });
+  const dueBlock = await pub.getBlock({
+    blockNumber: BigInt(due.body.statement.message.observedAtBlock),
+  });
+  expect(dueBlock.timestamp).toBeGreaterThanOrEqual(executableAt);
+  await mined(
+    pub,
+    await walletOf(rpcUrl, stranger).writeContract({
+      ...factory,
+      functionName: "executeGuardianChange",
+      args: [body],
+      account: stranger,
+      chain: anvilChain,
+    }),
+  );
+  const [onRecord] = await pub.readContract({
+    ...factory,
+    functionName: "bodyRecord",
+    args: [body],
+  });
+  expect(onRecord).toBe(nextGuardianWallet.address);
+  await expect(
+    pub.readContract({ address: body, abi: legalBodyAbi, functionName: "guardian" }),
+  ).resolves.toBe(nextGuardianWallet.address);
+  // The row still records the guardian it was ordered by.
+  expect(d.legalBodies.findById(id)?.guardian).toBe(g.address);
+
+  // Past the memo of the answer before the change.
+  await pastMemo();
+  const after = await byAgent(agentId);
+  expect(after.status).toBe(200);
+  expect(after.cache).toBe(FRESH);
+  expect(after.body).toMatchObject({ legalBody: true, standing: "inactive" });
+  expect(after.body.statement.message).toMatchObject({
+    legalBody: body,
+    bindingState: "linked",
+    standing: "inactive",
+    guardianHumanVerified: false,
+  });
+  expect(await verifies(after.body.statement)).toBe(true);
+  // Both flags as the statement log records them. On this sandbox the identity flag is false
+  // either way and is not served beside the statement.
+  expect(d.statementLog.latest(id)?.evidence).toMatchObject({
+    humanVerified: false,
+    identityVerified: false,
+  });
+  expect("guardianIdentityVerified" in after.body).toBe(false);
+  // One warn line, the legal body's id only.
+  expect(
+    opsLines("legal_body_guardian_differs").map(({ opslog: _e, at: _at, ...fields }) => fields),
+  ).toEqual([{ level: "warn", legalBodyId: id }]);
+
+  // The same files, with the Charter record wired: the Charter is published beside the statement,
+  // and its grant reads standing_not_active, as the statement's standing is not active.
+  redeploy({ charter: true });
+  const recorded = await byAgent(agentId);
+  expect(recorded.status).toBe(200);
+  expect(recorded.body.standing).toBe("inactive");
+  expect(recorded.body.statement.message.standing).toBe("inactive");
+  expect(recorded.body.charter.status).toBe("published");
+  expect(
+    recorded.body.charter.grants.map((grant: Json) => [grant.number, grant.state, grant.stateNote]),
+  ).toEqual([[1, "standing_not_active", CHARTER_RECORD_NOTES.standingNotActive]]);
 });

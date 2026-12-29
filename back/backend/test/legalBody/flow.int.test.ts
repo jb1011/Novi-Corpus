@@ -6,7 +6,11 @@
  * the real NoviController relays each create to the real LegalBodyFactory. The identity registry
  * is the mock registry the factory reads; a contract owner is one of the two mock wallets. The
  * guardian's human verification is seeded in the World store, and its company is declared through
- * the customer company functions and checked as the operator records a check.
+ * the customer company functions and checked as the operator records a check. The deployment serves
+ * the Charter pair of the changeable guardian (`2026-12-draft-8`), whose agreement has the words of
+ * adoption the factory's form signs, once the checks the server runs at start for that pair pass
+ * against this file's factory: the company is declared under its declaration (`2026-12-draft-4`),
+ * and each order carries grant `A` of the grant fixtures.
  *
  * One chain for the file. One database, one document store, one app and one sweeper per case, so
  * a sweeper tick works the rows of its own case only. Each case:
@@ -20,9 +24,13 @@
  * The first `describe` is the path; the second is the path an agent takes through the MCP
  * endpoint's tools, and the gas seed an owner that holds nothing pays for its pointer with; the
  * third is what the path survives: a lost response, a restart, a transfer of the identity, a gap in
- * the platform key's nonces, and the payment quote that waits for a linked body. The path's last
- * case, which moves the clocks by days, comes after all three. Every answer a door or a tool gives
- * in the file is checked as it arrives: no bigint, no node URL and no text of a thrown error.
+ * the platform key's nonces, and the payment quote that waits for a linked body; the fourth is the
+ * factory's changes on a linked body, sent by a key that is not its guardian's, found on chain and
+ * told to its Guardian, and a recovery completed on chain, after which the narrowing doors refuse.
+ * That recovery moves the chain's clock alone by thirty days, then puts the chain back as it was
+ * (`evm_revert`) with its clock on the shared clock. The path's last case, which moves the clocks
+ * by days, comes after all four. Every answer a door or a tool gives in the file is checked as it
+ * arrives: no bigint, no node URL and no text of a thrown error.
  *
  * The app's throttles never refuse here; the caps are the deployment's defaults. Its formation
  * block and payment config are wired as a deployment that does not charge wires them, except in
@@ -64,8 +72,8 @@ import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   iIdentityRegistryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
-  legalManagerAbi,
   mockIdentityRegistryAbi,
 } from "../../src/abis/generated";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
@@ -78,8 +86,16 @@ import {
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
   LEGAL_BODY_FLOW_DEFAULTS,
 } from "../../src/config/env";
+import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
-import { checkLink } from "../../src/legalBody/checkLink";
+import { storedAdoptionChecks } from "../../src/legalBody/adoption";
+import {
+  type ChangeNoticeDeps,
+  NOTICE_HEAD_MARGIN_BLOCKS,
+  readChangeNotices,
+} from "../../src/legalBody/changeNotices";
+import { checkLink, createRevertCode } from "../../src/legalBody/checkLink";
+import { adoptionOfRow, linkOfRow } from "../../src/legalBody/create";
 import {
   type CustomerCompanyDeps,
   createCustomerCompany,
@@ -97,7 +113,8 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
-import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import { CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2 } from "../../src/legalBody/texts/adoptionStatement";
+import { adoptionStatementOfVersion, legalTextsOf } from "../../src/legalBody/texts/sets";
 import { buildOutflowMeter } from "../../src/payments/outflowMeter";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
@@ -112,7 +129,10 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
+import { SqliteLegalBodyNoticeCursorRepository } from "../../src/persistence/legalBodyNoticeCursorRepository";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
@@ -124,7 +144,9 @@ import {
   worldFor,
 } from "../helpers/customerCompanyFixtures";
 import { fakeChain, paymentCfg } from "../helpers/formationPayment";
+import { A } from "../helpers/grantFixtures";
 import { type Json, answerOf, call } from "../helpers/legalBodyFixtures";
+import { assertServedAtStart } from "../helpers/legalBodyLinkedHarness";
 import {
   type LegalBodyStack,
   deployContract,
@@ -159,6 +181,8 @@ const stranger = keyAt(3);
 const deployer = keyAt(4);
 /** The identity's next owner, once the owner transfers it. */
 const buyer = keyAt(5);
+/** The agent's next wallet, once the owner binds another to the identity. */
+const nextAgentKey = keyAt(6);
 /** Each case's guardians take the next keys from here on. */
 const FIRST_GUARDIAN_INDEX = 10;
 /** An identity's owner that starts with nothing: anvil funds only the first ten keys, and no
@@ -172,6 +196,13 @@ const POINTER_KEY = "legalBody";
 const POINTER_VERSION = 1n;
 /** A day, in the chain's unit. */
 const DAY_SECONDS = 24 * 3_600;
+/** A wallet change's deadline, after the latest block: the identity registry takes at most 300
+ *  seconds. */
+const WALLET_SET_DEADLINE_SECONDS = 120n;
+
+/** The Charter pair, by its agreement's version, as a deployment names it: the Charter of the
+ *  changeable guardian, whose agreement has words of adoption, which the factory's form signs. */
+const CHARTER_VERSION = "2026-12-draft-8";
 
 const ORDERS = "/legal-body-orders";
 const orderPath = (id: string) => `${ORDERS}/${id}`;
@@ -247,6 +278,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   arc = new ArcAdapter({
     publicClient: pub,
     managerWallet: walletOf(executor),
@@ -265,6 +299,8 @@ beforeAll(async () => {
     identityRegistry: stack.registry,
     // The stack deploys a factory that lists versions, proved so at start in production.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
     maxHeadAgeSeconds: 120,
     now,
   });
@@ -277,6 +313,7 @@ afterAll(() => anvil?.stop());
 /** What one case runs on: its stores, the doors' dependencies, the app and the sweeper. */
 interface Deployment {
   db: Database.Database;
+  docStore: FileDocumentStore;
   checks: SqliteCompanyCheckRepository;
   store: SqliteWorldStore;
   legalBodies: SqliteLegalBodyRepository;
@@ -325,6 +362,7 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
   const parties = new SqliteFormationPartyRepository(db);
   const world = worldFor(store);
   const deployment = { chainId: anvilChain.id, factory: stack.factory };
+  const texts = legalTextsOf(CHARTER_VERSION);
 
   const orderDeps: LegalBodyOrderDeps = {
     repo: legalBodies,
@@ -342,8 +380,8 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
     docStore,
     deployment,
     identityRegistry: stack.registry,
-    texts: octoberLegalTexts(),
-    // The agreement's wording is a draft, which only a sandbox serves.
+    texts,
+    // The Charter's wording is a draft, which only a sandbox serves.
     environment: "sandbox",
     ...LEGAL_BODY_FLOW_DEFAULTS,
     doorBudget: open(),
@@ -378,6 +416,8 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
       factory: stack.factory,
       paymentRequired: charging,
       world,
+      text: texts.declaration,
+      productionNeeds: texts.productionNeeds,
     },
   );
   const payment = charging
@@ -450,6 +490,7 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
   });
   return {
     db,
+    docStore,
     checks,
     store,
     legalBodies,
@@ -632,6 +673,47 @@ async function setPointer(agentId: bigint, pointer: Hex): Promise<void> {
   );
 }
 
+/**
+ * The owner binds `newWallet` as its identity's wallet. The test registry wants the new wallet's
+ * signature over the RAW digest it computes (`walletSetDigest`), with a deadline it accepts.
+ */
+async function setAgentWallet(agentId: bigint, newWallet: PrivateKeyAccount): Promise<void> {
+  const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+  const deadline = timestamp + WALLET_SET_DEADLINE_SECONDS;
+  const digest = await pub.readContract({
+    address: stack.registry,
+    abi: mockIdentityRegistryAbi,
+    functionName: "walletSetDigest",
+    args: [agentId, newWallet.address, owner.address, deadline],
+  });
+  await mined(
+    await walletOf(owner).writeContract({
+      address: stack.registry,
+      abi: iIdentityRegistryAbi,
+      functionName: "setAgentWallet",
+      args: [agentId, newWallet.address, deadline, await newWallet.sign({ hash: digest })],
+      account: owner,
+      chain: anvilChain,
+    }),
+  );
+}
+
+/** The factory's `LegalBodyAdopted` logs in the receipt of the transaction `hash`, decoded. */
+async function adoptedIn(hash: Hex) {
+  const { logs } = await pub.getTransactionReceipt({ hash });
+  return parseEventLogs({ abi: legalBodyFactoryAbi, eventName: "LegalBodyAdopted", logs })
+    .filter((l) => isAddressEqual(l.address, stack.factory))
+    .map((l) => l.args);
+}
+
+/** The order's adoption as the server stored it, in the factory's form. */
+function storedAdoption(id: string) {
+  const stored = new SqliteLegalBodyAdoptionRepository(d.db).find(id);
+  if (stored?.factory == null)
+    throw new Error(`order ${id} holds no adoption in the factory's form`);
+  return { ...stored, factory: stored.factory };
+}
+
 /** The guardian calls one of its body's dissolution functions. */
 async function asGuardian(
   g: Guardian,
@@ -641,7 +723,7 @@ async function asGuardian(
   await mined(
     await walletOf(g.account).writeContract({
       address: body,
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       functionName,
       account: g.account,
       chain: anvilChain,
@@ -662,6 +744,15 @@ async function moveTime(seconds: number): Promise<void> {
   await node.increaseTime({ seconds });
   await node.mine({ blocks: 1 });
   clockOffsetMs += seconds * 1_000;
+}
+
+/**
+ * The chain and the shared clock one second on, between two adoptions of one guardian, company and
+ * agent: anvil's head keeps its second between transactions, and two such adoptions dated at one
+ * head second share one digest, which the factory takes once (the known limit its own case pins).
+ */
+async function nextAdoptionSecond(): Promise<void> {
+  await moveTime(1);
 }
 
 /** Move both clocks past the latest next check of these orders, so a tick finds each one due. */
@@ -779,18 +870,25 @@ async function api(method: "GET" | "POST", path: string, g: Guardian, body?: obj
 }
 
 /**
- * A new draft of `g`, whose agreement `g` then adopts with its own wallet, as the web app has it
- * do before any link: the served adoption message, signed as it arrives. Answers the order's view
+ * A new draft of `g` on the Charter with grant `A`, whose agreement `g` then adopts with its own
+ * wallet for `agentId`, as the web app has it do once the agent is chosen and before any link: the
+ * served adoption message, in the factory's form, signed as it arrives. Answers the order's view
  * once adopted.
  */
-async function order(g: Guardian): Promise<Json> {
-  const res = await api("POST", ORDERS, g, { companyId: g.companyId });
+async function order(g: Guardian, agentId: bigint): Promise<Json> {
+  const res = await api("POST", ORDERS, g, { companyId: g.companyId, grant: structuredClone(A) });
   expect(res.status).toBe(201);
   expect(res.body).toMatchObject({ state: "draft", guardian: g.address, companyId: g.companyId });
   const id: string = res.body.id;
-  const served = await api("POST", `${orderPath(id)}/adoption-message`, g, {});
+  // A block after the order is placed, as the chain makes one every half second: the message door
+  // dates the adoption by the head, and takes no head from before the second the order was placed.
+  await node.mine({ blocks: 1 });
+  const served = await api("POST", `${orderPath(id)}/adoption-message`, g, {
+    agentId: agentId.toString(),
+  });
   expect(served.status).toBe(200);
   const adopted = await api("POST", `${orderPath(id)}/adoption`, g, {
+    agentId: agentId.toString(),
     issuedAt: served.body.issuedAt,
     signature: await g.account.signTypedData(served.body.typedData),
   });
@@ -839,7 +937,7 @@ async function deployedOrder(
   agentId: bigint,
   ttlSeconds: number,
 ): Promise<{ id: string; body: Address; typedData: Json; view: Json }> {
-  const { id } = await order(g);
+  const { id } = await order(g, agentId);
   const { typedData } = await linkMessage(g, id, agentId, ttlSeconds);
   const res = await submitLink(g, id, typedData, await owner.signTypedData(typedData));
   expect(res.status).toBe(200);
@@ -865,7 +963,7 @@ describe("an order becomes a linked body on a local chain", () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
 
-    const ordered = await order(g);
+    const ordered = await order(g, agentId);
     const id: string = ordered.id;
     expect(ordered).toMatchObject({
       chainId: anvilChain.id,
@@ -925,7 +1023,7 @@ describe("an order becomes a linked body on a local chain", () => {
       pub.readContract({
         address: stack.factory,
         abi: legalBodyFactoryAbi,
-        functionName: "identityOwnerAtCreation",
+        functionName: "identityOwnerOf",
         args: [predicted],
       }),
     ).resolves.toBe(owner.address);
@@ -939,26 +1037,132 @@ describe("an order becomes a linked body on a local chain", () => {
     const block = await pub.getBlock({ blockNumber: receipt.blockNumber });
     expect(view.deployedAt).toBe(Number(block.timestamp));
 
-    // The body holds what the owner signed: its guardian, its delay, its agreement, its agent.
-    const read = <F extends "guardian" | "manager" | "amendmentDelay" | "meta">(functionName: F) =>
-      pub.readContract({ address: predicted, abi: legalManagerAbi, functionName });
+    // The body holds what the owner signed: its guardian, its registrar, its delay, its agreement,
+    // its agent.
+    const read = <
+      F extends "guardian" | "registrar" | "amendmentDelay" | "operatingAgreementHash" | "agentId",
+    >(
+      functionName: F,
+    ) => pub.readContract({ address: predicted, abi: legalBodyAbi, functionName });
     await expect(read("guardian")).resolves.toBe(g.address);
-    await expect(read("manager")).resolves.toBe(stack.factory);
+    await expect(read("registrar")).resolves.toBe(stack.factory);
     await expect(read("amendmentDelay")).resolves.toBe(
       BigInt(LEGAL_BODY_FLOW_DEFAULTS.amendmentDelaySeconds),
     );
-    const [, , agreementHash, bodyAgentId] = (await read("meta")) as readonly [
-      string,
-      bigint,
-      Hex,
-      bigint,
-    ];
-    expect(agreementHash).toBe(typedData.message.operatingAgreementHash);
-    expect(bodyAgentId).toBe(agentId);
+    await expect(read("operatingAgreementHash")).resolves.toBe(
+      typedData.message.operatingAgreementHash,
+    );
+    await expect(read("agentId")).resolves.toBe(agentId);
 
     // Not linked: the owner has not pointed the identity at it yet.
     await expect(lb.linkedLegalBody(agentId)).resolves.toBeUndefined();
     expect(await readOrder(g, id)).toEqual(view);
+  });
+
+  test("the whole journey, in the screens' order (draft, agreement, agent chosen, adoption message, adoption, link message, link, create, pointer), ends linked; the factory's LegalBodyAdopted holds the Charter's words of adoption, the agent's wallet as its key, version 1 and the guardian, under the digest the server stored", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+
+    // The draft, on the Charter with grant A, and its agreement.
+    const placed = await api("POST", ORDERS, g, {
+      companyId: g.companyId,
+      grant: structuredClone(A),
+    });
+    expect(placed).toMatchObject({ status: 201, body: { state: "draft" } });
+    const id: string = placed.body.id;
+    // The order's company is declared under the pair's declaration, draft 4.
+    expect(new SqliteCompanyDeclarationRepository(d.db).find(g.companyId)?.wordingVersion).toBe(
+      "2026-12-draft-4",
+    );
+    const agreement = await api("GET", `${orderPath(id)}/agreement`, g);
+    expect(agreement.status).toBe(200);
+    expect(agreement.body.manifestHash).toBe(placed.body.agreement.hash);
+
+    // The agent chosen, the adoption message served for it in the factory's form, and the
+    // guardian's adoption: the order is still a draft. A block first, as in `order`.
+    await node.mine({ blocks: 1 });
+    const served = await api("POST", `${orderPath(id)}/adoption-message`, g, {
+      agentId: agentId.toString(),
+    });
+    expect(served.status).toBe(200);
+    expect(served.body.typedData).toMatchObject({
+      primaryType: "LegalBodyAdoption",
+      message: {
+        statement: adoptionStatementOfVersion(CHARTER_VERSION),
+        agentId: agentId.toString(),
+        agentKey: owner.address,
+        guardian: g.address,
+        operatingAgreementHash: placed.body.agreement.hash,
+      },
+    });
+    const adopted = await api("POST", `${orderPath(id)}/adoption`, g, {
+      agentId: agentId.toString(),
+      issuedAt: served.body.issuedAt,
+      signature: await g.account.signTypedData(served.body.typedData),
+    });
+    expect(adopted.status).toBe(200);
+    expect(await readOrder(g, id)).toMatchObject({ state: "draft", agentId: null });
+
+    // The link message, the owner's link, the create; then the owner's pointer and one tick.
+    const { typedData } = await linkMessage(g, id, agentId, 3_600);
+    const deployed = await submitLink(g, id, typedData, await owner.signTypedData(typedData));
+    expect(deployed).toMatchObject({ status: 200, body: { id, state: "deployed" } });
+    const body: Address = deployed.body.bodyAddress;
+    await setPointer(agentId, pointerFrom((await binding(g, id)).intent));
+    await d.sweeper.tick();
+    expect(await binding(g, id)).toMatchObject({
+      state: "linked",
+      bodyAddress: body,
+      intent: null,
+    });
+
+    // The words of adoption of the Charter the order is on, the agent's wallet in the registry,
+    // the start version.
+    const stored = storedAdoption(id);
+    expect(stored.textVersion).toBe(CHARTER_VERSION);
+    const words = adoptionStatementOfVersion(CHARTER_VERSION);
+    if (words === null) throw new Error(`the Charter ${CHARTER_VERSION} has no words of adoption`);
+    expect(stored.statement).toBe(words);
+    await expect(lb.agentWallet(agentId)).resolves.toBe(owner.address);
+    expect(stored.factory).toEqual({
+      agentId: agentId.toString(),
+      agentKey: owner.address,
+      startVersion: 1,
+      implementation: stack.implementation,
+      // The delay the guardian signed, which the factory checked at the create: the order's.
+      amendmentDelay: LEGAL_BODY_FLOW_DEFAULTS.amendmentDelaySeconds,
+    });
+
+    // The one adoption the create used up, as the factory wrote it, under the digest it computed.
+    const createTxHash: Hex = (await readOrder(g, id)).createTxHash;
+    expect(await adoptedIn(createTxHash)).toEqual([
+      {
+        legalBody: body,
+        guardian: g.address,
+        agentKey: owner.address,
+        adoptionDigest: stored.digest,
+        statement: words,
+        version: 1n,
+        implementation: stack.implementation,
+        issuedAt: BigInt(stored.issuedAt),
+        signature: stored.signature,
+      },
+    ]);
+    // The words the factory wrote are the sentence of adoption of the Charter of the changeable
+    // guardian, byte for byte.
+    expect((await adoptedIn(createTxHash)).map((adoption) => adoption.statement)).toEqual([
+      CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2,
+    ]);
+    await expect(lb.createOutcome(createTxHash, { bodyAddress: body })).resolves.toMatchObject({
+      status: "created",
+      adoptionDigest: stored.digest,
+    });
+    expect(opsLines("legal_body_adoption_digest_differs")).toEqual([]);
+    // The row is evidence on its own: it checks again with no order, under the digest the factory
+    // used up.
+    await expect(
+      storedAdoptionChecks(stored, { chainId: anvilChain.id, factory: stack.factory }),
+    ).resolves.toBe(true);
   });
 
   test("the owner writes the pointer the binding door's intent describes, and one sweeper tick finds the body linked", async () => {
@@ -1038,7 +1242,7 @@ describe("an order becomes a linked body on a local chain", () => {
       owner.address,
     ]);
     const walletAgent = await identityOfWallet(wallet);
-    const first = await order(g);
+    const first = await order(g, walletAgent);
     const toWallet = await linkMessage(g, first.id, walletAgent, 3_600);
     expect(toWallet.identityOwner).toBe(wallet);
     const viaCheck = await submitLink(
@@ -1055,7 +1259,7 @@ describe("an order becomes a linked body on a local chain", () => {
       owner.address,
     ]);
     const policyAgent = await identityOfWallet(policy);
-    const second = await order(g);
+    const second = await order(g, policyAgent);
     const toPolicy = await linkMessage(g, second.id, policyAgent, 3_600);
     expect(toPolicy.identityOwner).toBe(policy);
     await mined(
@@ -1081,7 +1285,7 @@ describe("an order becomes a linked body on a local chain", () => {
         pub.readContract({
           address: stack.factory,
           abi: legalBodyFactoryAbi,
-          functionName: "identityOwnerAtCreation",
+          functionName: "identityOwnerOf",
           args: [view.bodyAddress],
         }),
       ).resolves.toBe(signer);
@@ -1090,7 +1294,7 @@ describe("an order becomes a linked body on a local chain", () => {
   test("a link signed by a key that does not own the identity: 422 bad_signature, the order is still a draft, and the executor's nonce did not move", async () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const { typedData } = await linkMessage(g, id, agentId, 3_600);
     const before = await executorCounts();
 
@@ -1106,12 +1310,225 @@ describe("an order becomes a linked body on a local chain", () => {
     expect(await executorCounts()).toEqual(before);
   });
 
+  test("the agent's wallet changed in the registry after the adoption: the link door answers 409 agent_key_changed, the order is still a draft, nothing is reserved and nothing is sent", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const { id } = await order(g, agentId);
+    const { typedData } = await linkMessage(g, id, agentId, 3_600);
+    const signature = await owner.signTypedData(typedData);
+
+    await setAgentWallet(agentId, nextAgentKey);
+    await expect(lb.agentWallet(agentId)).resolves.toBe(nextAgentKey.address);
+    expect(storedAdoption(id).factory.agentKey).toBe(owner.address);
+    const before = await executorCounts();
+
+    const refused = await submitLink(g, id, typedData, signature);
+    expect(refused).toMatchObject({
+      status: 409,
+      body: {
+        error: { code: "agent_key_changed", message: LEGAL_BODY_SENTENCES.agent_key_changed },
+      },
+    });
+    expect(await readOrder(g, id)).toMatchObject({
+      state: "draft",
+      agentId: null,
+      bodyAddress: null,
+    });
+    expect(d.legalBodies.listDeploySubmissions(id)).toEqual([]);
+    expect(await executorCounts()).toEqual(before);
+  });
+
+  test("the link doors asked for another agent than the adoption's: the link message and the link both answer 409 agent_differs_from_adoption, the order is still a draft, and nothing is sent", async () => {
+    const g = await newGuardian();
+    const adopted = await identityOfKey();
+    const other = await identityOfKey();
+    const { id } = await order(g, adopted);
+    const differs = {
+      error: {
+        code: "agent_differs_from_adoption",
+        message: LEGAL_BODY_SENTENCES.agent_differs_from_adoption,
+      },
+    };
+
+    const served = await api("POST", `${orderPath(id)}/link-message`, g, {
+      agentId: other.toString(),
+      ttlSeconds: 3_600,
+    });
+    expect(served).toMatchObject({ status: 409, body: differs });
+
+    // A link for the other identity, which the same owner holds, signed by that owner.
+    const { typedData } = await linkMessage(g, id, adopted, 3_600);
+    const forOther = { ...typedData, message: { ...typedData.message, agentId: other.toString() } };
+    const before = await executorCounts();
+    const refused = await submitLink(g, id, forOther, await owner.signTypedData(forOther));
+    expect(refused).toMatchObject({ status: 409, body: differs });
+    expect(await readOrder(g, id)).toMatchObject({ state: "draft", agentId: null });
+    expect(await executorCounts()).toEqual(before);
+  });
+
+  test("an adoption creates one body: a second order holds none of the first's, so its link doors answer 409 agreement_not_adopted; the first order's create made again is refused as already_created, and nothing is sent", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const first = await deployedOrder(g, agentId, 3_600);
+    const adoptions = new SqliteLegalBodyAdoptionRepository(d.db);
+    const notAdopted = {
+      error: { code: "agreement_not_adopted", message: LEGAL_BODY_SENTENCES.agreement_not_adopted },
+    };
+
+    // A second order of the same guardian for the same agent: an adoption is stored per order.
+    const placed = await api("POST", ORDERS, g, {
+      companyId: g.companyId,
+      grant: structuredClone(A),
+    });
+    expect(placed.status).toBe(201);
+    const second: string = placed.body.id;
+    expect(adoptions.find(second)).toBeUndefined();
+    const served = await api("POST", `${orderPath(second)}/link-message`, g, {
+      agentId: agentId.toString(),
+      ttlSeconds: 3_700,
+    });
+    expect(served).toMatchObject({ status: 409, body: notAdopted });
+    const later = {
+      ...first.typedData,
+      message: {
+        ...first.typedData.message,
+        deadline: String(BigInt(first.typedData.message.deadline) + 100n),
+      },
+    };
+    const before = await executorCounts();
+    const refused = await submitLink(g, second, later, await owner.signTypedData(later));
+    expect(refused).toMatchObject({ status: 409, body: notAdopted });
+    expect(await readOrder(g, second)).toMatchObject({ state: "draft", agentId: null });
+
+    // The first order's create made again, with its own link, signature and stored adoption: the
+    // link check refuses it, and so does the factory, by the name the check maps the same way.
+    const row = d.legalBodies.findById(first.id);
+    if (!row?.oaManifestHash || !row.linkSignature) throw new Error(`order ${first.id}: no link`);
+    const link = linkOfRow(row);
+    const adoption = adoptionOfRow({ adoptions }, row);
+    await expect(
+      checkLink(lb, {
+        link,
+        signature: row.linkSignature,
+        adoption,
+        expected: {
+          tenant: g.address,
+          operatingAgreementHash: row.oaManifestHash,
+          amendmentDelay: BigInt(row.amendmentDelay),
+        },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: "already_created",
+      bodyAddress: first.body,
+      createdFor: owner.address,
+    });
+    await expect(lb.estimateCreate(link, row.linkSignature, adoption)).rejects.toMatchObject({
+      errorName: "LegalBodyExists",
+    });
+    expect(createRevertCode("LegalBodyExists")).toBe("already_created");
+    // Posted again, the first order's link is answered with the order as it is.
+    const again = await submitLink(
+      g,
+      first.id,
+      first.typedData,
+      await owner.signTypedData(first.typedData),
+    );
+    expect(again).toMatchObject({ status: 200, body: { id: first.id, state: "deployed" } });
+    expect(d.legalBodies.listDeploySubmissions(first.id)).toHaveLength(1);
+    expect(await executorCounts()).toEqual(before);
+  });
+
+  test("a known limit: two orders of one guardian, company and agent, adopted in the same chain second, share one adoption, and the factory takes it once: the first is created; the second's create is refused 422 adoption_already_used, nothing is sent for it, and it stays a draft", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const place = async (): Promise<string> => {
+      const placed = await api("POST", ORDERS, g, {
+        companyId: g.companyId,
+        grant: structuredClone(A),
+      });
+      expect(placed.status).toBe(201);
+      return placed.body.id;
+    };
+    const adopt = async (id: string): Promise<void> => {
+      const served = await api("POST", `${orderPath(id)}/adoption-message`, g, {
+        agentId: agentId.toString(),
+      });
+      expect(served.status).toBe(200);
+      const adopted = await api("POST", `${orderPath(id)}/adoption`, g, {
+        agentId: agentId.toString(),
+        issuedAt: served.body.issuedAt,
+        signature: await g.account.signTypedData(served.body.typedData),
+      });
+      expect(adopted.status).toBe(200);
+    };
+
+    // Both orders placed, one block, and both adopted at that one head: no block in between.
+    const first = await place();
+    const second = await place();
+    await node.mine({ blocks: 1 });
+    const head = await pub.getBlock({ blockTag: "latest" });
+    await adopt(first);
+    await adopt(second);
+    expect((await pub.getBlock({ blockTag: "latest" })).number).toBe(head.number);
+    const a = storedAdoption(first);
+    const b = storedAdoption(second);
+    expect(a.issuedAt).toBe(Number(head.timestamp));
+    expect(b.issuedAt).toBe(a.issuedAt);
+    expect(b.manifestHash).toBe(a.manifestHash);
+    expect(b.digest).toBe(a.digest);
+
+    // The first creates, and the factory uses the adoption up.
+    const forFirst = await linkMessage(g, first, agentId, 3_600);
+    const created = await submitLink(
+      g,
+      first,
+      forFirst.typedData,
+      await owner.signTypedData(forFirst.typedData),
+    );
+    expect(created).toMatchObject({ status: 200, body: { id: first, state: "deployed" } });
+    expect(await adoptedIn(created.body.createTxHash)).toEqual([
+      expect.objectContaining({ legalBody: created.body.bodyAddress, adoptionDigest: a.digest }),
+    ]);
+
+    // The second's create is refused by the factory's one-use rule, and nothing is sent for it.
+    const forSecond = await linkMessage(g, second, agentId, 3_700);
+    const before = await executorCounts();
+    const refused = await submitLink(
+      g,
+      second,
+      forSecond.typedData,
+      await owner.signTypedData(forSecond.typedData),
+    );
+    expect(refused.status).toBe(422);
+    expect(refused.body).toMatchObject({
+      code: "adoption_already_used",
+      message: LEGAL_BODY_SENTENCES.adoption_already_used,
+      detail: { identityOwner: owner.address },
+      order: { id: second, state: "draft", agentId: null },
+    });
+    expect(d.legalBodies.listDeploySubmissions(second)).toEqual([]);
+    expect(await executorCounts()).toEqual(before);
+
+    // As the code stands: the second order stays a draft and keeps the stored adoption no create
+    // can use again; the first stays deployed.
+    expect(await readOrder(g, second)).toMatchObject({
+      state: "draft",
+      agentId: null,
+      bodyAddress: null,
+      createTxHash: null,
+    });
+    expect(storedAdoption(second)).toEqual(b);
+    expect(await readOrder(g, first)).toMatchObject({ state: "deployed" });
+  });
+
   test("a replacement: with a body linked, a second order for the same identity is deployed; once the owner points at the new body, it is linked and the old one is broken, replaced", async () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
     const first = await linkedOrder(g, agentId, 3_600);
 
     // A linked body is not on its way: nothing gives way to the second order's link.
+    await nextAdoptionSecond();
     const second = await deployedOrder(g, agentId, 3_700);
     expect(second.body).not.toBe(first.body);
     expect(await readOrder(g, first.id)).toMatchObject({ state: "linked" });
@@ -1159,13 +1576,16 @@ describe("an order becomes a linked body on a local chain", () => {
     expect(LEGAL_BODY_FLOW_DEFAULTS.maxCreatesPerTenantPerDay).toBe(5);
 
     const ids: string[] = [];
-    for (const ttlSeconds of [3_600, 3_700, 3_800, 3_900, 4_000])
+    for (const ttlSeconds of [3_600, 3_700, 3_800, 3_900, 4_000]) {
+      if (ids.length > 0) await nextAdoptionSecond();
       ids.push((await deployedOrder(g, agentId, ttlSeconds)).id);
+    }
     const states: string[] = [];
     for (const id of ids) states.push((await readOrder(g, id)).state);
     expect(states).toEqual(["superseded", "superseded", "superseded", "superseded", "deployed"]);
 
-    const sixth = await order(g);
+    await nextAdoptionSecond();
+    const sixth = await order(g, agentId);
     const { typedData } = await linkMessage(g, sixth.id, agentId, 4_100);
     const before = await executorCounts();
     const refused = await submitLink(g, sixth.id, typedData, await owner.signTypedData(typedData));
@@ -1186,7 +1606,7 @@ describe("an order becomes a linked body on a local chain", () => {
   test("a node that answers 429: the link-message door answers 503, and neither its body nor any log line holds the node's URL", async () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const url = anvil?.rpcUrl ?? "";
 
     throttle.answered = 0;
@@ -1251,7 +1671,7 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
 
     // The guardian places the order in the browser and gives its agent a provision key of its
     // tenant. No tool call names a tenant: each tool reads it from the key.
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const { key } = new SqliteApiKeyStore(d.db).mint(g.address, { capability: "provision" });
     const agent = await startMcpTestClient(d.app, key);
     try {
@@ -1312,7 +1732,7 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
         pub.readContract({
           address: stack.factory,
           abi: legalBodyFactoryAbi,
-          functionName: "identityOwnerAtCreation",
+          functionName: "identityOwnerOf",
           args: [body],
         }),
       ).resolves.toBe(owner.address);
@@ -1368,7 +1788,7 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
 
     // The guardian orders, and the new owner signs the link, which costs it nothing: the platform
     // creates the body.
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const served = await linkMessage(g, id, agentId, 3_600);
     expect(served.identityOwner).toBe(freshOwner.address);
     const linked = await submitLink(
@@ -1475,7 +1895,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
   test("a lost response: the create is sent and not mined yet, so the link door answers 202 reserved; once a block mines it, the next tick marks the order deployed with the mined hash", async () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const { typedData } = await linkMessage(g, id, agentId, 3_600);
     const signature = await owner.signTypedData(typedData);
     const before = await executorCounts();
@@ -1518,7 +1938,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
   test("a restart between the reserve and the send: the order is reserved and no create was submitted; the first tick of a new sweeper submits it, and the order reaches deployed", async () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const { typedData } = await linkMessage(g, id, agentId, 3_600);
     const signature = await owner.signTypedData(typedData);
 
@@ -1530,6 +1950,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
     const check = await checkLink(lb, {
       link,
       signature,
+      adoption: adoptionOfRow({ adoptions: new SqliteLegalBodyAdoptionRepository(d.db) }, draft),
       expected: {
         tenant: g.address,
         operatingAgreementHash: draft.oaManifestHash,
@@ -1590,8 +2011,8 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
     const g = await newGuardian();
     const agentA = await identityOfKey();
     const agentB = await identityOfKey();
-    const a = (await order(g)).id as string;
-    const b = (await order(g)).id as string;
+    const a = (await order(g, agentA)).id as string;
+    const b = (await order(g, agentB)).id as string;
     const forA = await linkMessage(g, a, agentA, 3_600);
     const forB = await linkMessage(g, b, agentB, 3_600);
     const signedA = await owner.signTypedData(forA.typedData);
@@ -1664,6 +2085,70 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
     expect(onlySubmission(b)).toEqual(sentB);
   });
 
+  test("a reserved order whose create the node dropped: the tick sends the recorded bytes again, with the same adoption, and once mined the order is deployed and the factory holds the stored adoption", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const { id } = await order(g, agentId);
+    const { typedData } = await linkMessage(g, id, agentId, 3_600);
+    const signature = await owner.signTypedData(typedData);
+    const stored = storedAdoption(id);
+    const before = await executorCounts();
+
+    await node.setAutomine(false);
+    const res = await submitLink(g, id, typedData, signature);
+    expect(res).toMatchObject({ status: 202, body: { id, state: "reserved" } });
+    const body: Address = res.body.bodyAddress;
+    const sent = onlySubmission(id);
+    expect(sent.nonce).toBe(before.pending);
+    await node.dropTransaction({ hash: sent.txHash });
+    await expect(lb.createOutcome(sent.txHash, { bodyAddress: body })).resolves.toEqual({
+      status: "absent",
+    });
+
+    // One tick sends the order's recorded create again: the same bytes, so the same adoption.
+    await d.sweeper.tick();
+    expect(opsLines("legal_body_resolve")).toEqual([
+      expect.objectContaining({
+        orderId: id,
+        outcome: "rebroadcast",
+        why: "lost_bytes",
+        nonce: sent.nonce,
+      }),
+    ]);
+    expect(await pub.getTransaction({ hash: sent.txHash })).toMatchObject({
+      nonce: sent.nonce,
+      blockNumber: null,
+    });
+    expect(onlySubmission(id)).toEqual(sent);
+    expect(storedAdoption(id)).toEqual(stored);
+
+    await node.mine({ blocks: 1 });
+    const receipt = await pub.getTransactionReceipt({ hash: sent.txHash });
+    expect(receipt.status).toBe("success");
+    await pastNextCheck(id);
+    await d.sweeper.tick();
+    const block = await pub.getBlock({ blockNumber: receipt.blockNumber });
+    expect(await readOrder(g, id)).toMatchObject({
+      state: "deployed",
+      bodyAddress: body,
+      createTxHash: sent.txHash,
+      deployedAt: Number(block.timestamp),
+    });
+    expect(onlySubmission(id)).toEqual(sent);
+    expect(await lb.executorNonce()).toBe(before.mined + 1);
+    expect(await adoptedIn(sent.txHash)).toEqual([
+      expect.objectContaining({
+        legalBody: body,
+        guardian: g.address,
+        agentKey: owner.address,
+        adoptionDigest: stored.digest,
+        issuedAt: BigInt(stored.issuedAt),
+        signature: stored.signature,
+      }),
+    ]);
+    expect(opsLines("legal_body_adoption_digest_differs")).toEqual([]);
+  });
+
   test("a customer company's payment quote, on a deployment that charges: refused while none of its legal bodies is linked, its deployed body included; given once the body is linked", async () => {
     redeploy({ charging: true });
     const g = await newGuardian();
@@ -1700,7 +2185,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
   test("an identity transferred before its create is mined: the order lapses at its deadline, and the new owner can link", async () => {
     const g = await newGuardian();
     const agentId = await identityOfKey();
-    const { id } = await order(g);
+    const { id } = await order(g, agentId);
     const { typedData, deadline } = await linkMessage(g, id, agentId, 3_600);
     const signature = await owner.signTypedData(typedData);
 
@@ -1783,7 +2268,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
 
     // The new owner's turn: a guardian orders, the new owner signs, and the body is created.
     const next = await newGuardian();
-    const { id: nextId } = await order(next);
+    const { id: nextId } = await order(next, agentId);
     const served = await linkMessage(next, nextId, agentId, 3_700);
     expect(served.identityOwner).toBe(buyer.address);
     const linked = await submitLink(
@@ -1803,7 +2288,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
       pub.readContract({
         address: stack.factory,
         abi: legalBodyFactoryAbi,
-        functionName: "identityOwnerAtCreation",
+        functionName: "identityOwnerOf",
         args: [linked.body.bodyAddress],
       }),
     ).resolves.toBe(buyer.address);
@@ -1817,6 +2302,337 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
     for (const status of [200, 201, 202, 400, 422, 429, 503])
       expect(statuses.has(status), `an answer with status ${status}`).toBe(true);
     for (const answer of answers) expectWireSafe(answer);
+  });
+});
+
+// ── The factory's changes, told to the Guardian ───────────────────────────────────────────────
+
+/** The Guardian's recorded address, an invention, and the notice's postal line. */
+const GUARDIAN_EMAIL = "guardian@example.test";
+const POSTAL_ADDRESS = "1 Example Street, Suite 100, Dover, DE 19901, USA";
+/** The guardian's two approvals' window, after the latest block: the factory takes at most a
+ *  day. */
+const APPROVAL_DEADLINE_SECONDS = 600n;
+
+describe("the factory's changes on a linked body, told to its Guardian", () => {
+  test("a recovery wallet set and a change of guardian scheduled, each sent by a key that is not the guardian's: the reader finds both on chain and queues one email for each, to the Guardian's recorded address, under its kind's subject, naming the wallets", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const { id, body } = await linkedOrder(g, agentId, 3_600);
+    const row = d.legalBodies.findById(id);
+    if (row === undefined) throw new Error(`order ${id} is not stored`);
+
+    const latest = await pub.getBlock({ blockTag: "latest" });
+    const guardianEmails = new SqliteGuardianEmailRepository(d.db);
+    guardianEmails.record(g.address, GUARDIAN_EMAIL, Number(latest.timestamp) - 1);
+    const transaction = <T>(fn: () => T): T => d.legalBodies.transaction(fn);
+    const cursor = new SqliteLegalBodyNoticeCursorRepository(d.db);
+    const reader: ChangeNoticeDeps = {
+      repo: d.legalBodies,
+      chain: lb,
+      docStore: d.docStore,
+      cursor,
+      // The real outbox over the case's database, and no sender: the queued rows are read here.
+      notice: {
+        outbox: new SqliteEmailOutbox(d.db, { now }),
+        emails: guardianEmails,
+        links: new SqliteGrantNoticeLinkRepository(d.db),
+        publicAppUrl: "https://www.example.com",
+        postalAddress: POSTAL_ADDRESS,
+        transaction,
+      },
+      transaction,
+      environment: "sandbox",
+    };
+
+    // The first run starts the cursor after the head: what came before it is not told.
+    expect(await readChangeNotices(reader)).toEqual({ windows: 0, queued: 0 });
+    const firstBlock = cursor.get(anvilChain.id, stack.factory);
+    expect(firstBlock).toBe(latest.number + 1n);
+
+    const guardianNonce = () =>
+      pub.readContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "guardianNonce",
+        args: [body],
+      });
+    const deadline = latest.timestamp + APPROVAL_DEADLINE_SECONDS;
+
+    // The guardian approves a recovery wallet; a key that is not the guardian's sends it.
+    const recovery = keyAt(7);
+    const walletDigest = await pub.readContract({
+      address: stack.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "recoveryWalletDigest",
+      args: [body, recovery.address, await guardianNonce(), deadline],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "setRecoveryWallet",
+        args: [body, recovery.address, deadline, await g.account.sign({ hash: walletDigest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+
+    // The guardian and the next wallet approve a change of guardian; the same key sends it.
+    const next = keyAt(8);
+    const statement =
+      "The wallet that signs this takes over the Guardian's role for this legal body.";
+    const agreementHash = await pub.readContract({
+      address: body,
+      abi: legalBodyAbi,
+      functionName: "operatingAgreementHash",
+    });
+    const changeDigest = await pub.readContract({
+      address: stack.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "guardianChangeDigest",
+      args: [
+        statement,
+        body,
+        g.address,
+        next.address,
+        agreementHash,
+        await guardianNonce(),
+        deadline,
+      ],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "scheduleGuardianChange",
+        args: [
+          body,
+          next.address,
+          statement,
+          deadline,
+          await g.account.sign({ hash: changeDigest }),
+          await next.sign({ hash: changeDigest }),
+        ],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+    const head = await pub.getBlock({ blockTag: "latest" });
+    // The reader stays the margin behind the head: the chain moves on past it.
+    await node.mine({ blocks: Number(NOTICE_HEAD_MARGIN_BLOCKS) });
+
+    expect(await readChangeNotices(reader)).toEqual({ windows: 1, queued: 2 });
+
+    const queued = d.db
+      .prepare("SELECT * FROM email_outbox WHERE kind = 'legal_body_change_notice'")
+      .all() as Record<string, unknown>[];
+    expect(queued).toHaveLength(2);
+    const bySubject = Object.fromEntries(queued.map((r) => [String(r.subject), r]));
+    const recoverySubject = "Guardian notice: the recovery wallet of a legal body was set";
+    const changeSubject = "Guardian notice: a change of Guardian Wallet is waiting on a legal body";
+    expect(Object.keys(bySubject).sort()).toEqual([changeSubject, recoverySubject].sort());
+    for (const email of queued) {
+      expect(email).toMatchObject({
+        to_address: GUARDIAN_EMAIL,
+        subject_ref: row.publicId,
+        status: "pending",
+      });
+      // The company is named in the body, never in the subject.
+      expect(String(email.text)).toContain(`the legal body of ${COMPANY_NAME} (agent ${agentId})`);
+    }
+    expect(String(bySubject[recoverySubject]?.text)).toContain(
+      `(agent ${agentId}) was set to ${recovery.address}.`,
+    );
+    expect(String(bySubject[changeSubject]?.text)).toContain(
+      `from ${g.address} to ${next.address}.`,
+    );
+    expect(
+      d.legalBodies
+        .listEvents(id)
+        .filter((e) => e.kind === "note" && (e.detail as { act?: string }).act === "chain_change")
+        .map((e) => (e.detail as { kind: string }).kind),
+    ).toEqual(["recovery_wallet_set", "guardian_change_scheduled"]);
+    expect(cursor.get(anvilChain.id, stack.factory)).toBe(head.number + 1n);
+    expect(printed.join("\n")).not.toContain(GUARDIAN_EMAIL);
+  });
+
+  test("a recovery: the recovery wallet named, the recovery scheduled, thirty days on and the change completed, each sent by a key that is not the guardian's; the reader notes the completed change as guardian_changed, and the narrowing doors then refuse guardian_wallet_changed, the Guardian's own signature of a message served before included", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const { id, body } = await linkedOrder(g, agentId, 3_600);
+    const reader: ChangeNoticeDeps = {
+      repo: d.legalBodies,
+      chain: lb,
+      docStore: d.docStore,
+      cursor: new SqliteLegalBodyNoticeCursorRepository(d.db),
+      // No email system: each change is noted all the same.
+      notice: undefined,
+      transaction: (fn) => d.legalBodies.transaction(fn),
+      environment: "sandbox",
+    };
+    // The first run starts the cursor after the head: what came before it is not read.
+    expect(await readChangeNotices(reader)).toEqual({ windows: 0, queued: 0 });
+
+    // Before any change, the Guardian signs a narrowing of its grant, as served.
+    const narrower = { ...structuredClone(A), counterparties: "active_legal_body" };
+    const served = await api("POST", `${orderPath(id)}/grant/narrowing-message`, g, {
+      grant: narrower,
+    });
+    expect(served.status).toBe(200);
+    const narrowing = {
+      grant: narrower,
+      issuedAt: served.body.issuedAt,
+      signature: await g.account.signTypedData(served.body.typedData),
+    };
+
+    const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+    const guardianNonce = () =>
+      pub.readContract({ ...factory, functionName: "guardianNonce", args: [body] });
+    const latest = await pub.getBlock({ blockTag: "latest" });
+    const deadline = latest.timestamp + APPROVAL_DEADLINE_SECONDS;
+
+    // The guardian names a recovery wallet; a key that is not the guardian's sends it.
+    const recovery = keyAt(9);
+    const walletDigest = await pub.readContract({
+      ...factory,
+      functionName: "recoveryWalletDigest",
+      args: [body, recovery.address, await guardianNonce(), deadline],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        ...factory,
+        functionName: "setRecoveryWallet",
+        args: [body, recovery.address, deadline, await g.account.sign({ hash: walletDigest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+
+    // The recovery wallet approves the recovery; the same key sends it.
+    const statement =
+      "The recovery wallet that signs this takes over the Guardian's role for this legal body.";
+    const agreementHash = await pub.readContract({
+      address: body,
+      abi: legalBodyAbi,
+      functionName: "operatingAgreementHash",
+    });
+    const recoveryDigest = await pub.readContract({
+      ...factory,
+      functionName: "guardianRecoveryDigest",
+      args: [
+        statement,
+        body,
+        g.address,
+        recovery.address,
+        agreementHash,
+        await guardianNonce(),
+        deadline,
+      ],
+    });
+    const scheduled = await mined(
+      await walletOf(stranger).writeContract({
+        ...factory,
+        functionName: "scheduleGuardianRecovery",
+        args: [body, statement, deadline, await recovery.sign({ hash: recoveryDigest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+    const scheduledAt = (await pub.getBlock({ blockNumber: scheduled.blockNumber })).timestamp;
+    const wait = await pub.readContract({ ...factory, functionName: "GUARDIAN_RECOVERY_DELAY" });
+    expect(wait).toBe(BigInt(30 * DAY_SECONDS));
+    const [pending, executableAt, byRecovery] = await pub.readContract({
+      ...factory,
+      functionName: "pendingGuardianChange",
+      args: [body],
+    });
+    expect([pending, executableAt, byRecovery]).toEqual([
+      recovery.address,
+      scheduledAt + wait,
+      true,
+    ]);
+
+    // Thirty days on the chain alone, and the chain put back as it was at the end: the cases after
+    // this one place orders on the shared clock, which never moves here. Nothing read below takes
+    // the shared clock against the chain's but the adapter's head, which takes a head ahead of it.
+    const beforeTheWait = await node.snapshot();
+    try {
+      const head = await pub.getBlock({ blockTag: "latest" });
+      await node.increaseTime({ seconds: Number(executableAt - head.timestamp) + 1 });
+      await node.mine({ blocks: 1 });
+      const completed = await mined(
+        await walletOf(stranger).writeContract({
+          ...factory,
+          functionName: "executeGuardianChange",
+          args: [body],
+          account: stranger,
+          chain: anvilChain,
+        }),
+      );
+      const [onRecord] = await pub.readContract({
+        ...factory,
+        functionName: "bodyRecord",
+        args: [body],
+      });
+      expect(onRecord).toBe(recovery.address);
+      // The factory records a completed change, by recovery.
+      const atCompletion = await lb.factoryChanges({
+        fromBlock: completed.blockNumber,
+        toBlock: completed.blockNumber,
+      });
+      expect(atCompletion.map((found) => found.change)).toContainEqual({
+        kind: "guardian_changed",
+        previousGuardian: g.address,
+        newGuardian: recovery.address,
+        byRecovery: true,
+      });
+
+      // The reader stays the margin behind the head: until it has read the block, nothing is noted.
+      expect(d.legalBodies.guardianChangeNoted(id)).toBe(false);
+      await node.mine({ blocks: Number(NOTICE_HEAD_MARGIN_BLOCKS) });
+      expect(await readChangeNotices(reader)).toEqual({ windows: 1, queued: 0 });
+      expect(
+        d.legalBodies
+          .listEvents(id)
+          .filter((e) => e.kind === "note" && (e.detail as { act?: string }).act === "chain_change")
+          .map((e) => (e.detail as { kind: string }).kind),
+      ).toEqual([
+        "recovery_wallet_set",
+        "guardian_recovery_scheduled",
+        "recovery_wallet_set",
+        "guardian_changed",
+      ]);
+      expect(d.legalBodies.guardianChangeNoted(id)).toBe(true);
+
+      // The narrowing the Guardian signed before the change is refused, and so is a new message.
+      const refusal = {
+        code: "guardian_wallet_changed",
+        message: LEGAL_BODY_SENTENCES.guardian_wallet_changed,
+      };
+      const posted = await api("POST", `${orderPath(id)}/grant/narrowing`, g, narrowing);
+      expect(posted.status).toBe(409);
+      expect(posted.body.error).toMatchObject(refusal);
+      const again = await api("POST", `${orderPath(id)}/grant/narrowing-message`, g, {
+        grant: narrower,
+      });
+      expect(again.status).toBe(409);
+      expect(again.body.error).toMatchObject(refusal);
+      // Nothing was written: the grant keeps its one version, and no change.
+      expect(
+        d.db.prepare("SELECT COUNT(*) AS n FROM charter_grants WHERE legal_body_id = ?").get(id),
+      ).toEqual({ n: 1 });
+      expect(new SqliteCharterGrantChangeRepository(d.db).list(id)).toEqual([]);
+    } finally {
+      // The chain as it was before the wait. Its clock comes back at the snapshot's head and runs
+      // on from there, so the next block is set one second past the shared clock: never behind
+      // it, as a door takes no head from before the second an order was placed.
+      await node.revert({ id: beforeTheWait });
+      const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+      const next = BigInt(Math.floor(now() / 1_000) + 1);
+      await node.setNextBlockTimestamp({ timestamp: next > timestamp ? next : timestamp });
+      await node.mine({ blocks: 1 });
+    }
   });
 });
 
@@ -1852,7 +2668,7 @@ describe("a linked body on a local chain, days on", () => {
     // Once its window has passed, the guardian makes the dissolution final.
     const executableAt = await pub.readContract({
       address: body,
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       functionName: "dissolutionExecutableAt",
     });
     const { timestamp } = await lb.head();

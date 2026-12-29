@@ -2,6 +2,9 @@
 # A local chain for trying the legal-body screens: a local copy of Arc testnet, today's Minimal
 # Novi contracts deployed on it, and the settings the API needs to run against them.
 #
+# The contracts it deploys take an adoption only with its words, and the server it configures
+# starts only with a text pair written for them.
+#
 #   scripts/local-chain.sh up     start the chain, deploy, write .local-chain/api.env
 #   scripts/local-chain.sh down   stop the chain
 #   scripts/local-chain.sh status say whether the chain is up, what was deployed, and the address
@@ -27,10 +30,11 @@ FORK_URL="${LOCAL_CHAIN_FORK_URL:-https://rpc.testnet.arc.io}"
 RPC_URL="http://127.0.0.1:$PORT"
 CHAIN_ID=5042002
 IDENTITY_REGISTRY=0x8004A818BFB912233c491871b3d84c89A494BD9e
-# The October texts by default. LOCAL_CHAIN_AGREEMENT_VERSION=2026-11-draft-6 serves the Legal
-# Body Charter, whose draft is written for the upgradeable legal bodies today's contracts create
-# (see the runbook).
-AGREEMENT_VERSION="${LOCAL_CHAIN_AGREEMENT_VERSION:-2026-10-draft-1}"
+# The Legal Body Charter by default (2026-12-draft-8): the text pair written for the legal bodies
+# today's contracts create, whose Guardian Wallet can be changed and whose adoption is written on
+# chain (see the runbook). LOCAL_CHAIN_AGREEMENT_VERSION overrides it, but on these contracts the
+# server starts with no other pair.
+AGREEMENT_VERSION="${LOCAL_CHAIN_AGREEMENT_VERSION:-2026-12-draft-8}"
 # Your own settings, added to the API's after the chain's (the World ID block goes here). Kept
 # outside .local-chain/ so that `up` does not delete it; git ignores it (.env.*).
 EXTRA_ENV="${LOCAL_CHAIN_EXTRA_ENV:-$BACKEND_DIR/.env.local-chain}"

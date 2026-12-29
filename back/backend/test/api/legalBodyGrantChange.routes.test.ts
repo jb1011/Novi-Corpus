@@ -349,6 +349,15 @@ const snapshot = () => ({
   events: db.prepare("SELECT * FROM legal_body_events ORDER BY id").all(),
 });
 
+/** The note the reader of the factory's changes writes on an order once the factory completes a
+ *  change of its Guardian Wallet (`changeNotices.ts`), for the transaction numbered `n`. */
+const noteGuardianChanged = (id: string, n = 1) =>
+  s.repo.recordEvent(id, "note", "system", null, {
+    act: "chain_change",
+    kind: "guardian_changed",
+    txHash: keccak256(toHex(`guardian-changed:${n}`)),
+  });
+
 /** The ops lines of `name` written so far, parsed. */
 const opsLines = (name: string) =>
   lines
@@ -1295,6 +1304,83 @@ describe("when a change is taken", () => {
         (r) => s.repo.findById(r.legalBodyId)?.bindingState,
       ),
     ).toEqual(["deployed", "broken", "superseded", "linked"]);
+  });
+});
+
+// ── Once the Guardian Wallet was changed on chain ───────────────────────────────────────────
+
+describe("once a completed change of the Guardian Wallet is noted on the order", () => {
+  test("with no note the four doors answer as before; with the note each is 409 guardian_wallet_changed, and nothing is written", async () => {
+    const app = makeApp();
+    // No note: a narrowing and a revocation are taken, as before.
+    const plain = created().legalBodyId;
+    expect((await narrowed(app, plain, Y)).answer).toEqual({
+      grant: toGrantView(at(Y, 2)),
+      changedAt: NOW_S,
+    });
+    expect((await revoked(app, plain)).answer).toEqual({ revokedAt: NOW_S });
+
+    const id = created().legalBodyId;
+    noteGuardianChanged(id);
+    expect(s.repo.guardianChangeNoted(id)).toBe(true);
+    const before = snapshot();
+    await expectEachRefused(app, fourDoors(id), refused(409, "guardian_wallet_changed"));
+    expect(snapshot()).toEqual(before);
+    // The grant keeps its one version, and no change.
+    expect(s.grants.list(id)).toHaveLength(1);
+    expect(s.grantChanges.list(id)).toEqual([]);
+  });
+
+  test("the order's own Guardian, posting what it signed before the change, is refused all the same; two changes noted, away and back to its wallet, restore nothing", async () => {
+    const app = makeApp();
+    const id = created().legalBodyId;
+    const narrowing = await servedNarrowing(app, id, Y);
+    const revocation = await servedRevocation(app, id);
+    // Changed to another wallet, then back to the order's own.
+    noteGuardianChanged(id, 1);
+    noteGuardianChanged(id, 2);
+    const before = snapshot();
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    expect(snapshot()).toEqual(before);
+    expect(opsLines("legal_body_grant_narrowed")).toEqual([]);
+    expect(opsLines("legal_body_grant_revoked")).toEqual([]);
+  });
+
+  test("the one 404 and other_deployment still come first; then the note, before a replay is looked up: a narrowing and a revocation applied before the change, posted again, are 409 guardian_wallet_changed", async () => {
+    const app = makeApp();
+    const id = created().legalBodyId;
+    const narrowing = await narrowed(app, id, Y);
+    const revocation = await revoked(app, id);
+    // Before the note, each posted again answers what it answered.
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject({
+      status: 200,
+      body: narrowing.answer,
+    });
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject({
+      status: 200,
+      body: revocation.answer,
+    });
+
+    noteGuardianChanged(id);
+    const before = snapshot();
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    for (const door of fourDoors(id))
+      expect(await post(app, door.path, door.body, stranger), door.path).toMatchObject(
+        refused(404, "not_found"),
+      );
+    const elsewhere = makeApp({ deployment: { chainId: CHAIN_ID, factory: OTHER_FACTORY } });
+    await expectEachRefused(elsewhere, fourDoors(id), refused(409, "other_deployment"));
+    expect(snapshot()).toEqual(before);
   });
 });
 

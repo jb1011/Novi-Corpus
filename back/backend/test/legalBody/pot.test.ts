@@ -184,6 +184,15 @@ const potEvents = (row: LegalBodyRecord) =>
       (e) => e.kind === "note" && String((e.detail as { act?: string })?.act).startsWith("pot"),
     );
 
+/** The note the reader of the factory's changes writes on an order once the factory completes a
+ *  change of its Guardian Wallet (`changeNotices.ts`), for the transaction numbered `n`. */
+const noteGuardianChanged = (row: LegalBodyRecord, n = 1) =>
+  s.repo.recordEvent(row.legalBodyId, "note", "system", null, {
+    act: "chain_change",
+    kind: "guardian_changed",
+    txHash: keccak256(`0x${n.toString(16).padStart(2, "0")}`),
+  });
+
 /** Neither the registry nor the chain was read. */
 function expectNoChainRead(): void {
   expect(registry.getAgentWallet).not.toHaveBeenCalled();
@@ -431,6 +440,89 @@ describe("a pot noted", () => {
       refused("not_found", 404),
     );
     expectNoChainRead();
+  });
+});
+
+describe("once a completed change of the Guardian Wallet is noted on the order", () => {
+  test("with no note the pot is noted as before; with the note it is 409 guardian_wallet_changed before any chain read, and nothing is written; a change back to the order's own wallet restores nothing", async () => {
+    const changed = linked();
+    noteGuardianChanged(changed, 1);
+    const events = s.repo.listEvents(changed.legalBodyId);
+    expect(await refusalOf(() => declare(changed, V3_INPUT))).toMatchObject(
+      refused("guardian_wallet_changed", 409),
+    );
+    expectNoChainRead();
+    expect(rows()).toEqual([]);
+    expect(s.repo.listEvents(changed.legalBodyId)).toEqual(events);
+
+    // No note: the same details are noted, as before.
+    const plain = linked();
+    expect(await declare(plain, V3_INPUT)).toMatchObject({ address: V3_ADDRESS, onRecord: true });
+    const noted = rows();
+    expect(noted).toHaveLength(1);
+
+    // Changed back to the order's own wallet: refused all the same, before the address is checked.
+    noteGuardianChanged(changed, 2);
+    expect(await refusalOf(() => declare(changed, V3_INPUT))).toMatchObject(
+      refused("guardian_wallet_changed", 409),
+    );
+    expect(rows()).toEqual(noted);
+    expect(potEvents(changed)).toEqual([]);
+  });
+
+  test("the refusals before it come first: pot_not_offered, the one 404, a broken binding order_closed, a revoked body legal_body_revoked", async () => {
+    const broken = linked();
+    expect(s.repo.markBroken(broken.legalBodyId, { reason: "a test" })).toBe(true);
+    noteGuardianChanged(broken);
+    expect(await refusalOf(() => declare(broken, V3_INPUT))).toMatchObject(
+      refused("order_closed", 409),
+    );
+    const revoked = linked();
+    s.repo.recordEvent(revoked.legalBodyId, "revoked", "operator:ops.example", null, {
+      reason: "Recorded for a test.",
+    });
+    noteGuardianChanged(revoked);
+    expect(await refusalOf(() => declare(revoked, V3_INPUT))).toMatchObject(
+      refused("legal_body_revoked", 409),
+    );
+    expect(await refusalOf(() => declare(revoked, V3_INPUT, STRANGER))).toMatchObject(
+      refused("not_found", 404),
+    );
+    offered = false;
+    expect(await refusalOf(() => declare(revoked, V3_INPUT))).toMatchObject(
+      refused("pot_not_offered", 409),
+    );
+    expect(rows()).toEqual([]);
+    expectNoChainRead();
+  });
+
+  test("a change noted while the registry is read is refused inside the transaction, 409 guardian_wallet_changed, after its two checks: nothing written", async () => {
+    const row = linked();
+    registry.getAgentWallet.mockImplementationOnce(async () => {
+      noteGuardianChanged(row);
+      return A;
+    });
+    expect(await refusalOf(() => declare(row, V3_INPUT))).toMatchObject(
+      refused("guardian_wallet_changed", 409),
+    );
+    expect(registry.getAgentWallet).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([]);
+    expect(potEvents(row)).toEqual([]);
+  });
+
+  test("revoked and noted while the registry is read: inside the transaction the revocation is answered first, 409 legal_body_revoked", async () => {
+    const row = linked();
+    registry.getAgentWallet.mockImplementationOnce(async () => {
+      noteGuardianChanged(row);
+      s.repo.recordEvent(row.legalBodyId, "revoked", "operator:ops.example", null, {
+        reason: "Recorded for a test.",
+      });
+      return A;
+    });
+    expect(await refusalOf(() => declare(row, V3_INPUT))).toMatchObject(
+      refused("legal_body_revoked", 409),
+    );
+    expect(rows()).toEqual([]);
   });
 });
 
@@ -1984,6 +2076,34 @@ describe("the agent's pot: what is left (potForAgent) and a take to send (prepar
     for (const row of [revoked, broken, superseded, deployed])
       expect(await read(row)).toMatchObject({ pot: own.get(row), state: "ceiling_read" });
     // A linked body that was not revoked: the take is prepared.
+    expect(await take(withPot(), { to: P, amountUnits: "1000000" })).toMatchObject({
+      data: V3_TAKE,
+    });
+  });
+
+  test("refuses pot_take_body_not_in_force for a linked body whose completed change of Guardian Wallet is noted, a change back included, before any chain read, and writes nothing; a bad amount is still pot_take_invalid; get_pot still answers", async () => {
+    answer(HEALTHY);
+    const changed = withPot(potOf(60n));
+    noteGuardianChanged(changed, 1);
+    const before = written(changed);
+    expect(await refusalOf(() => take(changed, { to: P, amountUnits: "1000000" }))).toMatchObject(
+      refused("pot_take_body_not_in_force", 409),
+    );
+    expect(await refusalOf(() => take(changed, { to: P, amountUnits: "0" }))).toMatchObject(
+      refused("pot_take_invalid", 400),
+    );
+    expect(written(changed)).toEqual(before);
+    // Changed back to the order's own wallet: refused all the same.
+    noteGuardianChanged(changed, 2);
+    const changedBack = written(changed);
+    expect(await refusalOf(() => take(changed, { to: P, amountUnits: "1000000" }))).toMatchObject(
+      refused("pot_take_body_not_in_force", 409),
+    );
+    expect(written(changed)).toEqual(changedBack);
+    expectNoChainRead();
+    // The read answers as before.
+    expect(await read(changed)).toMatchObject({ state: "ceiling_read" });
+    // No note: the take is prepared.
     expect(await take(withPot(), { to: P, amountUnits: "1000000" })).toMatchObject({
       data: V3_TAKE,
     });

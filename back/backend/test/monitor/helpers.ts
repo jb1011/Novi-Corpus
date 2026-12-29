@@ -134,15 +134,16 @@ export function ruleContext(over: Partial<RuleContext> = {}): RuleContext {
 }
 
 /**
- * Rule deps with a frozen clock and stubbed reads: the payout, the pending amendment, the other
- * logs of a log's transaction (`siblings`; none by default) and version 1 of a factory's code
- * (`firstVersion`; unreadable by default).
+ * Rule deps with a frozen clock and stubbed reads: the payout, the pending amendment (the pair the
+ * factory answers: the hash and the time it may execute), the other logs of a log's transaction
+ * (`siblings`; none by default) and version 1 of a factory's code (`firstVersion`; unreadable by
+ * default).
  */
 export function ruleDeps(
   over: {
     now?: number;
     payout?: Address | undefined;
-    pending?: Hex | undefined;
+    pending?: { newHash: Hex; executableAt: bigint } | undefined;
     onPendingRead?: (factory: Address, body: Address) => void;
     siblings?: readonly RawLog[];
     firstVersion?: Address | undefined;

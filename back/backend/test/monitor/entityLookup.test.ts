@@ -270,6 +270,9 @@ describe("legal bodies", () => {
     lookup.close();
   });
 
+  /** The watch list both factories are on. */
+  const BOTH = new Set([FACTORY.toLowerCase(), OTHER.toLowerCase()]);
+
   test("indexLegalBodies unions both sources, lowercased, the API's row first", () => {
     const seenOnly = "0xBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBb" as Address;
     const index = indexLegalBodies(
@@ -292,6 +295,7 @@ describe("legal bodies", () => {
           tx: "0x02",
         },
       ],
+      BOTH,
     );
     expect([...index.keys()]).toEqual([BODY.toLowerCase(), seenOnly.toLowerCase()]);
     expect(index.get(BODY.toLowerCase())).toEqual({
@@ -306,17 +310,95 @@ describe("legal bodies", () => {
     const recorded = [
       { address: BODY, agentId: null, guardian: TENANT, factory: "not-an-address" },
     ];
-    expect(indexLegalBodies(recorded, []).get(BODY.toLowerCase())?.factory).toBeNull();
-    const filled = indexLegalBodies(recorded, [
-      {
-        address: BODY.toLowerCase(),
-        factory: OTHER.toLowerCase(),
-        agentId: null,
-        guardian: null,
-        block: 1n,
-        tx: "0x01",
-      },
-    ]);
+    expect(indexLegalBodies(recorded, [], BOTH).get(BODY.toLowerCase())?.factory).toBeNull();
+    const filled = indexLegalBodies(
+      recorded,
+      [
+        {
+          address: BODY.toLowerCase(),
+          factory: OTHER.toLowerCase(),
+          agentId: null,
+          guardian: null,
+          block: 1n,
+          tx: "0x01",
+        },
+      ],
+      BOTH,
+    );
     expect(filled.get(BODY.toLowerCase())?.factory).toBe(OTHER.toLowerCase());
+  });
+
+  test("a body whose factory is not on the watch list is not watched, from either source; one whose factory is unknown still is", () => {
+    const seenOnly = "0xBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBb" as Address;
+    const unknown = "0x00000000000000000000000000000000b0d1e002" as Address;
+    const index = indexLegalBodies(
+      [
+        { address: BODY, agentId: "42", guardian: TENANT, factory: OTHER },
+        { address: unknown, agentId: "43", guardian: TENANT, factory: "not-an-address" },
+      ],
+      [
+        {
+          address: seenOnly.toLowerCase(),
+          factory: OTHER.toLowerCase(),
+          agentId: "77",
+          guardian: null,
+          block: 2n,
+          tx: "0x02",
+        },
+      ],
+      new Set([FACTORY.toLowerCase()]),
+    );
+    // The two of the factory off the list are left out. The one no source names a factory for
+    // stays: every rule that needs its factory escalates instead.
+    expect([...index.keys()]).toEqual([unknown.toLowerCase()]);
+    expect(index.get(unknown.toLowerCase())?.factory).toBeNull();
+  });
+
+  test("a body the API records on a factory off the list stays watched when the monitor saw it created by a watched one, and names that factory", () => {
+    const index = indexLegalBodies(
+      [{ address: BODY, agentId: "42", guardian: TENANT, factory: OTHER }],
+      [
+        {
+          address: BODY.toLowerCase(),
+          factory: FACTORY.toLowerCase(),
+          agentId: "42",
+          guardian: TENANT.toLowerCase(),
+          block: 1n,
+          tx: "0x01",
+        },
+      ],
+      new Set([FACTORY.toLowerCase()]),
+    );
+    expect(index.get(BODY.toLowerCase())).toEqual({
+      address: BODY.toLowerCase(),
+      factory: FACTORY.toLowerCase(),
+      agentId: "42",
+      guardian: TENANT,
+    });
+  });
+
+  test("a change of guardian read on chain names the guardian over both sources, for a watched body only", () => {
+    const NEW_GUARDIAN = "0x6767676767676767676767676767676767676767";
+    const elsewhere = "0x00000000000000000000000000000000b0d1e003";
+    const index = indexLegalBodies(
+      [{ address: BODY, agentId: "42", guardian: TENANT, factory: FACTORY }],
+      [
+        {
+          address: BODY.toLowerCase(),
+          factory: FACTORY.toLowerCase(),
+          agentId: "42",
+          guardian: TENANT.toLowerCase(),
+          block: 1n,
+          tx: "0x01",
+        },
+      ],
+      new Set([FACTORY.toLowerCase()]),
+      [
+        { address: BODY.toLowerCase(), guardian: NEW_GUARDIAN, block: 9n, tx: "0x09" },
+        { address: elsewhere, guardian: NEW_GUARDIAN, block: 9n, tx: "0x09" },
+      ],
+    );
+    expect([...index.keys()]).toEqual([BODY.toLowerCase()]);
+    expect(index.get(BODY.toLowerCase())?.guardian).toBe(NEW_GUARDIAN);
   });
 });

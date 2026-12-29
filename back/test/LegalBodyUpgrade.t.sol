@@ -4,21 +4,28 @@ pragma solidity ^0.8.24;
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
 import {LegalManager} from "../src/LegalManager.sol";
-import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {
     LegalBodyV2Mock,
     LegalBodyV3Mock,
     LegalBodyFaultyMock,
+    LegalBodySwitchedFaultyMock,
+    LegalBodyRestoresRecordMock,
+    LegalBodyChangesAgentMock,
+    LegalBodyChangesFingerprintMock,
+    LegalBodyUnreadableMock,
+    LegalBodySwitchedUnreadableMock,
     LegalBodyNoMigrateMock,
     LegalBodyRevertingMigrateMock,
-    LegalBodyMovesManagerMock,
+    LegalBodyMovesRegistrarMock,
     LegalBodyNumberedMock,
     LegalBodyUncountedMigrateMock,
     LegalBodyReentrantMigrateMock,
     LegalBodyExtraStatusMock
 } from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
+import {MockForwarder} from "./mocks/MockForwarder.sol";
 import {RevertingInitializer} from "./mocks/RevertingInitializer.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC1967} from "@openzeppelin/contracts/interfaces/IERC1967.sol";
@@ -32,11 +39,11 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 
 /// @dev Looks like a locked logic contract on every check but one: its `initialize` succeeds.
 contract OpenInitializeLogic {
-    function manager() external pure returns (address) {
+    function registrar() external pure returns (address) {
         return address(0);
     }
 
-    function initialize(address, address, uint256, uint256, string calldata, uint64, bytes32) external {}
+    function initialize(address, address, uint256, uint256, bytes32) external {}
 
     function proxiableUUID() external pure returns (bytes32) {
         return ERC1967Utils.IMPLEMENTATION_SLOT;
@@ -45,31 +52,16 @@ contract OpenInitializeLogic {
 
 /// @dev Looks like a locked logic contract on every check but one: its UUPS slot is not ERC-1967's.
 contract WrongSlotLogic {
-    function manager() external pure returns (address) {
+    function registrar() external pure returns (address) {
         return address(0);
     }
 
-    function initialize(address, address, uint256, uint256, string calldata, uint64, bytes32) external pure {
+    function initialize(address, address, uint256, uint256, bytes32) external pure {
         revert Initializable.InvalidInitialization();
     }
 
     function proxiableUUID() external pure returns (bytes32) {
         return bytes32(uint256(1));
-    }
-}
-
-/// @dev A faulty version 2 that names a guardian whose key the test holds, so the test can show
-///      that guardian's real signature is still refused.
-contract LegalBodyKnownWrongGuardianMock is LegalBody, ILegalBodyVersion {
-    address public immutable NEW_GUARDIAN;
-
-    constructor(address newGuardian_) {
-        NEW_GUARDIAN = newGuardian_;
-    }
-
-    function migrate(uint256) external onlyManager reinitializer(2) {
-        guardian = NEW_GUARDIAN;
-        amendmentDelay = 1 hours;
     }
 }
 
@@ -81,11 +73,11 @@ abstract contract LegalBodyUpgradeUnitBase is LegalBodyUpgradeTestBase {
         body = _create();
     }
 
-    /// @dev A body of this factory for the same identity, with guardian `g`.
-    function _createFor(address g, uint256 deadline) internal returns (address created) {
+    /// @dev A body of this factory for the same identity, with guardian `g`, who adopts with
+    ///      `adopterPk`'s signature.
+    function _createFor(address g, uint256 adopterPk, uint256 deadline) internal returns (address created) {
         bytes memory sig = _signLink(ownerPk, agentId, g, DELAY, OA, deadline);
-        vm.prank(novi);
-        created = factory.createLegalBody(agentId, g, DELAY, OA, deadline, sig);
+        created = _createFrom(_linkOf(agentId, g, DELAY, OA, deadline), sig, adopterPk);
     }
 
     function _record(address b) internal view returns (address g, uint64 delay, uint32 version) {
@@ -121,16 +113,32 @@ contract LegalBodyUpgradeCreationTest is LegalBodyUpgradeUnitBase {
         assertEq(_createWith(deadline), predicted);
     }
 
-    function test_creation_predictionUnmovedByPublication() public {
-        uint256 deadline = block.timestamp + 2 hours;
+    /// A body starts on the version its guardian adopted, at the address predicted before any
+    /// publication: version 1 when the guardian adopts it after a publication, version 2 when
+    /// the guardian adopts that.
+    function test_creation_startsOnAdoptedVersion_predictionUnmovedByPublication() public {
+        uint256 start = vm.getBlockTimestamp();
+        uint256 deadline = start + 2 hours;
         bytes32 digest = factory.linkDigest(agentId, guardian, DELAY, OA, deadline);
         address before = factory.predictLegalBody(digest);
-        _publishV2();
+        // A link the identity owner signs a week later, once version 2 is old enough.
+        uint256 otherDeadline = start + 7 days + 1 hours;
+        bytes32 otherDigest = factory.linkDigest(agentId, guardian, DELAY, OA, otherDeadline);
+        address otherBefore = factory.predictLegalBody(otherDigest);
+        LegalBodyV2Mock published = _publishV2();
         assertEq(factory.predictLegalBody(digest), before);
+        assertEq(factory.predictLegalBody(otherDigest), otherBefore);
+
         address created = _createWith(deadline);
         assertEq(created, before);
-        assertEq(_implementationOf(created), address(impl), "created on version 1 after a publication");
+        assertEq(_implementationOf(created), address(impl), "adopted version 1 after a publication");
         assertEq(factory.versionOf(created), 1);
+
+        vm.warp(start + 7 days);
+        address onTwo = _createAt(otherDeadline, 2);
+        assertEq(onTwo, otherBefore, "the adopted version does not move the address");
+        assertEq(_implementationOf(onTwo), address(published), "adopted version 2");
+        assertEq(factory.versionOf(onTwo), 2);
     }
 
     function test_creation_bodiesShareCodeHash() public {
@@ -198,17 +206,21 @@ contract LegalBodyUpgradePublishTest is LegalBodyUpgradeUnitBase {
         );
     }
 
-    /// A locked LegalManager has no `proxiableUUID`: a body moved to it could never leave it.
+    /// A locked LegalManager has no upgrade entry point: a body moved to it could never leave it.
+    /// It has no `registrar()`, so the probe's call itself reverts, with no factory error.
     function test_publish_refusesPlainLegalManager() public {
         LegalManager plain = new LegalManager();
-        _expectPublishRevert(address(plain), _notImplementation(address(plain)));
+        vm.prank(novi);
+        vm.expectRevert();
+        factory.publishVersion(address(plain));
+        assertEq(factory.versionCount(), 1);
     }
 
     /// Its `initialize` succeeds; the refusal rolls that initialisation back.
     function test_publish_refusesUninitialisedERC1967Proxy() public {
         address proxy = address(new ERC1967Proxy(address(impl), ""));
         _expectPublishRevert(proxy, _notImplementation(proxy));
-        assertEq(LegalManager(payable(proxy)).manager(), address(0), "the probe left no trace");
+        assertEq(LegalBody(proxy).registrar(), address(0), "the probe left no trace");
     }
 
     function test_publish_refusesLiveBody() public {
@@ -219,7 +231,7 @@ contract LegalBodyUpgradePublishTest is LegalBodyUpgradeUnitBase {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
         address proxy = address(new BeaconProxy(address(beacon), ""));
         _expectPublishRevert(proxy, _notImplementation(proxy));
-        assertEq(LegalManager(payable(proxy)).manager(), address(0), "the probe left no trace");
+        assertEq(LegalBody(proxy).registrar(), address(0), "the probe left no trace");
     }
 
     function test_publish_refusesContractWhoseInitializeSucceeds() public {
@@ -237,7 +249,7 @@ contract LegalBodyUpgradePublishTest is LegalBodyUpgradeUnitBase {
         _expectPublishRevert(address(wrong), _notImplementation(address(wrong)));
     }
 
-    /// The registry has no `manager()`: the probe's call itself reverts, with no factory error.
+    /// The registry has no `registrar()`: the probe's call itself reverts, with no factory error.
     function test_publish_refusesNonLegalManager() public {
         vm.prank(novi);
         vm.expectRevert();
@@ -459,8 +471,14 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
     function test_schedule_refusesBodyOfAnotherFactory() public {
         LegalBodyFactory other = new LegalBodyFactory(address(impl), address(registry), novi);
         bytes memory link = _sign(ownerPk, other.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        LegalBodyFactory.Link memory otherLink = _link(deadline);
+        bytes memory adoptionSig =
+            _sign(guardianPk, other.adoptionDigest(otherLink, WORDS, agentKey, 1, address(impl), block.timestamp));
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: WORDS, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         vm.prank(novi);
-        address foreign = other.createLegalBody(agentId, guardian, DELAY, OA, deadline, link);
+        address foreign = other.createLegalBody(otherLink, link, adoption);
         bytes memory sig = _sign(guardianPk, factory.upgradeDigest(foreign, 2, address(v2), 0, deadline));
         _expectScheduleRevert(
             foreign, 2, deadline, sig, abi.encodeWithSelector(LegalBodyFactory.NotLegalBody.selector, foreign)
@@ -488,7 +506,7 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
     function test_schedule_acceptsERC1271Guardian() public {
         uint256 walletPk = 0xC0FFEE;
         MockERC1271Wallet wallet = new MockERC1271Wallet(vm.addr(walletPk));
-        address walletBody = _createFor(address(wallet), block.timestamp + 2 hours);
+        address walletBody = _createFor(address(wallet), walletPk, block.timestamp + 2 hours);
         bytes memory sig = _sign(walletPk, factory.upgradeDigest(walletBody, 2, address(v2), 0, deadline));
         vm.prank(stranger);
         factory.scheduleLegalBodyUpgrade(walletBody, 2, deadline, sig);
@@ -524,6 +542,61 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
         assertEq(_pendingVersion(body), 3);
         assertEq(executableAt, block.timestamp + DELAY);
         assertEq(factory.upgradeNonce(body), 2);
+    }
+
+    /// The guardian approves an upgrade by calling, with an empty signature. Nobody else can
+    /// send an empty one, the factory's owner included.
+    function test_scheduleUpgrade_byDirectCallOfGuardian() public {
+        address[3] memory callers = [stranger, novi, idOwner];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+            factory.scheduleLegalBodyUpgrade(body, 2, deadline, "");
+        }
+        assertEq(factory.upgradeNonce(body), 0);
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.LegalBodyUpgradeScheduled(body, 2, address(v2), block.timestamp + DELAY);
+        vm.prank(guardian);
+        factory.scheduleLegalBodyUpgrade(body, 2, deadline, "");
+        assertEq(_pendingVersion(body), 2);
+        assertEq(_executableAt(body), block.timestamp + DELAY);
+        assertEq(factory.upgradeNonce(body), 1, "a direct call uses the nonce");
+
+        vm.warp(_executableAt(body));
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(body);
+        assertEq(factory.versionOf(body), 2);
+    }
+
+    /// A guardian that is a contract with no signing feature schedules, cancels and schedules
+    /// again by plain calls.
+    function test_scheduleUpgrade_byDirectCallOfContractGuardian() public {
+        MockForwarder wallet = new MockForwarder();
+        address wBody = _createForCallOnlyGuardian(address(wallet), block.timestamp + 2 hours);
+        _expectScheduleRevert(wBody, 2, deadline, "", _badSignature());
+
+        wallet.forward(
+            address(factory), abi.encodeCall(LegalBodyFactory.scheduleLegalBodyUpgrade, (wBody, 2, deadline, bytes("")))
+        );
+        assertEq(_pendingVersion(wBody), 2);
+        assertEq(factory.upgradeNonce(wBody), 1);
+
+        wallet.forward(address(factory), abi.encodeCall(LegalBodyFactory.cancelLegalBodyUpgrade, (wBody)));
+        assertEq(_pendingVersion(wBody), 0);
+        assertEq(factory.upgradeNonce(wBody), 2);
+
+        wallet.forward(
+            address(factory), abi.encodeCall(LegalBodyFactory.scheduleLegalBodyUpgrade, (wBody, 3, deadline, bytes("")))
+        );
+        assertEq(_pendingVersion(wBody), 3);
+        assertEq(factory.upgradeNonce(wBody), 3);
+
+        vm.warp(_executableAt(wBody));
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(wBody);
+        assertEq(factory.versionOf(wBody), 3);
+        assertEq(_implementationOf(wBody), address(v3));
     }
 
     function test_upgradeDigest_matchesIndependentEncoding() public view {
@@ -612,7 +685,7 @@ contract LegalBodyUpgradeCancelTest is LegalBodyUpgradeUnitBase {
     /// again.
     function test_schedule_againAfterTheWindowLapsed() public {
         uint256 executableAt = _schedule(body, 2);
-        vm.warp(executableAt + factory.UPGRADE_EXECUTION_WINDOW() + 1);
+        vm.warp(executableAt + factory.EXECUTION_WINDOW() + 1);
         vm.expectRevert(LegalBodyFactory.UpgradeExpired.selector);
         factory.executeLegalBodyUpgrade(body);
         assertEq(_pendingVersion(body), 2, "the lapsed upgrade is still recorded");
@@ -785,7 +858,7 @@ contract LegalBodyUpgradeExecuteTest is LegalBodyUpgradeUnitBase {
 
     function test_execute_atLastSecondOfWindow() public {
         uint256 executableAt = _schedule(body, 2);
-        vm.warp(executableAt + factory.UPGRADE_EXECUTION_WINDOW());
+        vm.warp(executableAt + factory.EXECUTION_WINDOW());
         _execute(stranger);
         assertEq(factory.versionOf(body), 2);
     }
@@ -984,13 +1057,13 @@ contract LegalBodyUpgradeMigrationTest is LegalBodyUpgradeUnitBase {
         address[4] memory callers = [guardian, novi, idOwner, stranger];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
-            vm.expectRevert(LegalManager.NotManager.selector);
+            vm.expectRevert(LegalBody.NotRegistrar.selector);
             LegalBodyV2Mock(payable(body)).migrate(1);
         }
         assertEq(LegalBodyV2Mock(payable(body)).added(), 42);
     }
 
-    function test_migrate_secondRunByManagerRefused() public {
+    function test_migrate_secondRunByRegistrarRefused() public {
         _publishV2();
         _upgrade(body, 2);
         vm.prank(address(factory));
@@ -1001,21 +1074,108 @@ contract LegalBodyUpgradeMigrationTest is LegalBodyUpgradeUnitBase {
     }
 }
 
+/// @dev The check after every move: the body must still name the guardian the factory records,
+///      the same agent and the same fingerprint, or the upgrade reverts `VersionBrokeBody`.
+contract LegalBodyUpgradeCheckTest is LegalBodyUpgradeUnitBase {
+    /// @dev Schedules `version`, waits, and expects the execute to revert `VersionBrokeBody`.
+    ///      Nothing moved: the upgrade is still pending, the record still says version 1, and the
+    ///      body still runs version 1's code with its guardian, agent and fingerprint.
+    function _expectBroke(uint256 version) internal {
+        uint256 executableAt = _schedule(body, version);
+        vm.warp(executableAt);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, version));
+        factory.executeLegalBodyUpgrade(body);
+
+        (uint64 pendingVersion, uint64 pendingAt) = factory.pendingUpgrade(body);
+        assertEq(pendingVersion, version, "the upgrade is still pending");
+        assertEq(pendingAt, executableAt);
+        (,, uint32 recorded) = _record(body);
+        assertEq(recorded, 1, "the record still says version 1");
+        assertEq(_implementationOf(body), address(impl), "the body's code");
+        LegalBody lb = LegalBody(body);
+        assertEq(lb.guardian(), guardian, "the body's guardian");
+        assertEq(lb.agentId(), agentId, "the body's agent");
+        assertEq(lb.operatingAgreementHash(), OA, "the body's fingerprint");
+        assertEq(lb.initializedVersion(), 1);
+    }
+
+    function test_upgrade_versionThatOverwritesTheGuardianIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyFaultyMock())));
+    }
+
+    function test_upgrade_versionThatChangesTheAgentIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyChangesAgentMock())));
+    }
+
+    function test_upgrade_versionThatChangesTheFingerprintIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyChangesFingerprintMock())));
+    }
+
+    /// The body's agent reads well before the move and reverts after it.
+    function test_upgrade_versionWhoseReadsRevertIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyUnreadableMock())));
+    }
+
+    /// A body on a version whose reads of its agent and fingerprint already revert can still be
+    /// repaired: a read that failed before the move is not compared after it. The guardian in
+    /// the factory's record approves a sound version 3, and afterwards both reads answer what
+    /// the body had at creation.
+    function test_upgrade_repairsABodyWhoseReadsAlreadyFail() public {
+        _publish(address(new LegalBodySwitchedUnreadableMock()));
+        _upgrade(body, 2);
+        LegalBodySwitchedUnreadableMock(payable(body)).switchOnFault();
+        vm.expectRevert(LegalBodySwitchedUnreadableMock.Unreadable.selector);
+        LegalBody(body).agentId();
+        vm.expectRevert(LegalBodySwitchedUnreadableMock.Unreadable.selector);
+        LegalBody(body).operatingAgreementHash();
+
+        LegalBodyV3Mock v3 = _publishV3();
+        _upgrade(body, 3);
+        assertEq(factory.versionOf(body), 3);
+        assertEq(_implementationOf(body), address(v3));
+        assertEq(LegalBody(body).agentId(), agentId, "the agent the body had at creation");
+        assertEq(LegalBody(body).operatingAgreementHash(), OA, "the fingerprint the body had at creation");
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    /// A version that both leaves the counter short of its number and overwrites the guardian is
+    /// refused for the counter. LegalBodyFaultyMock's step is numbered 2: listed as version 3, it
+    /// runs for a body on version 1, overwrites the guardian and leaves the counter at 2.
+    function test_upgrade_counterMismatchStillComesFirst() public {
+        _publishV2();
+        uint256 version = _publish(address(new LegalBodyFaultyMock()));
+        assertEq(version, 3);
+        uint256 executableAt = _schedule(body, version);
+        vm.warp(executableAt);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.MigrationNumberMismatch.selector, 3, 2));
+        factory.executeLegalBodyUpgrade(body);
+        assertEq(_pendingVersion(body), version);
+        assertEq(_implementationOf(body), address(impl));
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+}
+
+/// @dev The body runs a faulty version that rewrote its guardian and delay after the move. The
+///      factory still reads only its own record. Version 3 is the repair, the only kind of
+///      version such a body can move on to.
 contract LegalBodyUpgradeRecordTest is LegalBodyUpgradeUnitBase {
     address internal wrongGuardian;
 
     function setUp() public override {
         super.setUp();
-        _publish(address(new LegalBodyFaultyMock()));
+        _publish(address(new LegalBodySwitchedFaultyMock(address(0xBAD))));
         _upgrade(body, 2);
-        _publishV3();
-        wrongGuardian = LegalManager(payable(body)).guardian();
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
+        _publish(address(new LegalBodyRestoresRecordMock()));
+        wrongGuardian = LegalBody(body).guardian();
     }
 
     function test_record_faultyVersionRewritesBodyNotRecord() public view {
-        LegalBodyFaultyMock faulty = LegalBodyFaultyMock(payable(body));
+        LegalBodySwitchedFaultyMock faulty = LegalBodySwitchedFaultyMock(payable(body));
         assertEq(wrongGuardian, faulty.WRONG_GUARDIAN());
-        assertEq(LegalManager(payable(body)).amendmentDelay(), faulty.WRONG_DELAY());
+        assertEq(LegalBody(body).amendmentDelay(), faulty.WRONG_DELAY());
         (address g, uint64 delay, uint32 version) = _record(body);
         assertEq(g, guardian);
         assertEq(delay, DELAY);
@@ -1060,13 +1220,14 @@ contract LegalBodyUpgradeRecordKnownKeyTest is LegalBodyUpgradeUnitBase {
 
     function setUp() public override {
         super.setUp();
-        _publish(address(new LegalBodyKnownWrongGuardianMock(vm.addr(WRONG_PK))));
+        _publish(address(new LegalBodySwitchedFaultyMock(vm.addr(WRONG_PK))));
         _upgrade(body, 2);
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
         _publishV3();
     }
 
     function test_record_bodyGuardianSignatureRefusedForSchedule() public {
-        assertEq(LegalManager(payable(body)).guardian(), vm.addr(WRONG_PK));
+        assertEq(LegalBody(body).guardian(), vm.addr(WRONG_PK));
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signUpgrade(WRONG_PK, body, 3, deadline);
         _expectScheduleRevert(body, 3, deadline, sig, abi.encodeWithSelector(LegalBodyFactory.BadSignature.selector));
@@ -1088,13 +1249,13 @@ contract LegalBodyUpgradeRecordKnownKeyTest is LegalBodyUpgradeUnitBase {
 }
 
 contract LegalBodyUpgradeLockTest is LegalBodyUpgradeUnitBase {
-    /// @dev Every party but the manager is refused a direct upgrade of `b`.
+    /// @dev Every party but the registrar is refused a direct upgrade of `b`.
     function _assertLocked(address b) internal {
         address target = address(new LegalBodyV3Mock());
-        address[5] memory callers = [guardian, novi, idOwner, stranger, LegalManager(payable(b)).guardian()];
+        address[5] memory callers = [guardian, novi, idOwner, stranger, LegalBody(b).guardian()];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
-            vm.expectRevert(LegalManager.NotManager.selector);
+            vm.expectRevert(LegalBody.NotRegistrar.selector);
             LegalBody(payable(b)).upgradeToAndCall(target, "");
         }
     }
@@ -1123,13 +1284,17 @@ contract LegalBodyUpgradeLockTest is LegalBodyUpgradeUnitBase {
         assertEq(_implementationOf(body), address(v4));
     }
 
+    /// The body runs a faulty version that rewrote its guardian after the move. It stays locked,
+    /// and moves on to the version that repairs it.
     function test_lock_afterFaultyAndMovesOn() public {
-        _publish(address(new LegalBodyFaultyMock()));
+        _publish(address(new LegalBodySwitchedFaultyMock(address(0xBAD))));
         _upgrade(body, 2);
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
         _assertLocked(body);
-        LegalBodyV3Mock v3 = _publishV3();
+        LegalBodyRestoresRecordMock repair = new LegalBodyRestoresRecordMock();
+        _publish(address(repair));
         _upgrade(body, 3);
-        assertEq(_implementationOf(body), address(v3));
+        assertEq(_implementationOf(body), address(repair));
     }
 
     function test_lock_afterNumberedAndMovesOn() public {
@@ -1143,16 +1308,16 @@ contract LegalBodyUpgradeLockTest is LegalBodyUpgradeUnitBase {
         assertEq(LegalBodyNumberedMock(payable(body)).lastFromVersion(), 2);
     }
 
-    /// Once the manager moved, the factory is refused like everyone else.
-    function test_lock_afterManagerMoved() public {
-        address newManager = makeAddr("laterFactory");
-        _publish(address(new LegalBodyMovesManagerMock(newManager)));
+    /// Once the registrar moved, the factory is refused like everyone else.
+    function test_lock_afterRegistrarMoved() public {
+        address newRegistrar = makeAddr("laterFactory");
+        _publish(address(new LegalBodyMovesRegistrarMock(newRegistrar)));
         _upgrade(body, 2);
-        assertEq(LegalManager(payable(body)).manager(), newManager);
+        assertEq(LegalBody(body).registrar(), newRegistrar);
         _assertLocked(body);
         _publishV3();
         vm.warp(_schedule(body, 3));
-        vm.expectRevert(LegalManager.NotManager.selector);
+        vm.expectRevert(LegalBody.NotRegistrar.selector);
         factory.executeLegalBodyUpgrade(body);
     }
 }
@@ -1165,38 +1330,38 @@ contract LegalBodyUpgradeStatusTest is LegalBodyUpgradeUnitBase {
         v2 = _publishV2();
     }
 
-    function _status() internal view returns (LegalManager.Status) {
-        return LegalManager(payable(body)).status();
+    function _status() internal view returns (ILegalBody.Status) {
+        return LegalBody(body).status();
     }
 
     function test_status_upgradeWhileWindingDown() public {
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         _upgrade(body, 2);
         assertEq(_implementationOf(body), address(v2));
-        assertEq(uint8(_status()), uint8(LegalManager.Status.WindingDown));
+        assertEq(uint8(_status()), uint8(ILegalBody.Status.WindingDown));
     }
 
     function test_status_upgradeWhileDissolved() public {
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         vm.warp(block.timestamp + DELAY);
         vm.prank(guardian);
-        LegalManager(payable(body)).finalizeDissolution();
+        LegalBody(body).finalizeDissolution();
         _upgrade(body, 2);
         assertEq(_implementationOf(body), address(v2));
-        assertEq(uint8(_status()), uint8(LegalManager.Status.Dissolved));
+        assertEq(uint8(_status()), uint8(ILegalBody.Status.Dissolved));
     }
 
     function test_status_dissolutionDuringDelayDoesNotStopUpgrade() public {
         uint256 executableAt = _schedule(body, 2);
         vm.warp(block.timestamp + 1 hours);
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         vm.warp(executableAt);
         factory.executeLegalBodyUpgrade(body);
         assertEq(_implementationOf(body), address(v2));
-        assertEq(uint8(_status()), uint8(LegalManager.Status.WindingDown));
+        assertEq(uint8(_status()), uint8(ILegalBody.Status.WindingDown));
     }
 }
 
@@ -1216,19 +1381,20 @@ contract LegalBodyUpgradeCoexistenceTest is LegalBodyUpgradeUnitBase {
         factory.scheduleOperatingAgreementUpdate(body, h, deadline, sig);
     }
 
-    function _oa() internal view returns (bytes32 h) {
-        (,, h,) = LegalManager(payable(body)).meta();
+    function _oa() internal view returns (bytes32) {
+        return LegalBody(body).operatingAgreementHash();
     }
 
     function test_coexist_upgradeThenAmendment() public {
         _scheduleAmendment(NEW);
-        uint256 amendmentAt = LegalManager(payable(body)).scheduledAt(NEW);
+        uint256 amendmentAt = LegalBody(body).scheduledAt(NEW);
         uint256 executableAt = _schedule(body, 2);
         vm.warp(executableAt);
         factory.executeLegalBodyUpgrade(body);
 
-        assertEq(factory.pendingAmendment(body), NEW, "the factory still holds the amendment");
-        assertEq(LegalManager(payable(body)).scheduledAt(NEW), amendmentAt, "the body still holds its time");
+        (bytes32 pendingHash,) = _pendingAmendment(body);
+        assertEq(pendingHash, NEW, "the factory still holds the amendment");
+        assertEq(LegalBody(body).scheduledAt(NEW), amendmentAt, "the body still holds its time");
         factory.executeOperatingAgreementUpdate(body, NEW);
         assertEq(_oa(), NEW);
         assertEq(_implementationOf(body), address(v2));
@@ -1247,12 +1413,12 @@ contract LegalBodyUpgradeCoexistenceTest is LegalBodyUpgradeUnitBase {
 }
 
 contract LegalBodyUpgradeBodyTest is LegalBodyUpgradeUnitBase {
-    function test_body_upgradeRefusedToNonManagers() public {
+    function test_body_upgradeRefusedToNonRegistrars() public {
         LegalBodyV2Mock v2 = new LegalBodyV2Mock();
         address[3] memory callers = [guardian, novi, stranger];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
-            vm.expectRevert(LegalManager.NotManager.selector);
+            vm.expectRevert(LegalBody.NotRegistrar.selector);
             LegalBody(payable(body)).upgradeToAndCall(address(v2), "");
         }
         assertEq(_implementationOf(body), address(impl));
@@ -1275,9 +1441,9 @@ contract LegalBodyUpgradeBodyTest is LegalBodyUpgradeUnitBase {
 
     function test_body_initializeRefused() public {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        impl.initialize(address(1), address(2), 1 hours, 0, "", 0, bytes32(0));
+        impl.initialize(address(1), address(2), 1 hours, 0, bytes32(0));
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        LegalManager(payable(body)).initialize(address(1), address(2), 1 hours, 0, "", 0, bytes32(0));
+        LegalBody(body).initialize(address(1), address(2), 1 hours, 0, bytes32(0));
     }
 }
 
@@ -1287,10 +1453,10 @@ contract LegalBodyUpgradeLinkTest is LegalBodyUpgradeUnitBase {
         assertEq(factory.linkedLegalBody(agentId), body);
     }
 
-    function test_linked_zeroOnceManagerMoved() public {
+    function test_linked_zeroOnceRegistrarMoved() public {
         _point(body);
         assertEq(factory.linkedLegalBody(agentId), body);
-        _publish(address(new LegalBodyMovesManagerMock(makeAddr("laterFactory"))));
+        _publish(address(new LegalBodyMovesRegistrarMock(makeAddr("laterFactory"))));
         _upgrade(body, 2);
         assertEq(factory.linkedLegalBody(agentId), address(0));
     }

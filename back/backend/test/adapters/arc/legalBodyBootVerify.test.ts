@@ -7,20 +7,38 @@ import {
   type Hex,
   HttpRequestError,
   type PublicClient,
+  createPublicClient,
+  decodeFunctionData,
+  encodeErrorResult,
+  encodeFunctionResult,
   isAddressEqual,
+  keccak256,
   toFunctionSelector,
+  toHex,
   zeroAddress,
   zeroHash,
 } from "viem";
-import { expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { legalBodyFactoryAbi } from "../../../src/abis/generated";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   LEGAL_BODY_GRANTED_SELECTORS,
+  LEGAL_BODY_RELEASE_SELECTORS,
+  LEGAL_BODY_TAKE_BACK_SELECTORS,
+  STATED_MIN_VERSION_AGE,
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
+  assertStartVersionOffered,
   selectorRole,
 } from "../../../src/adapters/arc/bootVerify";
 import { standingRoles } from "../../../src/monitor/events";
+import {
+  FAKE_NODE_CHAIN,
+  type FakeRpcNode,
+  type NodeAnswer,
+  fakeRpcNode,
+  nodeRevert,
+} from "../../helpers/fakeRpcNode";
 
 const CONTROLLER = "0x9526E228E94A125843B2d010c1155780CBBAFb5c" as Address;
 const LB_FACTORY = "0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456" as Address;
@@ -41,7 +59,9 @@ test("the legal-body grant set is exactly the factory's two relayed functions, i
     "LegalBodyFactory.scheduleOperatingAgreementUpdate",
   ]);
   expect(LEGAL_BODY_GRANTED_SELECTORS[0]!.selector).toBe(
-    toFunctionSelector("createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)"),
+    toFunctionSelector(
+      "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
+    ),
   );
   expect(LEGAL_BODY_GRANTED_SELECTORS[1]!.selector).toBe(
     toFunctionSelector("scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)"),
@@ -80,15 +100,23 @@ interface World {
   pins: ReadonlyMap<Hex, Address>;
   /** The (selector, account) grants the controller holds. */
   grants: readonly (readonly [selector: Hex, account: Address])[];
-  /** The factory's `implementation()` and `predictLegalBody(0)`. Unset, the read reverts. The
-   *  factory reverts `versionCount()`, so the boot check reads these to prove fixed copies. */
+  /** What the factory's `versionCount()` answers: a factory that lists versions. Unset, the read
+   *  reverts, as a factory of fixed copies answers. */
+  versionCount?: bigint;
+  /** The factory's `implementation()` and `predictLegalBody(0)`. Unset, the read reverts. A
+   *  factory that reverts `versionCount()` gets these read, to prove it creates fixed copies. */
   implementation?: Address;
   predicted?: Address;
   /** Those two reads fail with this, as a node failing mid-check would. */
   kindDown?: Error;
+  /** The controller's two reads of this selector, its pin and the executor's grant of it, fail
+   *  with this error, as a node failing mid-check would. */
+  selectorDown?: { readonly selector: Hex; readonly error: Error };
   /** Every read fails with this, as a dead RPC would. */
   down?: Error;
 }
+
+const sameHex = (a: unknown, b: Hex) => String(a).toLowerCase() === b.toLowerCase();
 
 const grantKey = (role: string, account: string) =>
   `${role.toLowerCase()}:${account.toLowerCase()}`;
@@ -146,6 +174,9 @@ function chain(over: Partial<World> = {}): PublicClient {
             zeroHash,
             [],
           ];
+        case "versionCount":
+          if (world.versionCount !== undefined) return world.versionCount;
+          break;
         case "implementation":
           if (world.kindDown) throw world.kindDown;
           if (world.implementation) return world.implementation;
@@ -158,8 +189,12 @@ function chain(over: Partial<World> = {}): PublicClient {
     if (isAddressEqual(call.address, CONTROLLER))
       switch (call.functionName) {
         case "boundTarget":
+          if (world.selectorDown && sameHex(args[0], world.selectorDown.selector))
+            throw world.selectorDown.error;
           return world.pins.get((args[0] as string).toLowerCase() as Hex) ?? zeroAddress;
         case "hasRole":
+          if (world.selectorDown && sameHex(args[0], selectorRole(world.selectorDown.selector)))
+            throw world.selectorDown.error;
           return granted.has(grantKey(args[0] as string, args[1] as string));
       }
     const { abi, functionName } = call;
@@ -368,6 +403,100 @@ test("an RPC failure is reported as 'could not verify', never as misconfiguratio
 });
 
 /**
+ * THE SELECTORS ONLY A COLD KEY MAY USE, on a factory that lists versions: the two release
+ * selectors and the take-back, the factory's `disavowLegalBody(address,string)`, by which its owner
+ * takes back a body it created. Boot treats the take-back as it treats the release selectors:
+ * pinned to the factory on the controller, and not granted to the executor. Each selector is
+ * spelled from its Solidity signature, not read from the lists the check uses.
+ */
+const PUBLISH = toFunctionSelector("publishVersion(address)");
+const WITHDRAW = toFunctionSelector("withdrawVersion(uint256)");
+const TAKE_BACK = toFunctionSelector("disavowLegalBody(address,string)");
+const TAKE_BACK_NAMED = `LegalBodyFactory.disavowLegalBody (${TAKE_BACK})`;
+/** The long dash of the start's sentences, U+2014, written as its code. */
+const DASH = String.fromCharCode(0x2014);
+
+/** Every selector pinned to the factory, as a real deploy leaves the controller. */
+const PINNED: ReadonlyMap<Hex, Address> = new Map<Hex, Address>([
+  ...LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, LB_FACTORY] as const),
+  [PUBLISH, LB_FACTORY],
+  [WITHDRAW, LB_FACTORY],
+  [TAKE_BACK, LB_FACTORY],
+]);
+/** A factory that lists one version, every selector pinned to it, and the executor holding the
+ *  two legal-body grants and nothing else. */
+const listing = (over: Partial<World> = {}): Partial<World> => ({
+  versionCount: 1n,
+  pins: PINNED,
+  ...over,
+});
+/** The pins with `selector` pinned to `target`, or left out when `target` is undefined. */
+const pinnedTo = (selector: Hex, target: Address | undefined): ReadonlyMap<Hex, Address> => {
+  const pins = new Map(PINNED);
+  if (target === undefined) pins.delete(selector);
+  else pins.set(selector, target);
+  return pins;
+};
+/** The executor's two legal-body grants, and `selector` granted to it as well. */
+const executorAlsoHolds = (selector: Hex) => [
+  ...LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, EXECUTOR] as const),
+  [selector, EXECUTOR] as const,
+];
+
+describe("the release selectors", () => {
+  test("one not pinned: the start is refused, naming only that one", async () => {
+    expect(await refusal(listing({ pins: pinnedTo(WITHDRAW, undefined) }))).toBe(
+      `boot: LegalBodyFactory.withdrawVersion (${WITHDRAW}) not pinned to LEGAL_BODY_FACTORY_ADDRESS ${LB_FACTORY} on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} pin each selector to the factory (setBoundTarget) from the controller admin`,
+    );
+  });
+
+  test("one granted to the executor: the start is refused, naming that one and the key", async () => {
+    expect(await refusal(listing({ grants: executorAlsoHolds(PUBLISH) }))).toBe(
+      `boot: executor ${EXECUTOR} (the address of PLATFORM_PRIVATE_KEY) holds LegalBodyFactory.publishVersion (${PUBLISH}) on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} a release of legal-body code is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
+    );
+  });
+});
+
+describe("the take-back selector", () => {
+  const notPinned = `boot: ${TAKE_BACK_NAMED} not pinned to LEGAL_BODY_FACTORY_ADDRESS ${LB_FACTORY} on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} pin each selector to the factory (setBoundTarget) from the controller admin`;
+
+  test("the take-back list is exactly the factory's disavowLegalBody(address,string)", () => {
+    expect(LEGAL_BODY_TAKE_BACK_SELECTORS).toEqual([TAKE_BACK]);
+  });
+
+  test("pinned to the factory and granted to no one: the start passes, with the versions listed", async () => {
+    await expect(assertLegalBodyFactoryWiring(chain(listing()), wiring)).resolves.toEqual({
+      versionCount: 1n,
+    });
+  });
+
+  test("not pinned: the start is refused, naming the take-back and no release selector", async () => {
+    const message = await refusal(listing({ pins: pinnedTo(TAKE_BACK, undefined) }));
+    expect(message).toBe(notPinned);
+    for (const s of LEGAL_BODY_RELEASE_SELECTORS) expect(message).not.toContain(s.name);
+  });
+
+  test("pinned to another contract: the start is refused, naming the take-back", async () => {
+    expect(await refusal(listing({ pins: pinnedTo(TAKE_BACK, OTHER) }))).toBe(notPinned);
+  });
+
+  test("granted to the executor: the start is refused, naming the take-back and the key", async () => {
+    const message = await refusal(listing({ grants: executorAlsoHolds(TAKE_BACK) }));
+    expect(message).toBe(
+      `boot: executor ${EXECUTOR} (the address of PLATFORM_PRIVATE_KEY) holds ${TAKE_BACK_NAMED} on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} a take-back of a legal body is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
+    );
+    for (const s of LEGAL_BODY_RELEASE_SELECTORS) expect(message).not.toContain(s.name);
+  });
+
+  test("a node failing while the take-back is read is 'could not verify', never a refusal", async () => {
+    const error = new Error("socket hang up");
+    expect(await refusal(listing({ selectorDown: { selector: TAKE_BACK, error } }))).toBe(
+      `boot: could not verify the take-back selector of the legal-body factory (factory ${LB_FACTORY}) on-chain (RPC read failed against ARC_TESTNET_RPC_URL) ${DASH} the deployment may be fine, but it cannot be confirmed; fix connectivity and restart`,
+    );
+  });
+});
+
+/**
  * THE CONTRACT FACTS a pair's agreement states, proved at start. Two vectors: a factory, the code
  * it answers `implementation()` with, and the address of the minimal proxy to that code the
  * factory creates with a salt of 32 zero bytes. The second is a public testnet factory, where
@@ -449,6 +578,8 @@ const factsOf = (v: Vector) => ({
   factory: v.factory,
   facts: "fixed_copy_cancellable_dissolution" as const,
   agreementVersion: "2026-11-draft-5",
+  // Read only by the proof of the upgradeable contract's facts.
+  start: { version: 1n, implementation: v.code },
 });
 
 test("the facts hold", async () => {
@@ -580,4 +711,359 @@ test("the reads are made in order, and a refusal stops them", async () => {
     assertLegalBodyContractFacts(factsChain(v, { implementation: REVERTS }, stopped), factsOf(v)),
   ).rejects.toThrow(/does not answer implementation\(\)/);
   expect(stopped).toEqual([at(v.factory, "implementation")]);
+});
+
+/**
+ * THE START VERSION a deployment offers new legal bodies (LEGAL_BODY_START_VERSION), checked at
+ * start on a fake node behind viem's real `http` transport (`helpers/fakeRpcNode`): the node
+ * answers on the wire and viem builds every error itself, so a revert, an empty answer and a
+ * transport failure reach the check as they reach it in production.
+ */
+describe("assertStartVersionOffered", () => {
+  /** The implementations of three listed versions, checksummed, as the node's answers decode. */
+  const V1_CODE = "0x00000000000000000000000000000000000c0dE1" as Address;
+  const V2_CODE = "0x00000000000000000000000000000000000C0dE2" as Address;
+  const V3_CODE = "0x00000000000000000000000000000000000c0de3" as Address;
+  /** The latest block's time on the node. */
+  const HEAD_TIME = 1_900_000_000n;
+  /** Long enough ago for any version to be offered. */
+  const LONG_AGO = HEAD_TIME - 30n * 86_400n;
+  /** The code at every address that holds code, and its hash. */
+  const RUNTIME: Hex = "0x6080604052";
+  const RUNTIME_HASH = keccak256(RUNTIME);
+
+  interface Listed {
+    implementation: Address;
+    publishedAt: bigint;
+    withdrawn: boolean;
+    /** The code hash the factory recorded for the version: by default, the hash of the code at its
+     *  implementation. */
+    codehash?: Hex;
+  }
+  interface StartWorld {
+    /** What `versionCount()` answers: a count, or the node's answer as it goes on the wire. */
+    versionCount: bigint | NodeAnswer;
+    /** The versions the factory lists, by number. `versionInfo` of any other reverts. */
+    versions: Readonly<Record<string, Listed>>;
+    /** How the node answers `versionInfo`, the latest block and `eth_getCode`, instead. */
+    versionInfo?: NodeAnswer;
+    head?: NodeAnswer;
+    code?: NodeAnswer;
+    /** The addresses that hold code. */
+    withCode: readonly Address[];
+  }
+
+  const WORLD: StartWorld = {
+    versionCount: 3n,
+    versions: {
+      "1": { implementation: V1_CODE, publishedAt: LONG_AGO, withdrawn: false },
+      "2": { implementation: V2_CODE, publishedAt: LONG_AGO, withdrawn: false },
+      "3": { implementation: V3_CODE, publishedAt: LONG_AGO, withdrawn: false },
+    },
+    withCode: [V1_CODE, V2_CODE, V3_CODE],
+  };
+
+  /** The factory's view an `eth_call` asks for. */
+  const viewOf = (params: unknown[]) => {
+    const { data } = params[0] as { to: Address; data: Hex };
+    const { functionName, args } = decodeFunctionData({ abi: legalBodyFactoryAbi, data });
+    return { functionName, args: args ?? [] };
+  };
+
+  function startNode(over: Partial<StartWorld> = {}): FakeRpcNode {
+    const w: StartWorld = { ...WORLD, ...over };
+    return fakeRpcNode({
+      answer: (method, params) => {
+        if (method === "eth_call") {
+          const { to } = params[0] as { to: Address };
+          if (!isAddressEqual(to, LB_FACTORY)) throw new Error(`eth_call to ${to}`);
+          const { functionName, args } = viewOf(params);
+          if (functionName === "versionCount")
+            return typeof w.versionCount === "bigint"
+              ? {
+                  result: encodeFunctionResult({
+                    abi: legalBodyFactoryAbi,
+                    functionName: "versionCount",
+                    result: w.versionCount,
+                  }),
+                }
+              : w.versionCount;
+          if (functionName === "versionInfo") {
+            if (w.versionInfo) return w.versionInfo;
+            const listed = w.versions[String(args[0])];
+            if (!listed)
+              return nodeRevert(
+                encodeErrorResult({
+                  abi: legalBodyFactoryAbi,
+                  errorName: "UnknownVersion",
+                  args: [args[0] as bigint],
+                }),
+              );
+            return {
+              result: encodeFunctionResult({
+                abi: legalBodyFactoryAbi,
+                functionName: "versionInfo",
+                result: { ...listed, codehash: listed.codehash ?? RUNTIME_HASH },
+              }),
+            };
+          }
+          return { error: { code: -32601, message: `no answer for ${functionName}` } };
+        }
+        if (method === "eth_getBlockByNumber")
+          return (
+            w.head ?? {
+              result: {
+                number: "0x2a",
+                hash: `0x${"11".repeat(32)}`,
+                baseFeePerGas: "0x1",
+                timestamp: toHex(HEAD_TIME),
+                transactions: [],
+              },
+            }
+          );
+        if (method === "eth_getCode")
+          return (
+            w.code ?? {
+              result: w.withCode.some((a) => isAddressEqual(a, params[0] as Address))
+                ? RUNTIME
+                : "0x",
+            }
+          );
+        return undefined;
+      },
+    });
+  }
+
+  const clientOver = (node: FakeRpcNode) =>
+    createPublicClient({ chain: FAKE_NODE_CHAIN, transport: node.transport });
+
+  /** Each request as the view it asked the factory for, or its method. */
+  const reads = (node: FakeRpcNode) =>
+    node.requests.map(({ method, params }) =>
+      method === "eth_call" ? viewOf(params).functionName : method,
+    );
+
+  const check = (node: FakeRpcNode, startVersion: bigint) =>
+    assertStartVersionOffered(clientOver(node), { factory: LB_FACTORY, startVersion });
+
+  /** The error the check fails with. Fails if it passes. */
+  const failureOf = (node: FakeRpcNode, startVersion: bigint) =>
+    check(node, startVersion).then(
+      () => {
+        throw new Error("expected the start check to refuse, but it passed");
+      },
+      (err: unknown) => err as Error,
+    );
+
+  const laterListedLine = (n: bigint, count: bigint) =>
+    `[boot] legal-body start version ${n} of ${count} listed: a later version is listed and is not offered`;
+
+  /** console.log, caught and kept quiet for one test. */
+  let log: ReturnType<typeof vi.spyOn> | undefined;
+  const quietLog = () => {
+    log = vi.spyOn(console, "log").mockImplementation(() => {});
+    return log;
+  };
+  afterEach(() => {
+    log?.mockRestore();
+    log = undefined;
+  });
+
+  test("the factory's own minimum age of a later version, as this build states it, is 7 days", () => {
+    expect(STATED_MIN_VERSION_AGE).toBe(604_800n);
+  });
+
+  test("a listed version, not withdrawn, 7 days old and with code is offered: its number and its code", async () => {
+    quietLog();
+    const node = startNode();
+    await expect(check(node, 2n)).resolves.toEqual({ version: 2n, implementation: V2_CODE });
+    // versionInfo is asked for the configured number.
+    const info = node.requests.find(
+      (r) => r.method === "eth_call" && viewOf(r.params).functionName === "versionInfo",
+    );
+    expect(viewOf(info!.params).args).toEqual([2n]);
+    expect(reads(node)).toContain("versionCount");
+    expect(reads(node)).toContain("eth_getCode");
+  });
+
+  test("rule 1: a factory that does not answer versionCount() keeps no list of versions, and is refused", async () => {
+    // A revert (a contract with no such function) and an empty answer (no code at the address).
+    for (const versionCount of [nodeRevert(), { result: "0x" }] satisfies NodeAnswer[]) {
+      const failed = await failureOf(startNode({ versionCount }), 1n);
+      expect(failed.message).toBe(
+        "boot: LEGAL_BODY_START_VERSION 1 cannot be offered: this factory keeps no list of versions",
+      );
+    }
+  });
+
+  test("rule 2: a start version above the factory's count is refused, naming the count", async () => {
+    const node = startNode({ versionCount: 2n });
+    const failed = await failureOf(node, 3n);
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 3 cannot be offered: the factory lists 2 version(s)",
+    );
+    // Nothing is asked about a version the factory does not list.
+    expect(reads(node)).toEqual(["versionCount"]);
+  });
+
+  test("rule 3: a withdrawn version is refused", async () => {
+    const failed = await failureOf(
+      startNode({
+        versions: {
+          ...WORLD.versions,
+          "2": { implementation: V2_CODE, publishedAt: LONG_AGO, withdrawn: true },
+        },
+      }),
+      2n,
+    );
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 2 cannot be offered: it was withdrawn",
+    );
+  });
+
+  test("rule 4: a version other than the first published less than 7 days before the latest block is refused, naming the time the factory accepts it from", async () => {
+    const young = HEAD_TIME - STATED_MIN_VERSION_AGE + 1n;
+    const failed = await failureOf(
+      startNode({
+        versions: {
+          ...WORLD.versions,
+          "2": { implementation: V2_CODE, publishedAt: young, withdrawn: false },
+        },
+      }),
+      2n,
+    );
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 2 cannot be offered: it was published less than 7 days ago; the factory accepts a creation on it from 2030-03-17T17:46:41.000Z",
+    );
+  });
+
+  test("rule 4: exactly 7 days old is old enough, as the factory counts it", async () => {
+    quietLog();
+    const node = startNode({
+      versions: {
+        ...WORLD.versions,
+        "2": {
+          implementation: V2_CODE,
+          publishedAt: HEAD_TIME - STATED_MIN_VERSION_AGE,
+          withdrawn: false,
+        },
+      },
+    });
+    await expect(check(node, 2n)).resolves.toEqual({ version: 2n, implementation: V2_CODE });
+  });
+
+  test("rule 4: the first version is offered however recently it was published", async () => {
+    const node = startNode({
+      versionCount: 1n,
+      versions: { "1": { implementation: V1_CODE, publishedAt: HEAD_TIME, withdrawn: false } },
+    });
+    await expect(check(node, 1n)).resolves.toEqual({ version: 1n, implementation: V1_CODE });
+  });
+
+  test("rule 5: a version whose implementation has no code is refused", async () => {
+    const failed = await failureOf(startNode({ withCode: [V1_CODE, V3_CODE] }), 2n);
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 2 cannot be offered: the factory lists it at 0x00000000000000000000000000000000000C0dE2, where there is no code",
+    );
+  });
+
+  test("rule 6: a version whose implementation holds other code than the factory recorded is refused, the code at its implementation no longer the code the factory recorded", async () => {
+    const node = startNode({
+      versions: {
+        ...WORLD.versions,
+        "2": {
+          implementation: V2_CODE,
+          publishedAt: LONG_AGO,
+          withdrawn: false,
+          codehash: `0x${"c0".repeat(32)}`,
+        },
+      },
+    });
+    const failed = await failureOf(node, 2n);
+    expect(failed.message).toBe(
+      `boot: LEGAL_BODY_START_VERSION 2 cannot be offered: the code at its implementation, 0x00000000000000000000000000000000000C0dE2, is no longer the code the factory recorded for it (the code there hashes to ${RUNTIME_HASH}, and the factory recorded 0x${"c0".repeat(32)})`,
+    );
+  });
+
+  test("rule 6: the code at the implementation of the version, hashed, is the hash the factory recorded: offered", async () => {
+    quietLog();
+    const node = startNode({
+      versions: {
+        ...WORLD.versions,
+        "2": {
+          implementation: V2_CODE,
+          publishedAt: LONG_AGO,
+          withdrawn: false,
+          codehash: keccak256(RUNTIME),
+        },
+      },
+    });
+    await expect(check(node, 2n)).resolves.toEqual({ version: 2n, implementation: V2_CODE });
+  });
+
+  test("rule 6: a code read the node could not answer is an outage, not a mismatch of the recorded hash", async () => {
+    for (const down of [{ httpStatus: 503, body: "busy" }, { hang: true }] satisfies NodeAnswer[]) {
+      const failed = await failureOf(
+        startNode({
+          code: down,
+          versions: {
+            ...WORLD.versions,
+            "2": {
+              implementation: V2_CODE,
+              publishedAt: LONG_AGO,
+              withdrawn: false,
+              codehash: `0x${"c0".repeat(32)}`,
+            },
+          },
+        }),
+        2n,
+      );
+      expect(failed.message).toMatch(/could not verify.*RPC read failed/s);
+      expect(failed.message).not.toContain("cannot be offered");
+    }
+  });
+
+  test("a read the node could not answer is an outage, never a refusal", async () => {
+    const outages: NodeAnswer[] = [{ httpStatus: 503, body: "busy" }, { hang: true }];
+    for (const down of outages)
+      for (const over of [
+        { versionCount: down },
+        { versionInfo: down },
+        { head: down },
+        { code: down },
+      ] satisfies Partial<StartWorld>[]) {
+        const what = `${Object.keys(over)[0]} ${JSON.stringify(down)}`;
+        const failed = await failureOf(startNode(over), 2n);
+        expect(failed.message, what).toMatch(/could not verify.*RPC read failed/s);
+        expect(failed.message, what).not.toContain("cannot be offered");
+        expect(failed.cause, what).toBeDefined();
+      }
+  });
+
+  test("a versionInfo the factory refuses, though it lists the version, is a refusal, not an outage", async () => {
+    const failed = await failureOf(startNode({ versionInfo: nodeRevert() }), 2n);
+    expect(failed.message.startsWith("boot: LEGAL_BODY_START_VERSION 2 cannot be offered: ")).toBe(
+      true,
+    );
+    expect(failed.message).toContain("versionInfo(2)");
+    expect(failed.message).not.toMatch(/could not verify|RPC read failed/);
+  });
+
+  test("a later version listed is said in one line, and is not a refusal", async () => {
+    const said = quietLog();
+    await expect(check(startNode({ versionCount: 3n }), 2n)).resolves.toEqual({
+      version: 2n,
+      implementation: V2_CODE,
+    });
+    expect(said.mock.calls).toEqual([[laterListedLine(2n, 3n)]]);
+  });
+
+  test("no line when the start version is the last one listed", async () => {
+    const said = quietLog();
+    await expect(check(startNode({ versionCount: 2n }), 2n)).resolves.toEqual({
+      version: 2n,
+      implementation: V2_CODE,
+    });
+    expect(said).not.toHaveBeenCalled();
+  });
 });

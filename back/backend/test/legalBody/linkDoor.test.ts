@@ -19,6 +19,7 @@ import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { ApiError } from "../../src/errors";
 import { agreementDocNames, buildAgreement, storeAgreement } from "../../src/legalBody/agreement";
 import type { LinkRefusalCode } from "../../src/legalBody/checkLink";
+import { adoptionOfRow } from "../../src/legalBody/create";
 import {
   type LegalBodyLink,
   MAX_SERVED_LINK_TTL_SECONDS,
@@ -29,6 +30,7 @@ import {
   type LinkSubmitResult,
   MAX_LINK_SIGNATURE_BYTES,
   MIN_SERVED_LINK_TTL_SECONDS,
+  assertHeldToAdoption,
   linkMessage,
   submitLink,
 } from "../../src/legalBody/linkDoor";
@@ -51,6 +53,8 @@ import {
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
 import {
+  AGENT_WALLET,
+  type AdoptForOptions,
   DAY_MS,
   type FakeLinkChainMembers,
   H,
@@ -119,15 +123,16 @@ function rowOf(id: string): LegalBodyRecord {
 }
 
 /** A draft of `who`, placed through the order door for a company of its own, its agreement
- *  adopted by its guardian, as every link requires. */
-function draft(who: Address = tenant): LegalBodyRecord {
+ *  adopted by its guardian, as every link requires: for agent 42 and its wallet unless `adopted`
+ *  says otherwise. */
+function draft(who: Address = tenant, adopted: AdoptForOptions = {}): LegalBodyRecord {
   const companyId = customerCompany(s, who, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), who, {
     companyId,
   });
-  adoptFor(s, rowOf(view.id));
+  adoptFor(s, rowOf(view.id), Date.now(), adopted);
   return rowOf(view.id);
 }
 
@@ -346,12 +351,15 @@ describe("linkMessage", () => {
     expect(MIN_SERVED_LINK_TTL_SECONDS).toBe(600n);
     expect(MAX_SERVED_LINK_TTL_SECONDS).toBe(85_800n);
 
-    // The largest agentId a uint256 holds is served too.
-    const max = (2n ** 256n - 1n).toString();
-    const big = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: max });
-    expect(big.typedData.message.agentId).toBe(max);
-
     expect(snapshot()).toEqual(before);
+
+    // The largest agentId a uint256 holds is served too, to an order adopted for it.
+    const max = 2n ** 256n - 1n;
+    const forMax = draft(tenant, { agentId: max });
+    const big = await linkMessage(deps(), tenant, forMax.legalBodyId, {
+      agentId: max.toString(),
+    });
+    expect(big.typedData.message.agentId).toBe(max.toString());
   });
 
   test("a lifetime below 600 or above 85,800 seconds, or not a whole number, is refused before the chain is read", async () => {
@@ -424,9 +432,11 @@ describe("linkMessage", () => {
     ]);
     expect(snapshot()).toEqual(before);
 
-    // The owner's own address is a wallet of the agent's own: the owner is not the guardian.
+    // The owner's own address is a wallet of the agent's own: the owner is not the guardian. The
+    // order is adopted with that key.
+    const ownersKey = draft(tenant, { agentKey: owner.address });
     chain.agentWallet.mockResolvedValueOnce(owner.address);
-    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(deps(), tenant, ownersKey.legalBodyId, { agentId: "42" });
     expect(served.identityOwner).toBe(owner.address);
   });
 
@@ -692,7 +702,11 @@ describe("submitLink: the accepted link", () => {
       bindingCheckIntervalMs: 30_000,
     });
     expect(s.repo.acceptedAtBlock(row.legalBodyId)).toBe(Number(LINK_HEAD.number));
-    expect(chain.estimateCreate).toHaveBeenCalledWith(link, signed.signature);
+    expect(chain.estimateCreate).toHaveBeenCalledWith(
+      link,
+      signed.signature,
+      adoptionOfRow(deps(), row),
+    );
     // The block time is the head read after the check.
     expect(a.create).toHaveBeenCalledOnce();
     expect(a.create).toHaveBeenCalledWith(reserved, Number(LATER_HEAD.timestamp));
@@ -1046,7 +1060,11 @@ describe("submitLink: refusals before the reserve keep the draft", () => {
       chain.estimateCreate.mockRejectedValueOnce(revert("BadSignature"));
       const result = await submitFor(row, { signature });
       expect(result).toMatchObject({ status: "refused", code: "unsupported_signer" });
-      expect(chain.estimateCreate).toHaveBeenCalledWith(linkFor(row), signature);
+      expect(chain.estimateCreate).toHaveBeenCalledWith(
+        linkFor(row),
+        signature,
+        adoptionOfRow(deps(), row),
+      );
     }
   });
 
@@ -1250,6 +1268,63 @@ describe("submitLink: the give-way and the reserve, in one transaction", () => {
   });
 });
 
+// ── The link held to the adoption ──────────────────────────────────────────────────────────
+
+describe("assertHeldToAdoption", () => {
+  /** `run` refused with `code` (409) and its sentence. */
+  function refusedNow(run: () => void, code: string, name: string): void {
+    let caught: unknown;
+    try {
+      run();
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught, `${name}: expected the refusal ${code}`).toBeInstanceOf(ApiError);
+    const err = caught as ApiError;
+    expect({ code: err.code, status: err.status, message: err.message }, name).toEqual({
+      code,
+      status: 409,
+      message: LEGAL_BODY_SENTENCES[code],
+    });
+  }
+
+  test("in order: the order's own adoption in the factory's form (agreement_not_adopted), for the link's agent (agent_differs_from_adoption), with the registry's wallet as its key (agent_key_changed), and no older at the link's deadline than the factory takes (adoption_expired)", () => {
+    const row = draft();
+    const adoption = s.adoptions.find(row.legalBodyId);
+    if (adoption?.factory == null) throw new Error("no adoption in the factory's form");
+    const four = adoption.factory;
+    // The factory takes an adoption 604,800 seconds old, and not one second older.
+    const latest = BigInt(adoption.issuedAt) + 604_800n;
+    const otherWallet = getAddress("0x00000000000000000000000000000000000000b2");
+    const held =
+      (over: object, agentId = "42", wallet: Address = AGENT_WALLET, deadline = latest) =>
+      () =>
+        assertHeldToAdoption(row, { ...adoption, ...over }, agentId, wallet, deadline);
+
+    expect(held({})).not.toThrow();
+    // The same key in other letters is the key.
+    expect(held({}, "42", AGENT_WALLET.toLowerCase() as Address)).not.toThrow();
+
+    const cases: [string, () => void, string][] = [
+      [
+        "an earlier form, for another agent",
+        held({ factory: null }, "43"),
+        "agreement_not_adopted",
+      ],
+      ["another order's", held({ legalBodyId: "lb_other" }), "agreement_not_adopted"],
+      ["over another agreement", held({ manifestHash: H("e") }), "agreement_not_adopted"],
+      [
+        "for another agent, with another key",
+        held({ factory: { ...four, agentId: "43" } }, "42", otherWallet),
+        "agent_differs_from_adoption",
+      ],
+      ["with another key, too old", held({}, "42", otherWallet, latest + 1n), "agent_key_changed"],
+      ["a second too old", held({}, "42", AGENT_WALLET, latest + 1n), "adoption_expired"],
+    ];
+    for (const [name, run, code] of cases) refusedNow(run, code, name);
+  });
+});
+
 // ── The draft's lifetime, as the repository counts it ───────────────────────────────────────
 
 describe("isDraftExpired", () => {
@@ -1284,6 +1359,10 @@ describe("the link door's codes", () => {
       already_created: true,
       gas_too_high: true,
       create_would_revert: true,
+      adoption_not_accepted: true,
+      adoption_expired: true,
+      adoption_already_used: true,
+      start_version_not_offered: true,
     };
     for (const code of [
       ...Object.keys(checkCodes),

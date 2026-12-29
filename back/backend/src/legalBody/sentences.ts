@@ -36,8 +36,11 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   order_closed: "This order's state does not allow this action, and nothing was changed.",
   other_deployment:
     "This order was made under another legal-body factory or chain: it can be read here, and nothing else.",
+  // Every door that reads the chain, for each cause that answers it: a node that could not be
+  // read, a head outside the times the door takes, or a head still before the order's second (the
+  // adoption message door's stage `head_time`). The order routes send it with `Retry-After: 2`.
   chain_unavailable:
-    "The chain could not be read just now, and nothing was changed: try again in a moment.",
+    "The chain could not give a usable answer just now, and nothing was changed: try again in a moment.",
   rate_limited: "Too many requests: wait a few seconds and try again.",
   payload_too_large: "The request body is too large: a legal-body door reads at most 8 KiB.",
   agreement_unreadable:
@@ -56,6 +59,31 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This adoption message was issued too long ago, or ahead of the server's clock: ask for a new adoption message and sign that.",
   adoption_not_valid:
     "The adoption is not valid: the signature must be your own wallet's signature of the adoption message served for this order, as it was served.",
+  // Both adoption doors, for a version of the legal body's code the factory lists as withdrawn, or
+  // that is not the first and was published less than seven days before the head; and the link
+  // check and the create, for the factory's refusal of the version the adoption names.
+  start_version_not_offered:
+    "The factory refuses the version of the legal body's code this order would start on. Try again later, with a new order if this one is adopted. If it stays refused, the operator must offer another.",
+  // The adoption message door, for an order adopted for another agent, and both link doors and
+  // both link tools, for a link for another agent than the one the Guardian adopted for.
+  agent_differs_from_adoption:
+    "The Guardian adopted this order's agreement for another agent: link that agent, or start a new order.",
+  // Both link doors and both link tools, and the create after the reserve: the wallet the registry
+  // names for the agent is not the key the Guardian adopted with.
+  agent_key_changed: "The agent's wallet changed since the Guardian adopted. Start a new order.",
+  // Both link doors and both link tools: the factory would find the adoption too old by the
+  // link's deadline; and the link check and the create, for the factory's refusal of the
+  // adoption's time (`BadAdoptionTime`).
+  adoption_expired:
+    "The Guardian's adoption of this order is dated ahead of the chain's clock, or is older than the factory accepts by this link's deadline: start a new order.",
+  // The link check and the create: the factory does not take the Guardian's signature of the
+  // adoption it carries (`BadAdoptionSignature`).
+  adoption_not_accepted:
+    "The factory does not accept the Guardian's signed adoption that this legal body would be created with, and nothing was sent. Start a new order: the Guardian signs a new adoption there.",
+  // The link check and the create: the factory already created a legal body from this adoption
+  // (`AdoptionAlreadyUsed`).
+  adoption_already_used:
+    "The Guardian's adoption was already used to create a legal body, and one adoption creates one legal body: nothing was sent. Start a new order: the Guardian signs a new adoption there.",
   // The two doors that take the Guardian's signed narrowing or revocation of a grant, for a
   // message issued outside the adoption's window.
   grant_change_expired:
@@ -147,6 +175,12 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // `order_revoked` speaks of linking an order.
   legal_body_revoked:
     "This legal body was revoked by the operator: nothing more can be declared on it.",
+  // The four doors that narrow or revoke a grant, the treasury's and the pot's note doors, for a
+  // legal body whose order holds the note of a completed change of its Guardian Wallet
+  // (`guardianChangeNoted`), changed back or not: the Charter's rule, once the Guardian Wallet
+  // has been changed on chain. Each door's earlier refusals come first.
+  guardian_wallet_changed:
+    "The Guardian Wallet of this legal body was changed on chain, so this service takes no further change or declaration for it.",
   // `POST /legal-body-orders` and its grant preview, on a deployment whose agreement takes a grant,
   // and the two narrowing doors, for a grant the form's rules or the product's offer refuse (and,
   // at the narrowing doors, a changed end before today): its details list each field and the rule
@@ -259,7 +293,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This take is above what is left of the ceiling in the current thirty-day period. Nothing was prepared.",
   // …an amount above what the pot holds.
   pot_take_over_balance: "This take is above what the pot holds. Nothing was prepared.",
-  // …a body that is not linked, or that the operator revoked (Ruling R17).
+  // …a body that is not linked, that the operator revoked (Ruling R17), or whose order holds the
+  // note of a completed change of its Guardian Wallet.
   pot_take_body_not_in_force:
     "This legal body is not in force, so no take is prepared for its agent.",
   // …a body whose grant, as it stands, the Guardian revoked or whose last day has passed

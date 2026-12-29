@@ -8,7 +8,7 @@ import {ControllerSelectors} from "../src/libraries/ControllerSelectors.sol";
 import {NoviController} from "../src/NoviController.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {LegalManager} from "../src/LegalManager.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {LegalManagerFactory} from "../src/LegalManagerFactory.sol";
 import {IIdentityRegistry} from "../src/interfaces/IIdentityRegistry.sol";
 import {LegalBodyV2Mock} from "./mocks/LegalBodyVersions.sol";
@@ -72,7 +72,7 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
         assertEq(factory.pendingOwner(), address(0), "no pending factory owner");
         assertEq(factory.implementation(), address(d.implementation), "factory implementation");
         assertEq(address(factory.identityRegistry()), registry, "factory registry");
-        assertEq(d.implementation.manager(), address(0), "implementation is uninitialised");
+        assertEq(d.implementation.registrar(), address(0), "implementation is uninitialised");
 
         bytes4[] memory minimal = ControllerSelectors.minimalGrants();
         assertEq(minimal.length, 2);
@@ -132,11 +132,22 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
 
     function _createBodyViaExecutor(uint256 agentId) internal returns (address body) {
         uint256 deadline = block.timestamp + 1 hours;
-        bytes memory link = _sig(idOwnerPk, d.factory.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        bytes memory linkSig = _sig(idOwnerPk, d.factory.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: guardian, amendmentDelay: DELAY, operatingAgreementHash: OA, deadline: deadline
+        });
+        // The guardian adopts version 1 now.
+        string memory words = "I adopt this Charter for this agent.";
+        address agentKey = vm.addr(0xA6E7);
+        bytes memory adoptionSig = _sig(
+            guardianPk,
+            d.factory.adoptionDigest(link, words, agentKey, 1, d.factory.implementation(), block.timestamp)
+        );
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         bytes memory ret = _relayOk(
-            executor,
-            address(d.factory),
-            abi.encodeCall(LegalBodyFactory.createLegalBody, (agentId, guardian, DELAY, OA, deadline, link))
+            executor, address(d.factory), abi.encodeCall(LegalBodyFactory.createLegalBody, (link, linkSig, adoption))
         );
         body = abi.decode(ret, (address));
     }
@@ -217,8 +228,8 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
         assertEq(address(uint160(uint256(vm.load(body, ERC1967Utils.IMPLEMENTATION_SLOT)))), address(v2));
         assertEq(LegalBody(payable(body)).initializedVersion(), 2);
         assertEq(LegalBodyV2Mock(payable(body)).added(), 42, "the version's one-time step ran");
-        assertEq(LegalManager(payable(body)).guardian(), guardian);
-        assertEq(LegalManager(payable(body)).manager(), address(factory));
+        assertEq(LegalBody(body).guardian(), guardian);
+        assertEq(LegalBody(body).registrar(), address(factory));
         (address recordedGuardian, uint64 recordedDelay, uint32 recordedVersion) = factory.bodyRecord(body);
         assertEq(recordedGuardian, guardian);
         assertEq(recordedDelay, DELAY);
@@ -230,14 +241,14 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
     }
 
     function _assertGuardianInitiatesAndCancels(address body) internal {
-        LegalManager lm = LegalManager(payable(body));
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active));
+        LegalBody lb = LegalBody(body);
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active));
         vm.prank(guardian);
-        lm.initiateDissolution();
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.WindingDown));
+        lb.initiateDissolution();
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.WindingDown));
         vm.prank(guardian);
-        lm.cancelDissolution();
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active), "back to Active");
+        lb.cancelDissolution();
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active), "back to Active");
     }
 }
 
@@ -284,8 +295,8 @@ contract DeployMinimalTest is DeployMinimalChecks {
 
     function test_executorRelaysCreateLegalBody_andPointerLinks() public {
         address body = _createBodyViaExecutor(agentId);
-        assertEq(LegalManager(payable(body)).manager(), address(d.factory));
-        assertEq(d.factory.identityOwnerAtCreation(body), idOwner);
+        assertEq(LegalBody(body).registrar(), address(d.factory));
+        assertEq(d.factory.identityOwnerOf(body), idOwner);
 
         bytes memory pointer = d.factory.encodePointer(body); // read before the prank
         vm.prank(idOwner);
@@ -307,6 +318,29 @@ contract DeployMinimalTest is DeployMinimalChecks {
 
     function test_releaseCeremonyThenGuardianUpgrade() public {
         _assertReleaseAndGuardianUpgrade(_createBodyViaExecutor(agentId));
+    }
+
+    /// Taking a body back is pinned to the factory and held by no one: neither the executor nor
+    /// the administrator can relay it as deployed.
+    function test_deploy_takeBackSelectorPinnedAndGrantedToNoOne() public {
+        bytes4[] memory takeBack = ControllerSelectors.minimalTakeBackSelectors();
+        assertEq(takeBack.length, 1);
+        assertEq(takeBack[0], LegalBodyFactory.disavowLegalBody.selector);
+        bytes32 role = bytes32(takeBack[0]);
+        assertEq(controller.boundTarget(takeBack[0]), address(d.factory), "take-back selector pinned to the factory");
+        assertFalse(controller.hasRole(role, executor), "executor holds no take-back selector");
+        assertFalse(controller.hasRole(role, admin), "admin holds no take-back selector");
+        assertFalse(controller.hasRole(role, deployer), "deployer holds no take-back selector");
+
+        address body = _createBodyViaExecutor(agentId);
+        bytes memory takeBackCall = abi.encodeCall(LegalBodyFactory.disavowLegalBody, (body, "a reason"));
+        address[2] memory callers = [executor, admin];
+        for (uint256 i = 0; i < callers.length; i++) {
+            (bool ok, bytes memory ret) = _relay(callers[i], address(d.factory), takeBackCall);
+            assertFalse(ok, "disavowLegalBody relayed");
+            assertEq(ret, abi.encodeWithSelector(NoviController.NotAuthorized.selector, takeBack[0], callers[i]));
+        }
+        assertTrue(d.factory.isLegalBody(body));
     }
 
     function test_run_readsTheEnvironment() public {
@@ -375,6 +409,42 @@ contract DeployMinimalTest is DeployMinimalChecks {
         vm.prank(admin);
         e.controller.grantRole(bytes32(LegalBodyFactory.publishVersion.selector), executor);
         vm.expectRevert(bytes("a release selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsGranted() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.grantRole(bytes32(LegalBodyFactory.disavowLegalBody.selector), executor);
+        vm.expectRevert(bytes("a take-back selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsGrantedToTheAdmin() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.grantRole(bytes32(LegalBodyFactory.disavowLegalBody.selector), admin);
+        vm.expectRevert(bytes("a take-back selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsGrantedToTheDeployer() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.grantRole(bytes32(LegalBodyFactory.disavowLegalBody.selector), deployer);
+        vm.expectRevert(bytes("a take-back selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsUnpinned() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.setBoundTarget(LegalBodyFactory.disavowLegalBody.selector, address(0));
+        vm.expectRevert(bytes("take-back selector not pinned to the factory"));
         script.verify(address(e.implementation), address(e.factory), address(e.controller));
     }
 

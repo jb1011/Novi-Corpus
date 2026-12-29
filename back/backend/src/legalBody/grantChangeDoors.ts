@@ -61,8 +61,11 @@ import { refusal } from "./sentences";
  * acting doors then take the tenant's bucket and the doors' budget (`takeDoorTokens`), as the
  * adoption door does, and the two message doors take none, as the adoption's message door takes
  * none. Then the tenant's order (the uniform 404 for unknown and not-yours) and this deployment
- * (409 `other_deployment`: a row of another factory or chain is read-only here). Then, in this
- * order, the same for a message door and its acting door:
+ * (409 `other_deployment`: a row of another factory or chain is read-only here). Then the note of
+ * a completed change of the legal body's Guardian Wallet (`guardianChangeNoted`, written by the
+ * reader of the factory's changes): once noted, 409 `guardian_wallet_changed` for good, a wallet
+ * changed back included, since the Charter says this service then takes no further change. Then,
+ * in this order, the same for a message door and its acting door:
  *  1. the order has a grant row (rows are written only for an agreement that takes a grant), else
  *     409 `grant_none`;
  *  2. the legal body was created (its row holds its address and the time it was created), else
@@ -85,7 +88,8 @@ import { refusal } from "./sentences";
  * nothing of the answer.
  * A change is taken in any state from the creation of the legal body on (deployed, linked, broken,
  * superseded, with or without the operator's revoked flag) and under any standing: section 5.8
- * says "at any time". No chain is read.
+ * says "at any time". The one exception is the noted change of Guardian Wallet above, read from the
+ * database. No chain is read.
  *
  * The message is built by the server from the stored lineage, never taken from the client: the
  * legal body's contract, its public id and the Guardian from the row, the grant number, the version
@@ -95,12 +99,13 @@ import { refusal } from "./sentences";
  *
  * A message names the version it changes, and a version is changed once, so a message is applied
  * once. A second post of a message already applied answers what the first post answered and writes
- * nothing, whatever the time window and whatever changed since (`appliedChange`). Any other post
- * of a message signed for a version already changed first meets steps 4 to 6 against the grant as
- * it now stands, and is answered by the first of them that refuses; one that passes them, inside
- * its time window, is 409 `grant_changed_meanwhile`, whether the version changed before the post
- * was read (`signedForAnEarlierVersion`) or between that read and the write (the repository's
- * `GrantChangeConflict`).
+ * nothing, whatever the time window and whatever changed since (`appliedChange`), but for a noted
+ * change of Guardian Wallet, which is read first: the post is then 409 `guardian_wallet_changed`.
+ * Any other post of a message signed for a version already changed first meets steps 4 to 6
+ * against the grant as it now stands, and is answered by the first of them that refuses; one that
+ * passes them, inside its time window, is 409 `grant_changed_meanwhile`, whether the version
+ * changed before the post was read (`signedForAnEarlierVersion`) or between that read and the
+ * write (the repository's `GrantChangeConflict`).
  *
  * There is no tool for it: a change is the Guardian's own signature, by the wallet signed in to the
  * web app.
@@ -257,21 +262,31 @@ function subjectOf(body: CreatedBody, version: StoredGrantVersion): GrantChangeS
   };
 }
 
-/** The tenant's order of this deployment, for a message door: the real human first, no token. */
+/** No completed change of the legal body's Guardian Wallet is noted on its order, else 409
+ *  `guardian_wallet_changed`: the note decides, whatever wallet the factory records now. */
+function assertGuardianUnchanged(deps: LegalBodyOrderDeps, row: LegalBodyRecord): void {
+  if (deps.repo.guardianChangeNoted(row.legalBodyId)) throw refusal("guardian_wallet_changed", 409);
+}
+
+/** The tenant's order of this deployment, for a message door: the real human first, no token;
+ *  then no change of Guardian Wallet noted. */
 function ownedForMessage(deps: LegalBodyOrderDeps, tenantId: Address, id: string): LegalBodyRecord {
   assertRealHuman(deps.world, tenantId, deps.environment);
   const row = requireOwnedOrder(deps, tenantId, id);
   assertThisDeployment(deps, row);
+  assertGuardianUnchanged(deps, row);
   return row;
 }
 
 /** The tenant's order of this deployment, for an acting door: the real human, then a token, before
- *  the order is read, so a probe of order ids spends tokens too. */
+ *  the order is read, so a probe of order ids spends tokens too; then no change of Guardian Wallet
+ *  noted, before a post already applied is looked up. */
 function ownedForChange(deps: LegalBodyOrderDeps, tenantId: Address, id: string): LegalBodyRecord {
   assertRealHuman(deps.world, tenantId, deps.environment);
   takeDoorTokens(deps, tenantId);
   const row = requireOwnedOrder(deps, tenantId, id);
   assertThisDeployment(deps, row);
+  assertGuardianUnchanged(deps, row);
   return row;
 }
 
@@ -556,12 +571,13 @@ function tellGuardian(
 /**
  * Narrows the grant of the tenant's legal body into `input.grant`, signed by the Guardian over the
  * message the narrowing message door served. The real human, a token, the tenant's order of this
- * deployment, steps 1 to 3; a post of a narrowing already applied answers what it answered then
- * (`appliedChange`), with nothing written; then steps 4 to 6, the signature (step 7), and the
- * repository's transaction, which writes the next version, the change and the Guardian's note at
- * once, at the server's clock read right before it (`writeTime`); the signature's window is checked
- * at the clock read when the post arrived. Answers the grant as it now stands and when it changed,
- * after one ops line and the notice to the Guardian's recorded address (`tellGuardian`).
+ * deployment with no change of Guardian Wallet noted, steps 1 to 3; a post of a narrowing already
+ * applied answers what it answered then (`appliedChange`), with nothing written; then steps 4 to 6,
+ * the signature (step 7), and the repository's transaction, which writes the next version, the
+ * change and the Guardian's note at once, at the server's clock read right before it
+ * (`writeTime`); the signature's window is checked at the clock read when the post arrived.
+ * Answers the grant as it now stands and when it changed, after one ops line and the notice to the
+ * Guardian's recorded address (`tellGuardian`).
  */
 export async function narrowGrant(
   deps: LegalBodyOrderDeps,
@@ -625,11 +641,12 @@ export async function narrowGrant(
 /**
  * Revokes the grant of the tenant's legal body as it stands, signed by the Guardian over the
  * message the revocation message door served. As the narrowing, without steps 5 and 6: the real
- * human, a token, the tenant's order of this deployment, steps 1 to 3; a post of the revocation
- * already applied answers its time, with nothing written; then step 4, the signature, and the
- * repository's transaction, which writes the change and the Guardian's note at once, at the
- * server's clock read right before it (`writeTime`). Answers when the grant was revoked, after one
- * ops line and the notice to the Guardian's recorded address (`tellGuardian`).
+ * human, a token, the tenant's order of this deployment with no change of Guardian Wallet noted,
+ * steps 1 to 3; a post of the revocation already applied answers its time, with nothing written;
+ * then step 4, the signature, and the repository's transaction, which writes the change and the
+ * Guardian's note at once, at the server's clock read right before it (`writeTime`). Answers when
+ * the grant was revoked, after one ops line and the notice to the Guardian's recorded address
+ * (`tellGuardian`).
  */
 export async function revokeGrant(
   deps: LegalBodyOrderDeps,

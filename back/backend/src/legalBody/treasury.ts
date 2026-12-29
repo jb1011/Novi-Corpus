@@ -41,7 +41,9 @@ export type {
  * longer states as in force carries no guardian claim beside it. The rows are left as they are.
  *
  * A revoked body takes no declaration: the operator's revocation is an event, and leaves the row
- * `linked`, so the door asks for it besides the state.
+ * `linked`, so the door asks for it besides the state. Nor does a body whose order holds the note
+ * of a completed change of its Guardian Wallet (`guardianChangeNoted`): once the Guardian Wallet
+ * has been changed on chain, the Charter says this service takes no further declaration for it.
  *
  * The signed statement does not change: its 33 fields and domain version "2" are untouched, and a
  * later statement version may sign this block.
@@ -199,7 +201,9 @@ function parseInput(input: unknown):
  * The guardian declares the treasury of record of its legal body, in this order:
  *  1. the body is the tenant's (one 404 for unknown and not-yours) and `linked`: any other state is
  *     409 `order_closed`. A body the operator revoked is 409 `legal_body_revoked`: a revocation
- *     is an event and leaves the row `linked`;
+ *     is an event and leaves the row `linked`. Then a body whose order holds the note of a
+ *     completed change of its Guardian Wallet, changed back or not, is 409
+ *     `guardian_wallet_changed`;
  *  2. the declaration is one the record takes (400 `treasury_invalid`): only the five fields; an
  *     address in EIP-55 or lower case, never the zero address; one of the four providers; a name
  *     for another provider and for no other; a link to the limits, when given, `https://` and at
@@ -209,8 +213,9 @@ function parseInput(input: unknown):
  *     `treasury_wallet_mismatch`. A registry that cannot be read is 503 `chain_unavailable`;
  *  3a. the door's check of the address, when the door hands one (`screen`, the route's
  *     `screenAtDoor` on the tenant's account): it throws the account's hold, or a pending check;
- *  4. one transaction: the body is read again and must still be `linked` (else `order_closed`) and
- *     not revoked (else `legal_body_revoked`), the declaration is appended, and the tenant's
+ *  4. one transaction: the body is read again and must still be `linked` (else `order_closed`), not
+ *     revoked (else `legal_body_revoked`) and hold no note of a change of Guardian Wallet (else
+ *     `guardian_wallet_changed`), the declaration is appended, and the tenant's
  *     `treasury_declared` note is written, naming the provider only;
  *  5. one ops line, naming the body and the provider.
  * Nothing is written before step 4 but the check's verdict. The real-human check, the door's
@@ -229,6 +234,9 @@ export async function declareTreasury(
   if (row.bindingState !== "linked") throw refusal("order_closed", 409);
   // A revocation is an event, and leaves the row linked: a revoked body takes no declaration.
   if (deps.bodies.isRevoked(row.legalBodyId)) throw refusal("legal_body_revoked", 409);
+  // Once a completed change of the Guardian Wallet is noted, for good.
+  if (deps.bodies.guardianChangeNoted(row.legalBodyId))
+    throw refusal("guardian_wallet_changed", 409);
   const agentId = row.agentId;
   // A linked row holds its agent (the table's CHECKs).
   if (agentId === null)
@@ -253,6 +261,8 @@ export async function declareTreasury(
     if (deps.bodies.findById(row.legalBodyId)?.bindingState !== "linked")
       throw refusal("order_closed", 409);
     if (deps.bodies.isRevoked(row.legalBodyId)) throw refusal("legal_body_revoked", 409);
+    if (deps.bodies.guardianChangeNoted(row.legalBodyId))
+      throw refusal("guardian_wallet_changed", 409);
     const appended = deps.repo.append({
       legalBodyId: row.legalBodyId,
       ...declared,

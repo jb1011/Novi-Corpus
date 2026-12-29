@@ -14,8 +14,10 @@ import {
   LegalBodyChainFaultError,
   LegalBodyGasTooHighError,
 } from "../../src/adapters/arc/legalBodyChain";
+import { ContractRevertError } from "../../src/adapters/arc/relay";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { FACTORY_MAX_ADOPTION_AGE_SECONDS } from "../../src/legalBody/factoryAdoption";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -335,6 +337,163 @@ describe("the link doors", () => {
   });
 });
 
+// ── One status for each code ────────────────────────────────────────────────────────────────
+
+describe("identity_not_found at every door, and the link route's 422 for every refusal of the link", () => {
+  /** A draft of the guardian whose adoption was issued at `issuedAt`, in chain time. */
+  async function adoptedAt(
+    app: ReturnType<typeof makeApp>,
+    issuedAt: bigint,
+  ): Promise<LegalBodyRecord> {
+    const companyId = customerCompany(s, guardian.address, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+    });
+    const res = await answerOf(
+      await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), { companyId }),
+    );
+    expect(res.status).toBe(201);
+    adoptFor(s, { legalBodyId: res.body.id }, Date.now(), { issuedAt });
+    return rowOf(res.body.id);
+  }
+  /** The factory's refusal of a create, by its error's name, as the node reports a revert. */
+  const reverted = (errorName: string) =>
+    new ContractRevertError(`createLegalBody reverted: ${errorName}`, errorName);
+  /** A refusal the doors throw: the code and its fixed sentence. */
+  const thrown = (status: number, code: string) => ({
+    status,
+    body: { error: { code, message: LEGAL_BODY_SENTENCES[code] } },
+  });
+
+  test("identity_not_found is a 422 at the link door too, from the link check, as at the message door, and the draft is kept", async () => {
+    const app = makeApp(orderDeps());
+    const row = await ordered(app);
+    chain.identityOwner.mockResolvedValueOnce(undefined);
+    const res = await answerOf(
+      await call(
+        app,
+        "POST",
+        linkPath(row.legalBodyId),
+        await sessionOf(guardian),
+        await signedLink(linkFor(row)),
+      ),
+    );
+    expect(res).toMatchObject({
+      status: 422,
+      body: { code: "identity_not_found", message: LEGAL_BODY_SENTENCES.identity_not_found },
+    });
+    expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
+  });
+
+  test("adoption_expired: the doors' hold of the link to the adoption throws a 409; refused by the link check, it is the link route's flat 422, the only status the screen reads a link refusal on: the factory's simulation (BadAdoptionTime), the draft kept, and the create the factory refused after the reserve, the order then lapsed", async () => {
+    const app = makeApp(orderDeps());
+    const token = await sessionOf(guardian);
+
+    // Older at the link's deadline, by one second, than the factory takes.
+    const deadline = LINK_HEAD.timestamp + 3_600n;
+    const old = await adoptedAt(app, deadline - FACTORY_MAX_ADOPTION_AGE_SECONDS - 1n);
+    expect(
+      await answerOf(
+        await call(app, "POST", messagePath(old.legalBodyId), token, { agentId: "42" }),
+      ),
+    ).toMatchObject(thrown(409, "adoption_expired"));
+    expect(
+      await answerOf(
+        await call(app, "POST", linkPath(old.legalBodyId), token, await signedLink(linkFor(old))),
+      ),
+    ).toMatchObject(thrown(409, "adoption_expired"));
+    expect(rowOf(old.legalBodyId).bindingState).toBe("draft");
+
+    // The factory's own refusal of the adoption's time, at the link check: the draft is kept.
+    const checked = await ordered(app);
+    chain.estimateCreate.mockRejectedValueOnce(reverted("BadAdoptionTime"));
+    const refused = await answerOf(
+      await call(
+        app,
+        "POST",
+        linkPath(checked.legalBodyId),
+        token,
+        await signedLink(linkFor(checked)),
+      ),
+    );
+    expect(refused).toMatchObject({
+      status: 422,
+      body: {
+        code: "adoption_expired",
+        message: LEGAL_BODY_SENTENCES.adoption_expired,
+        order: { id: checked.legalBodyId, state: "draft" },
+      },
+    });
+
+    // The same refusal of the create after the reserve: nothing was sent, and the order lapsed.
+    const created = await ordered(app);
+    chain.submitCreate.mockRejectedValueOnce(reverted("BadAdoptionTime"));
+    const lapsed = await answerOf(
+      await call(
+        app,
+        "POST",
+        linkPath(created.legalBodyId),
+        token,
+        await signedLink(linkFor(created)),
+      ),
+    );
+    expect(lapsed).toMatchObject({
+      status: 422,
+      body: {
+        code: "adoption_expired",
+        message: `${LEGAL_BODY_SENTENCES.adoption_expired} ${LEGAL_BODY_SENTENCES.order_lapsed}`,
+        order: { id: created.legalBodyId, state: "lapsed" },
+      },
+    });
+  });
+
+  test("adoption_already_used, refused by the link check, is the link route's flat 422, the only status the screen reads a link refusal on: the factory's simulation (AdoptionAlreadyUsed), the draft kept, and the create the factory refused after the reserve, the order then lapsed", async () => {
+    const app = makeApp(orderDeps());
+    const token = await sessionOf(guardian);
+
+    const checked = await ordered(app);
+    chain.estimateCreate.mockRejectedValueOnce(reverted("AdoptionAlreadyUsed"));
+    expect(
+      await answerOf(
+        await call(
+          app,
+          "POST",
+          linkPath(checked.legalBodyId),
+          token,
+          await signedLink(linkFor(checked)),
+        ),
+      ),
+    ).toMatchObject({
+      status: 422,
+      body: {
+        code: "adoption_already_used",
+        message: LEGAL_BODY_SENTENCES.adoption_already_used,
+        order: { id: checked.legalBodyId, state: "draft" },
+      },
+    });
+
+    const created = await ordered(app);
+    chain.submitCreate.mockRejectedValueOnce(reverted("AdoptionAlreadyUsed"));
+    expect(
+      await answerOf(
+        await call(
+          app,
+          "POST",
+          linkPath(created.legalBodyId),
+          token,
+          await signedLink(linkFor(created)),
+        ),
+      ),
+    ).toMatchObject({
+      status: 422,
+      body: {
+        code: "adoption_already_used",
+        message: `${LEGAL_BODY_SENTENCES.adoption_already_used} ${LEGAL_BODY_SENTENCES.order_lapsed}`,
+        order: { id: created.legalBodyId, state: "lapsed" },
+      },
+    });
+  });
+});
+
 // ── When the chain cannot answer ────────────────────────────────────────────────────────────
 
 describe("when the chain cannot answer", () => {
@@ -386,6 +545,49 @@ describe("when the chain cannot answer", () => {
       expect(snapshot(), what).toEqual(before);
     }
     expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
+  });
+
+  test("every 503 chain_unavailable of both doors carries Retry-After: 2; a refusal of another code carries none", async () => {
+    const app = makeApp(orderDeps());
+    const token = await sessionOf(guardian);
+    const row = await ordered(app);
+    const id = row.legalBodyId;
+    const signed = await signedLink(linkFor(row));
+    const post = async (path: string, body: object) => {
+      const res = await call(app, "POST", path, token, body);
+      return { retryAfter: res.headers.get("retry-after"), ...(await answerOf(res)) };
+    };
+    const failures: [string, object, () => void][] = [
+      [
+        messagePath(id),
+        { agentId: "42" },
+        () => chain.head.mockRejectedValueOnce(new TransportFailure()),
+      ],
+      [
+        linkPath(id),
+        signed,
+        () => chain.estimateCreate.mockRejectedValueOnce(new TransportFailure()),
+      ],
+    ];
+    for (const [path, body, fail] of failures) {
+      fail();
+      const res = await post(path, body);
+      expect(res, path).toMatchObject({
+        status: 503,
+        body: { error: { code: "chain_unavailable" } },
+      });
+      expect(res.retryAfter, path).toBe("2");
+    }
+
+    chain.identityOwner.mockResolvedValueOnce(undefined);
+    const unknown = await post(messagePath(id), { agentId: "42" });
+    expect(unknown.status).toBe(422);
+    expect(unknown.retryAfter).toBeNull();
+    chain.estimateCreate.mockRejectedValueOnce(new LegalBodyGasTooHighError(30_000_000n));
+    const refused = await post(linkPath(id), signed);
+    expect(refused).toMatchObject({ status: 422, body: { code: "gas_too_high" } });
+    expect(refused.retryAfter).toBeNull();
+    expect(rowOf(id).bindingState).toBe("draft");
   });
 });
 

@@ -9,7 +9,8 @@ import type { FilingFacts } from "./filings";
  *
  * `active` only when every fact behind it holds. Missing evidence never reads `inactive`: a company
  * not yet checked is `pending`, missing filing evidence is `unknown`. `inactive` needs a fact the
- * chain or an operator recorded: a status other than Active, a broken binding, a revocation.
+ * chain or an operator recorded: a status other than Active, a broken binding, a completed change
+ * of the Guardian Wallet, a revocation.
  */
 
 /** Every standing, in a fixed order: the one list {@link Standing} is read from, so a reader that
@@ -26,6 +27,7 @@ export type PublicBindingState = (typeof PUBLIC_BINDING_STATES)[number];
 export type StandingReason =
   | "status_not_active"
   | "binding_broken"
+  | "guardian_changed"
   | "attestation_revoked"
   | "attestation_pending"
   | "agreement_mismatch"
@@ -34,8 +36,9 @@ export type StandingReason =
 
 /**
  * The standing, from the first rule that matches:
- *  1. `inactive` when the body's status is not `active`, the binding is `broken`, or the
- *     attestation is `revoked`;
+ *  1. `inactive` when the body's status is not `active`, the binding is `broken`, the Guardian
+ *     Wallet was changed (`guardianChanged`: a completed change of guardian, once noted, or a
+ *     guardian on the factory's record other than the order's), or the attestation is `revoked`;
  *  2. `pending` when the attestation is `pending`;
  *  3. `unknown` when the agreement hash on chain is not the frozen one (compared in lower case),
  *     the filing status is `unverified`, or a report is past due beyond grace;
@@ -48,6 +51,8 @@ export function computeStanding(
   chain: {
     bindingState: PublicBindingState;
     status: "active" | "winding_down" | "dissolved";
+    /** A change of the Guardian Wallet was completed on chain: for good, once noted. */
+    guardianChanged: boolean;
     oaHashOnChain: Hex;
   },
   facts: {
@@ -59,6 +64,7 @@ export function computeStanding(
   const inactive: StandingReason[] = [];
   if (chain.status !== "active") inactive.push("status_not_active");
   if (chain.bindingState !== "linked") inactive.push("binding_broken");
+  if (chain.guardianChanged) inactive.push("guardian_changed");
   if (facts.attestation === "revoked") inactive.push("attestation_revoked");
 
   const pending: StandingReason[] = facts.attestation === "pending" ? ["attestation_pending"] : [];

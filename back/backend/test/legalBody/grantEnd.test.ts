@@ -189,14 +189,23 @@ const opsLines = (event: string) =>
 describe("the adoption doors", () => {
   test("the adoption message is served until the grant's last day begins, and refused from its first second", async () => {
     const row = order(tomorrow);
+    // The chain's head at the door's second: the door dates the message by the head, and serves
+    // none dated outside what the acting door takes by its clock. The grant's end is read on the
+    // server's clock.
+    chain.head.mockResolvedValue({
+      number: 7_777n,
+      timestamp: BigInt(tomorrowStartsMs / 1000 - 1),
+    });
 
-    const served = adoptionMessage(at(tomorrowStartsMs - 1000), tenant, row.legalBodyId);
-    expect(served.typedData.primaryType).toBe("LegalBodyCharterAdoption");
-    expect(served.typedData.message.orderId).toBe(row.legalBodyId);
+    const served = await adoptionMessage(at(tomorrowStartsMs - 1000), tenant, row.legalBodyId, {
+      agentId: "42",
+    });
+    expect(served.typedData.primaryType).toBe("LegalBodyAdoption");
+    expect(served.typedData.message.operatingAgreementHash).toBe(row.oaManifestHash);
     expect(served.issuedAt).toBe(String(tomorrowStartsMs / 1000 - 1));
 
     await refusedAsync(
-      () => adoptionMessage(at(tomorrowStartsMs), tenant, row.legalBodyId),
+      () => adoptionMessage(at(tomorrowStartsMs), tenant, row.legalBodyId, { agentId: "42" }),
       "grant_ends_too_soon",
       409,
     );
@@ -230,19 +239,32 @@ describe("the adoption doors", () => {
     ).resolves.toEqual({ adoptedAt: stored.adoptedAt });
   });
 
-  test("a grant with no end, and an order on the October pair, are never refused for their end", () => {
+  test("a grant with no end, and an order on the October pair, are never refused for their end: the first is served, the second goes on to the agent and the chain, and is not served, since its text has no words of adoption", async () => {
     const open = order(null);
-    expect(
-      adoptionMessage(at(tomorrowStartsMs), tenant, open.legalBodyId).typedData.message.orderId,
-    ).toBe(open.legalBodyId);
+    // The chain's head at the door's second, as above.
+    chain.head.mockResolvedValue({ number: 7_777n, timestamp: BigInt(tomorrowStartsMs / 1000) });
+    const served = await adoptionMessage(at(tomorrowStartsMs), tenant, open.legalBodyId, {
+      agentId: "42",
+    });
+    expect(served.typedData.message.operatingAgreementHash).toBe(open.oaManifestHash);
 
     const october = octoberOrder();
-    const served = adoptionMessage(
-      legalBodyOrderDeps(s, { now: () => tomorrowStartsMs }),
-      tenant,
-      october.legalBodyId,
-    );
-    expect(served.typedData.message.orderId).toBe(october.legalBodyId);
+    chain.head.mockClear();
+    let caught: unknown;
+    try {
+      await adoptionMessage(
+        legalBodyOrderDeps(s, { now: () => tomorrowStartsMs, chain: asChainPort(chain) }),
+        tenant,
+        october.legalBodyId,
+        { agentId: "42" },
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught).not.toBeInstanceOf(ApiError);
+    expect((caught as Error).message).toMatch(/no words of adoption/);
+    expect(chain.head).toHaveBeenCalledTimes(1);
   });
 });
 

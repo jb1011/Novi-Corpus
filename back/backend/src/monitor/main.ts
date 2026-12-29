@@ -52,8 +52,9 @@ async function main() {
     ...(cfg.factoryAddress ? [cfg.factoryAddress] : []),
     ...monitorCfg.watchFactories,
   ]);
-  // The same for the legal-body factory, in its own list: after a redeploy the old factory goes in
-  // MONITOR_WATCH_LEGAL_BODY_FACTORIES, so the bodies it created stay watched.
+  // The same for the legal-body factory, in its own list: after a redeploy of the same contract
+  // the old factory goes in MONITOR_WATCH_LEGAL_BODY_FACTORIES, so the bodies it created stay
+  // watched. A factory from before this contract must not: it is read with this build's ABIs.
   const legalBodyFactories = watchedLegalBodyFactories(
     cfg.legalBodyFactory,
     monitorCfg.watchLegalBodyFactories,

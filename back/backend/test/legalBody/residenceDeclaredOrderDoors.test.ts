@@ -66,6 +66,7 @@ import {
   call,
   customerCompany,
   fakeLinkChainMembers,
+  headFollowing,
   legalBodyOrderDeps,
   legalTextsWithStatus,
   linkFor,
@@ -537,8 +538,11 @@ describe("a door that asks and holds no record of declarations", () => {
 describe("a Guardian with a company, an order and a legal body who then declares ESP", () => {
   /** The API over this test's database, its order doors those of a test deployment on the Charter
    *  pair with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX, on this test's clock, with a fake chain on
-   *  which a link is valid. */
+   *  which a link is valid, its head five seconds after the clock, so the adoption it dates comes
+   *  after the order placed in the test and within what the adoption door takes. */
   function makeApp() {
+    const chain = fakeLinkChainMembers();
+    chain.head.mockImplementation(headFollowing(() => nowMs, 5));
     const requests = new SqliteFormationRepository(s.db);
     const deps: Partial<ApiDeps> = {
       webOrigin: "*",
@@ -556,7 +560,7 @@ describe("a Guardian with a company, an order and a legal body who then declares
       legalBodyOrders: legalBodyOrderDeps(s, {
         texts: CHARTER_LEGAL_TEXTS,
         guardianScope: { residences, onSandbox: true },
-        chain: asChainPort(fakeLinkChainMembers()),
+        chain: asChainPort(chain),
         world: worldFor(s.store),
         now: () => nowMs,
       }),
@@ -622,13 +626,14 @@ describe("a Guardian with a company, an order and a legal body who then declares
     });
     expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
 
-    // The adoption of the open order, the screen posting back the version of the Guardian's notice
-    // the agreement's answer carried: with the switch, this test deployment shows the notice.
+    // The adoption of the open order for agent 42, the screen posting back the version of the
+    // Guardian's notice the agreement's answer carried: with the switch, this test deployment shows
+    // the notice.
     const agreement = await answerOf(
       await call(app, "GET", `${ORDERS}/${open}/agreement`, await sessionOf(guardian)),
     );
     expect(agreement.status, JSON.stringify(agreement.body)).toBe(200);
-    const shown = { guardianNoticeVersion: agreement.body.guardianNotice.version };
+    const shown = { agentId: "42", guardianNoticeVersion: agreement.body.guardianNotice.version };
     const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, shown);
     expect(adoption.status, JSON.stringify(adoption.body)).toBe(200);
     const adopted = await post(app, `${ORDERS}/${open}/adoption`, {
@@ -685,13 +690,13 @@ describe("a Guardian with a company, an order and a legal body who then declares
     });
     expect(narrowed.status, JSON.stringify(narrowed.body)).toBe(200);
 
-    // The adoption of the open order, the screen posting back the version of the Guardian's notice
-    // the agreement's answer carried.
+    // The adoption of the open order for agent 42, the screen posting back the version of the
+    // Guardian's notice the agreement's answer carried.
     const agreement = await answerOf(
       await call(app, "GET", `${ORDERS}/${open}/agreement`, await sessionOf(guardian)),
     );
     expect(agreement.status, JSON.stringify(agreement.body)).toBe(200);
-    const shown = { guardianNoticeVersion: agreement.body.guardianNotice.version };
+    const shown = { agentId: "42", guardianNoticeVersion: agreement.body.guardianNotice.version };
     const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, shown);
     expect(adoption.status, JSON.stringify(adoption.body)).toBe(200);
     const adopted = await post(app, `${ORDERS}/${open}/adoption`, {

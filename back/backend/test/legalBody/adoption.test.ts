@@ -11,7 +11,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { type Address, type Hex, getAddress, hashTypedData } from "viem";
+import {
+  type Address,
+  type Hex,
+  getAddress,
+  hashTypedData,
+  recoverAddress,
+  zeroAddress,
+} from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type EmailOutbox, SqliteEmailOutbox } from "../../src/email/outbox";
 import { ConsoleEmailSender, EmailSendError, type EmailSender } from "../../src/email/sender";
@@ -31,10 +38,17 @@ import {
   adoptionTypedDataWire,
   buildAdoptionMessage,
   orderGuardianNotice,
+  recordAdoption,
   storedAdoptionChecks,
   verifyAdoption,
 } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
+import {
+  type FactoryAdoptionMessage,
+  buildFactoryAdoption,
+  factoryAdoptionDigest,
+  factoryAdoptionTypedDataWire,
+} from "../../src/legalBody/factoryAdoption";
 import { utcDay } from "../../src/legalBody/grant";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import { grantSafetyView } from "../../src/legalBody/grantSafetyDoors";
@@ -44,9 +58,14 @@ import { STATEMENT_DOMAIN_NAME } from "../../src/legalBody/statement";
 import { CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1 } from "../../src/legalBody/texts/adoptionStatement";
 import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
-import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
+import { CHARTER_LEGAL_TEXTS, adoptionStatementOfVersion } from "../../src/legalBody/texts/sets";
 import {
+  addAdoptionAgentIdColumn,
+  addAdoptionAgentKeyColumn,
+  addAdoptionAmendmentDelayColumn,
+  addAdoptionImplementationColumn,
   addAdoptionNoticeColumn,
+  addAdoptionStartVersionColumn,
   addAdoptionStatementColumn,
   migrate,
   openDatabase,
@@ -54,15 +73,18 @@ import {
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import {
   type AgreementAdoption,
+  type NewAgreementAdoption,
   SqliteLegalBodyAdoptionRepository,
 } from "../../src/persistence/legalBodyAdoptionRepository";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
+import { parseSqliteUtc } from "../../src/util/sqliteTime";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
+  ANVIL_ACCOUNT_4,
   CHAIN_ID,
   FACTORY,
   type Signer,
@@ -70,16 +92,26 @@ import {
 } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
+  AGENT_WALLET,
+  type FakeLinkChainMembers,
   H,
+  LINK_HEAD,
   type LegalBodyStores,
   OTHER_FACTORY,
   PLACEHOLDER_ADOPTION_SIGNATURE,
+  START_VERSION,
+  TEST_ADOPTION_WORDS,
+  TransportFailure,
   adoptFor,
   approvedCharterTexts,
+  asChainPort,
   customerCompany,
+  fakeLinkChainMembers,
   grantSafetyDepsOf,
+  headFollowing,
   legalBodyOrderDeps,
   legalTextsWithStatus,
+  noChain,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
 import { clearScreening } from "../helpers/screeningFixtures";
@@ -108,6 +140,14 @@ const stranger = ANVIL_ACCOUNT_3;
 /** The server's clock in these tests, in unix seconds, and the adoption's greatest age. */
 const NOW = 1_800_000_000;
 const MAX_AGE = 600;
+/** The implementation of the version a body starts on, in the factory's form: a made-up address. */
+const IMPLEMENTATION = getAddress("0x00000000000000000000000000000000000b0d12");
+
+/** The columns of `agreement_adoptions` on `handle`, in their order. */
+const columnsOf = (handle: Database.Database) =>
+  (handle.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).map(
+    (c) => c.name,
+  );
 
 let db: Database.Database;
 let s: LegalBodyStores;
@@ -137,6 +177,19 @@ function draft(): LegalBodyRecord {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   return rowOf(createOrder(legalBodyOrderDeps(s), guardian.address, { companyId }).id);
+}
+
+/** A draft of the guardian on the Charter pair, with fixture `A`, for a company declared under the
+ *  pair's declaration, placed through the order door. */
+function charterOrder(): LegalBodyRecord {
+  const companyId = customerCompany(s, guardian.address, {
+    filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+    wordingVersion: "2026-11-draft-3",
+  });
+  const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 });
+  return rowOf(
+    createOrder(orderDoor, guardian.address, { companyId, grant: structuredClone(A) }).id,
+  );
 }
 
 /** The text id and version the order's stored agreement was frozen with. */
@@ -392,14 +445,34 @@ describe("the message names the text the order was frozen with (Ruling 1)", () =
 });
 
 describe("the adoption door's write", () => {
+  /** The doors' clock, two seconds after the real time a draft is stamped with, and the fake chain
+   *  whose head follows it. */
+  let clock: number;
+  let chain: FakeLinkChainMembers;
+  beforeEach(() => {
+    clock = Date.now() + 2_000;
+    chain = fakeLinkChainMembers();
+    chain.head.mockImplementation(headFollowing(() => clock));
+  });
+  /** The doors of a sandbox deployment on the Charter pair, on that clock and chain. */
+  const doors = (over: Partial<LegalBodyOrderDeps> = {}) =>
+    legalBodyOrderDeps(s, {
+      texts: CHARTER_LEGAL_TEXTS,
+      chain: asChainPort(chain),
+      now: () => clock,
+      ...over,
+    });
+
   test("a draft abandoned between the check of the signature and the write is refused order_closed by the read under the lock, and no row is written", async () => {
-    const row = draft();
-    const served = adoptionMessage(legalBodyOrderDeps(s), guardian.address, row.legalBodyId);
+    const row = charterOrder();
+    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     // The adoption's one transaction is its write: the draft is abandoned just before it opens,
     // after the signature was checked against the draft as it stood.
     let abandoned = false;
-    const deps = legalBodyOrderDeps(s, {
+    const deps = doors({
       transaction: (fn) => {
         if (!abandoned) {
           abandoned = true;
@@ -412,6 +485,7 @@ describe("the adoption door's write", () => {
     let caught: unknown;
     try {
       await adoptAgreement(deps, guardian.address, row.legalBodyId, {
+        agentId: "42",
         issuedAt: served.issuedAt,
         signature,
       });
@@ -429,16 +503,684 @@ describe("the adoption door's write", () => {
   });
 
   test("the same adoption, with nothing in between, is stored", async () => {
-    const row = draft();
-    const served = adoptionMessage(legalBodyOrderDeps(s), guardian.address, row.legalBodyId);
+    const row = charterOrder();
+    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    const { adoptedAt } = await adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+      issuedAt: served.issuedAt,
+      signature,
+    });
+    expect(s.adoptions.find(row.legalBodyId)?.adoptedAt).toBe(adoptedAt);
+  });
+});
+
+describe("the adoption doors serve the factory's form, for one agent and its key", () => {
+  /** The words of adoption of the Charter pair's text. */
+  const WORDS = CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1;
+  /** A later version's implementation, as a fake factory lists it: a made-up address. */
+  const LATER_IMPLEMENTATION = getAddress("0x00000000000000000000000000000000000c0de3");
+  const SEVEN_DAYS = 604_800n;
+
+  /** The doors' clock, two seconds after the real time a draft is stamped with, so that a head
+   *  that follows it is never before the second the draft was placed; each test moves it. */
+  let clock: number;
+  let chain: FakeLinkChainMembers;
+  beforeEach(() => {
+    clock = Date.now() + 2_000;
+    chain = fakeLinkChainMembers();
+    chain.head.mockImplementation(headFollowing(() => clock));
+  });
+  const seconds = () => Math.floor(clock / 1000);
+
+  /** The doors of a sandbox deployment on the Charter pair, on this test's clock and fake chain. */
+  const doors = (over: Partial<LegalBodyOrderDeps> = {}) =>
+    legalBodyOrderDeps(s, {
+      texts: CHARTER_LEGAL_TEXTS,
+      chain: asChainPort(chain),
+      now: () => clock,
+      ...over,
+    });
+
+  /** The factory's adoption of `row`: by default for agent 42, the wallet the fake registry
+   *  names, version 1 and its implementation, at this test's second. */
+  const factoryFormOf = (row: LegalBodyRecord, p: Partial<FactoryAdoptionMessage> = {}) =>
+    buildFactoryAdoption(row, {
+      statement: WORDS,
+      agentId: 42n,
+      agentKey: AGENT_WALLET,
+      version: START_VERSION.version,
+      implementation: START_VERSION.implementation,
+      issuedAt: BigInt(seconds()),
+      ...p,
+    });
+
+  /** What the acting door is posted for `message`: its agent and time, and the guardian's
+   *  signature of its wire form, as a wallet signs it. */
+  async function postedFor(message: FactoryAdoptionMessage, signer: Signer = guardian) {
+    const wire = factoryAdoptionTypedDataWire(CHAIN_ID, FACTORY, message);
+    return {
+      agentId: message.agentId.toString(),
+      issuedAt: message.issuedAt.toString(),
+      signature: (await signer.signTypedData(asReceived(wire))) as Hex,
+    };
+  }
+
+  async function refusedAs(run: () => unknown, code: string, status: number): Promise<void> {
+    let caught: unknown;
+    try {
+      await run();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught, `expected the refusal ${code}`).toBeInstanceOf(ApiError);
+    const err = caught as ApiError;
+    expect({ code: err.code, status: err.status, message: err.message }).toEqual({
+      code,
+      status,
+      message: LEGAL_BODY_SENTENCES[code],
+    });
+  }
+
+  /** Both doors on `row`, each refused with `code`: the message door posted `agentId`, the acting
+   *  door the same with a signature of the message of agent 42 issued now. Nothing is stored. */
+  async function bothRefuse(
+    d: LegalBodyOrderDeps,
+    row: LegalBodyRecord,
+    agentId: unknown,
+    code: string,
+    status: number,
+  ): Promise<void> {
+    await refusedAs(
+      () => adoptionMessage(d, guardian.address, row.legalBodyId, { agentId }),
+      code,
+      status,
+    );
+    const posted = { ...(await postedFor(factoryFormOf(row))), agentId };
+    await refusedAs(
+      () => adoptAgreement(d, guardian.address, row.legalBodyId, posted),
+      code,
+      status,
+    );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+  }
+
+  /** How many times the fake chain was read. */
+  const chainReads = () =>
+    Object.values(chain).reduce<number>(
+      (n, m) => n + (vi.isMockFunction(m) ? m.mock.calls.length : 0),
+      0,
+    );
+
+  /** Every row of every table, to show what a call wrote. */
+  function everyTable(): Record<string, unknown[]> {
+    const names = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all() as { name: string }[];
+    return Object.fromEntries(
+      names.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
+    );
+  }
+
+  test("rule 1 comes first, as before: an abandoned order is 409 order_closed, and one whose grant's last day has begun 409 grant_ends_too_soon, at both doors with no agentId, and the chain is not read", async () => {
+    const closed = charterOrder();
+    expect(s.repo.abandon(closed.legalBodyId, "tenant_request", "tenant")).toBe(true);
+    await bothRefuse(doors(), closed, undefined, "order_closed", 409);
+
+    const lastDay = utcDay(Date.now() + 24 * 60 * 60 * 1000);
+    const companyId = customerCompany(s, guardian.address, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+      wordingVersion: "2026-11-draft-3",
+    });
+    const ending = rowOf(
+      createOrder(
+        legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 }),
+        guardian.address,
+        { companyId, grant: { ...structuredClone(A), endsOn: lastDay } },
+      ).id,
+    );
+    clock = Date.parse(`${lastDay}T00:00:00Z`);
+    await bothRefuse(doors(), ending, undefined, "grant_ends_too_soon", 409);
+    expect(chainReads()).toBe(0);
+  });
+
+  test("the message door serves the factory's LegalBodyAdoption: the words, the agent posted and the wallet the registry names for it, the order's guardian, delay and agreement, the start version and its implementation as the factory lists them at the head, and the head's time; a wallet signing it as it arrives signs factoryAdoptionDigest of the same values", async () => {
+    const row = charterOrder();
+    // A later start version, old enough: the message names the version and implementation the
+    // read answered, never a constant.
+    chain.startVersion.mockResolvedValue({
+      version: 3n,
+      implementation: LATER_IMPLEMENTATION,
+      publishedAt: BigInt(seconds()) - SEVEN_DAYS,
+      withdrawn: false,
+    });
+    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
+    const message = factoryFormOf(row, { version: 3n, implementation: LATER_IMPLEMENTATION });
+    expect(served).toStrictEqual({
+      typedData: factoryAdoptionTypedDataWire(CHAIN_ID, FACTORY, message),
+      issuedAt: String(seconds()),
+    });
+    expect(served.typedData.domain).toEqual({
+      name: "Novi LegalBodyFactory",
+      version: "1",
+      chainId: CHAIN_ID,
+      verifyingContract: FACTORY,
+    });
+    expect(served.typedData.primaryType).toBe("LegalBodyAdoption");
+    expect(served.typedData.message).toStrictEqual({
+      statement: WORDS,
+      agentId: "42",
+      agentKey: AGENT_WALLET,
+      guardian: getAddress(guardian.address),
+      amendmentDelay: String(row.amendmentDelay),
+      operatingAgreementHash: row.oaManifestHash,
+      version: "3",
+      implementation: LATER_IMPLEMENTATION,
+      issuedAt: String(seconds()),
+    });
+    expect(JSON.parse(JSON.stringify(served))).toEqual(served);
+    const digest = factoryAdoptionDigest(CHAIN_ID, FACTORY, message);
+    expect(hashTypedData(asReceived(served.typedData))).toBe(digest);
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    expect(await recoverAddress({ hash: digest, signature })).toBe(getAddress(guardian.address));
+
+    // One head, then the identity's owner, the agent's wallet and the start version at its block.
+    expect(chain.head).toHaveBeenCalledTimes(1);
+    expect(chain.identityOwner.mock.calls).toEqual([[42n, LINK_HEAD.number]]);
+    expect(chain.agentWallet.mock.calls).toEqual([[42n, LINK_HEAD.number]]);
+    expect(chain.startVersion.mock.calls).toEqual([[LINK_HEAD.number]]);
+
+    // The largest agentId a uint256 holds is served too.
+    const max = (2n ** 256n - 1n).toString();
+    const big = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: max,
+    });
+    expect(big.typedData.message.agentId).toBe(max);
+  });
+
+  test("issuedAt is the head block's timestamp, not the server's clock, and the acting door takes the message so dated", async () => {
+    const row = charterOrder();
+    // The server's clock forty seconds after the order was placed; the head thirty behind it.
+    const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
+    clock = (placedAt + 40) * 1000;
+    const headTime = placedAt + 10;
+    chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(headTime) });
+    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
+    expect(served.issuedAt).toBe(String(headTime));
+    expect(served.issuedAt).not.toBe(String(seconds()));
+    expect(served.typedData.message.issuedAt).toBe(String(headTime));
+
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await expect(
+      adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+        agentId: "42",
+        issuedAt: served.issuedAt,
+        signature,
+      }),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(s.adoptions.find(row.legalBodyId)).toMatchObject({
+      issuedAt: headTime,
+      adoptedAt: seconds(),
+    });
+  });
+
+  test("an agentId that is not a uint256 in canonical decimal is a 400 invalid_agent_id at both doors, before the chain is read", async () => {
+    const row = charterOrder();
+    for (const agentId of [
+      "042",
+      "-1",
+      "+1",
+      "1e3",
+      "",
+      " 42",
+      "0x2a",
+      "1".repeat(79),
+      (2n ** 256n).toString(),
+      42,
+      null,
+      undefined,
+    ])
+      await bothRefuse(doors(), row, agentId, "invalid_agent_id", 400);
+    expect(chainReads()).toBe(0);
+  });
+
+  test("the message door takes a token from the tenant's bucket and the doors' budget just before it reads the chain, as the link message door does: a call beyond the limit is a 429 rate_limited, with nothing read from the chain and nothing written", async () => {
+    const row = charterOrder();
+    // Two tokens in the tenant's bucket: two messages are served, the third is refused.
+    let left = 2;
+    const tenantAsks: string[] = [];
+    const twoTokens = (tenantId: string) => {
+      tenantAsks.push(tenantId);
+      return { take: () => left-- > 0 };
+    };
+    const d = doors({ tenantBucket: twoTokens });
+    await adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" });
+    await adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" });
+    expect(tenantAsks).toEqual([guardian.address, guardian.address]);
+    const reads = chainReads();
+    const before = everyTable();
+    await refusedAs(
+      () => adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" }),
+      "rate_limited",
+      429,
+    );
+    expect(chainReads()).toBe(reads);
+    expect(everyTable()).toEqual(before);
+
+    // The doors' budget, which every tenant shares, the same way; asked only once the tenant's
+    // bucket gave a token.
+    const empty = { take: () => false };
+    await refusedAs(
+      () =>
+        adoptionMessage(doors({ doorBudget: empty }), guardian.address, row.legalBodyId, {
+          agentId: "42",
+        }),
+      "rate_limited",
+      429,
+    );
+    expect(chainReads()).toBe(reads);
+    expect(everyTable()).toEqual(before);
+
+    // The answers before the chain is read cost no token: an agentId of the wrong shape is its
+    // own 400 with both empty.
+    await refusedAs(
+      () =>
+        adoptionMessage(
+          doors({ tenantBucket: () => empty, doorBudget: empty }),
+          guardian.address,
+          row.legalBodyId,
+          { agentId: "042" },
+        ),
+      "invalid_agent_id",
+      400,
+    );
+    expect(chainReads()).toBe(reads);
+  });
+
+  test("an identity the registry does not know is a 422 identity_not_found at both doors, the status the link message door answers it with: its wallet and the start version are not read", async () => {
+    const row = charterOrder();
+    chain.identityOwner.mockResolvedValue(undefined);
+    await bothRefuse(doors(), row, "42", "identity_not_found", 422);
+    expect(chain.identityOwner.mock.calls).toEqual([
+      [42n, LINK_HEAD.number],
+      [42n, LINK_HEAD.number],
+    ]);
+    expect(chain.agentWallet).not.toHaveBeenCalled();
+    expect(chain.startVersion).not.toHaveBeenCalled();
+  });
+
+  test("a chain read that fails, whichever it is, is the 503 chain_unavailable at both doors, and its line names the stage and never the node", async () => {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    const row = charterOrder();
+    for (const read of ["head", "identityOwner", "agentWallet", "startVersion"] as const) {
+      chain[read].mockRejectedValue(new TransportFailure());
+      await bothRefuse(doors(), row, "42", "chain_unavailable", 503);
+      chain[read].mockReset();
+      chain.head.mockImplementation(headFollowing(() => clock));
+      chain.identityOwner.mockResolvedValue(ANVIL_ACCOUNT_4.address);
+      chain.agentWallet.mockResolvedValue(AGENT_WALLET);
+      chain.startVersion.mockResolvedValue({ ...START_VERSION });
+    }
+    const stages = lines
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.opslog === "legal_body_chain_unavailable")
+      .map((entry) => entry.stage);
+    expect(stages).toEqual([
+      "head",
+      "head",
+      "identity_owner",
+      "identity_owner",
+      "agent_wallet",
+      "agent_wallet",
+      "start_version",
+      "start_version",
+    ]);
+    for (const line of lines) expect(line).not.toContain("rpc.example");
+    log.mockRestore();
+  });
+
+  test("the message door serves no message its acting door would refuse for its time: a head one second before the order was placed, more than a minute ahead of the server's clock, or older than the deployment's window is the chain fault, 503 chain_unavailable, its line naming the stage head_time, and nothing more is read or written; at each bound the message is served", async () => {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    const row = charterOrder();
+    const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
+    const MAX_AGE_SECONDS = 600;
+    const headAt = (timestamp: number) =>
+      chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(timestamp) });
+    const serve = () =>
+      adoptionMessage(
+        doors({ adoptionMaxAgeSeconds: MAX_AGE_SECONDS }),
+        guardian.address,
+        row.legalBodyId,
+        {
+          agentId: "42",
+        },
+      );
+    const before = everyTable();
+
+    // Five seconds after the order was placed: a head before its second, or past a minute ahead.
+    clock = (placedAt + 5) * 1000;
+    for (const refusedAt of [placedAt - 1, seconds() + 61]) {
+      headAt(refusedAt);
+      await refusedAs(serve, "chain_unavailable", 503);
+    }
+    for (const servedAt of [placedAt, seconds() + 60]) {
+      headAt(servedAt);
+      expect((await serve()).issuedAt).toBe(String(servedAt));
+    }
+    // Long enough after it that the window's start is after the order's second.
+    clock = (placedAt + MAX_AGE_SECONDS + 100) * 1000;
+    headAt(seconds() - MAX_AGE_SECONDS - 1);
+    await refusedAs(serve, "chain_unavailable", 503);
+    headAt(seconds() - MAX_AGE_SECONDS);
+    expect((await serve()).issuedAt).toBe(String(seconds() - MAX_AGE_SECONDS));
+
+    const faults = lines
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.opslog === "legal_body_chain_unavailable");
+    expect(faults.map((entry) => entry.stage)).toEqual(["head_time", "head_time", "head_time"]);
+    for (const entry of faults)
+      expect(Object.keys(entry).sort()).toEqual([
+        "at",
+        "errorName",
+        "level",
+        "opslog",
+        "orderId",
+        "stage",
+      ]);
+    // The three refused read the head only; the three served read on.
+    expect(chain.head).toHaveBeenCalledTimes(6);
+    expect(chain.identityOwner).toHaveBeenCalledTimes(3);
+    expect(everyTable()).toEqual(before);
+    log.mockRestore();
+  });
+
+  test("a message served with the head at the second the order was placed is taken by the acting door as it was signed", async () => {
+    const row = charterOrder();
+    const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
+    clock = (placedAt + 5) * 1000;
+    chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(placedAt) });
+    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
+    expect(served.issuedAt).toBe(String(placedAt));
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await expect(
+      adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+        agentId: "42",
+        issuedAt: served.issuedAt,
+        signature,
+      }),
+    ).resolves.toEqual({ adoptedAt: placedAt + 5 });
+    expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(placedAt);
+  });
+
+  test("an agent with no wallet of its own, none or the guardian's, is a 409 agent_wallet_required at both doors", async () => {
+    const row = charterOrder();
+    for (const wallet of [
+      zeroAddress,
+      getAddress(guardian.address),
+      guardian.address.toLowerCase() as Address,
+    ]) {
+      chain.agentWallet.mockResolvedValue(wallet);
+      await bothRefuse(doors(), row, "42", "agent_wallet_required", 409);
+    }
+  });
+
+  test("a start version withdrawn, or other than 1 and younger than seven days at the head's time, is a 409 start_version_not_offered at both doors; version 1 at any age, and a later one from its seventh day to the second, are offered", async () => {
+    const row = charterOrder();
+    const at = () => BigInt(seconds());
+    for (const start of [
+      { ...START_VERSION, withdrawn: true },
+      { ...START_VERSION, version: 2n, publishedAt: at() - SEVEN_DAYS, withdrawn: true },
+      { ...START_VERSION, version: 2n, publishedAt: at() - SEVEN_DAYS + 1n },
+      { ...START_VERSION, version: 2n, publishedAt: at() },
+    ]) {
+      chain.startVersion.mockResolvedValue(start);
+      await bothRefuse(doors(), row, "42", "start_version_not_offered", 409);
+    }
+    for (const start of [
+      { ...START_VERSION, publishedAt: at() },
+      { ...START_VERSION, version: 2n, publishedAt: at() - SEVEN_DAYS },
+    ]) {
+      chain.startVersion.mockResolvedValue(start);
+      const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+        agentId: "42",
+      });
+      expect(served.typedData.message.version).toBe(start.version.toString());
+    }
+    // Offered at the acting door too: stored with that version.
+    await expect(
+      adoptAgreement(
+        doors(),
+        guardian.address,
+        row.legalBodyId,
+        await postedFor(factoryFormOf(row, { version: 2n })),
+      ),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(s.adoptions.find(row.legalBodyId)?.factory?.startVersion).toBe(2);
+  });
+
+  test("a text with no words of adoption, the October pair's, is adopted at neither door: an Error, not a refusal, once the chain is read, and nothing is written", async () => {
+    const row = draft();
+    const october = doors({ texts: legalTextsWithStatus({}) });
+    const before = everyTable();
+    for (const run of [
+      () => adoptionMessage(october, guardian.address, row.legalBodyId, { agentId: "42" }),
+      async () =>
+        adoptAgreement(october, guardian.address, row.legalBodyId, {
+          agentId: "42",
+          issuedAt: String(seconds()),
+          signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+        }),
+    ]) {
+      let caught: unknown;
+      try {
+        await run();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(ApiError);
+      expect((caught as Error).message).toMatch(/no words of adoption/);
+    }
+    // Rules 3 to 5 came first.
+    expect(chain.startVersion).toHaveBeenCalledTimes(2);
+    expect(everyTable()).toEqual(before);
+  });
+
+  test("a draft already adopted is served the message for the agent it was adopted with; another agentId is a 409 agent_differs_from_adoption, and the acting door answers its stored time", async () => {
+    const row = charterOrder();
     const { adoptedAt } = await adoptAgreement(
-      legalBodyOrderDeps(s),
+      doors(),
       guardian.address,
       row.legalBodyId,
-      { issuedAt: served.issuedAt, signature },
+      await postedFor(factoryFormOf(row)),
     );
-    expect(s.adoptions.find(row.legalBodyId)?.adoptedAt).toBe(adoptedAt);
+    clock += 60_000;
+    const again = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
+    expect(again.typedData.message).toMatchObject({ agentId: "42", agentKey: AGENT_WALLET });
+    const before = everyTable();
+    const reads = chainReads();
+    await refusedAs(
+      () => adoptionMessage(doors(), guardian.address, row.legalBodyId, { agentId: "43" }),
+      "agent_differs_from_adoption",
+      409,
+    );
+    // Refused before the chain is read, and nothing is written.
+    expect(chainReads()).toBe(reads);
+    expect(everyTable()).toEqual(before);
+    await expect(
+      adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+        ...(await postedFor(factoryFormOf(row, { agentId: 43n }))),
+      }),
+    ).resolves.toEqual({ adoptedAt });
+  });
+
+  test("the acting door stores the row in the factory's form: the words, the five fields the factory signs beyond the earlier forms (the order's amendment delay among them), the digest it computes, and the signature in the one form its check takes", async () => {
+    const row = charterOrder();
+    chain.startVersion.mockResolvedValue({
+      version: 3n,
+      implementation: LATER_IMPLEMENTATION,
+      publishedAt: BigInt(seconds()) - SEVEN_DAYS,
+      withdrawn: false,
+    });
+    const message = factoryFormOf(row, { version: 3n, implementation: LATER_IMPLEMENTATION });
+    const posted = await postedFor(message);
+    // The same signature with a v of 0 or 1, as some wallets write it: stored as 27 or 28.
+    const v = Number.parseInt(posted.signature.slice(-2), 16);
+    const lowV = `${posted.signature.slice(0, -2)}0${v - 27}` as Hex;
+    const answer = await adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+      ...posted,
+      signature: lowV,
+    });
+    expect(answer).toEqual({ adoptedAt: seconds() });
+    const { textId, textVersion } = frozenOf(row);
+    const stored = s.adoptions.find(row.legalBodyId);
+    expect(stored).toMatchObject({
+      legalBodyId: row.legalBodyId,
+      manifestHash: row.oaManifestHash,
+      textId,
+      textVersion,
+      guardian: getAddress(guardian.address),
+      issuedAt: seconds(),
+      signature: posted.signature.toLowerCase(),
+      digest: factoryAdoptionDigest(CHAIN_ID, FACTORY, message),
+      adoptedAt: seconds(),
+      statement: WORDS,
+      guardianNoticeVersion: null,
+      factory: {
+        agentId: "42",
+        agentKey: AGENT_WALLET,
+        startVersion: 3,
+        implementation: LATER_IMPLEMENTATION,
+        // The delay the guardian signed: the order's, as the message carries it.
+        amendmentDelay: row.amendmentDelay,
+      },
+    });
+    expect(message.amendmentDelay).toBe(BigInt(row.amendmentDelay));
+    if (stored === undefined) throw new Error("no adoption stored");
+    // Checked again from the row alone.
+    expect(await storedAdoptionChecks(stored, { chainId: CHAIN_ID, factory: FACTORY })).toBe(true);
+    expect(
+      s.repo.listEvents(row.legalBodyId).filter((e) => e.kind === "agreement_adopted"),
+    ).toEqual([expect.objectContaining({ detail: { digest: stored.digest } })]);
+  });
+
+  test("the acting door builds the message from the chain at its own head: a signature of a message for another key, version or implementation than the registry and the factory name is a 400 adoption_not_valid", async () => {
+    const row = charterOrder();
+    for (const other of [
+      { agentKey: getAddress(stranger.address) },
+      { version: 2n },
+      { implementation: LATER_IMPLEMENTATION },
+      { statement: `${WORDS} ` },
+    ])
+      await refused(
+        async () =>
+          adoptAgreement(
+            doors(),
+            guardian.address,
+            row.legalBodyId,
+            await postedFor(factoryFormOf(row, other)),
+          ),
+        "adoption_not_valid",
+      );
+    // A message for agent 43, posted as agent 42's.
+    await refused(
+      async () =>
+        adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+          ...(await postedFor(factoryFormOf(row, { agentId: 43n }))),
+          agentId: "42",
+        }),
+      "adoption_not_valid",
+    );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+  });
+
+  test("the acting door holds the message to the order: an issuedAt before the second the order was placed is a 400 adoption_stale, and that second is taken", async () => {
+    const row = charterOrder();
+    const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
+    clock = (placedAt + 5) * 1000;
+    await refused(
+      async () =>
+        adoptAgreement(
+          doors(),
+          guardian.address,
+          row.legalBodyId,
+          await postedFor(factoryFormOf(row, { issuedAt: BigInt(placedAt - 1) })),
+        ),
+      "adoption_stale",
+    );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+    await expect(
+      adoptAgreement(
+        doors(),
+        guardian.address,
+        row.legalBodyId,
+        await postedFor(factoryFormOf(row, { issuedAt: BigInt(placedAt) })),
+      ),
+    ).resolves.toEqual({ adoptedAt: placedAt + 5 });
+  });
+
+  test("the acting door keeps the checks verifyAdoption made itself: an issuedAt that is not a whole number of seconds in canonical decimal is a 400 adoption_not_valid, before the chain is read", async () => {
+    const row = charterOrder();
+    const { signature } = await postedFor(factoryFormOf(row));
+    for (const issuedAt of ["x", "", "01", " 1", "1.5", seconds(), null, undefined])
+      await refused(
+        () =>
+          adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+            agentId: "42",
+            issuedAt,
+            signature,
+          }),
+        "adoption_not_valid",
+      );
+    expect(chainReads()).toBe(0);
+  });
+
+  test("an order already adopted is answered its stored time by the acting door before anything is read: no agentId, no time, no signature, no chain", async () => {
+    const row = charterOrder();
+    const adoptedAt = adoptFor(s, row, clock);
+    await expect(
+      adoptAgreement(doors({ chain: noChain }), guardian.address, row.legalBodyId, {}),
+    ).resolves.toEqual({ adoptedAt });
+  });
+
+  test("the message door writes nothing but the grant notice, as before", async () => {
+    const quiet = charterOrder();
+    const before = everyTable();
+    await adoptionMessage(doors(), guardian.address, quiet.legalBodyId, { agentId: "42" });
+    expect(everyTable()).toEqual(before);
+
+    // With an email system and a recorded address: the notice is queued, and nothing else.
+    const outbox = new SqliteEmailOutbox(db, { now: () => clock });
+    new SqliteGuardianEmailRepository(db).record(
+      guardian.address,
+      "guardian.one@example.test",
+      seconds(),
+    );
+    const row = charterOrder();
+    const queued = doors({ grantSafety: grantSafetyDepsOf(db, outbox) });
+    const ahead = everyTable();
+    await adoptionMessage(queued, guardian.address, row.legalBodyId, { agentId: "42" });
+    const after = everyTable();
+    const changed = Object.keys(after).filter(
+      (name) => JSON.stringify(after[name]) !== JSON.stringify(ahead[name]),
+    );
+    expect(changed.sort()).toEqual(["email_outbox", "grant_notice_links"]);
   });
 });
 
@@ -456,7 +1198,8 @@ describe("the stored adoption is written once", () => {
 
     if (stored === undefined) throw new Error("no adoption");
     const { createdAt: _, ...fresh } = stored;
-    expect(() => s.adoptions.insert(fresh)).toThrow();
+    // The row as read: its delay is the one written, so it is a row the repository takes.
+    expect(() => s.adoptions.insert(fresh as NewAgreementAdoption)).toThrow();
     expect(() =>
       db.prepare("UPDATE agreement_adoptions SET adopted_at = adopted_at + 1").run(),
     ).toThrow(/written once/);
@@ -489,6 +1232,7 @@ describe("the stored adoption is written once", () => {
       digest: `0x${"d".repeat(64)}` as Hex,
       adoptedAt: NOW,
       statement: null,
+      factory: null,
     };
     for (const bad of [
       { signature: "0x01" as Hex },
@@ -502,12 +1246,13 @@ describe("the stored adoption is written once", () => {
       expect(() => s.adoptions.insert({ ...valid, ...bad }), JSON.stringify(bad)).toThrow(
         LegalBodyInputError,
       );
-    // The words are null, or 1 to 2,000 characters of text.
-    for (const statement of ["", "x".repeat(2001)]) {
+    // The words are null, or 1 to 2,048 bytes of text in UTF-8, the factory's own limit: 1,025
+    // two-byte letters are refused, though they are far fewer than 2,048 characters.
+    for (const statement of ["", `${"é".repeat(1024)}x`, "x".repeat(2049)]) {
       const insert = () => s.adoptions.insert({ ...valid, statement });
       expect(insert, `${statement.length} characters`).toThrow(LegalBodyInputError);
       expect(insert, `${statement.length} characters`).toThrow(
-        "statement must be null or 1 to 2000 characters of text",
+        "statement must be null or 1 to 2048 bytes of text in UTF-8",
       );
     }
     // An order that does not exist holds no adoption.
@@ -521,7 +1266,7 @@ describe("the stored adoption is written once", () => {
     expect(() =>
       db
         .prepare(
-          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL)",
+          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
         )
         .run(draft().legalBodyId, H("a"), guardian.address, H("b")),
     ).toThrow(/CHECK/);
@@ -583,9 +1328,22 @@ describe("the adoption in words", () => {
       "0xbf35d8d0713fa4e2d15846a4c9117ec812bd1fc0619c1a89d877943cf88ba8ec27de913b48b96788e1caf40c5b802429fa378e720b8521bd24d765ac883348fb1b",
   } as const;
 
-  /** The order deps of a sandbox deployment that serves the Charter pair. */
+  /** The order deps of a sandbox deployment that serves the Charter pair, on a clock two seconds
+   *  after the real time a draft is stamped with and a fake chain whose head follows it. */
+  let clock: number;
+  let chain: FakeLinkChainMembers;
+  beforeEach(() => {
+    clock = Date.now() + 2_000;
+    chain = fakeLinkChainMembers();
+    chain.head.mockImplementation(headFollowing(() => clock));
+  });
   const charterDeps = (over: Partial<LegalBodyOrderDeps> = {}) =>
-    legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, ...over });
+    legalBodyOrderDeps(s, {
+      texts: CHARTER_LEGAL_TEXTS,
+      chain: asChainPort(chain),
+      now: () => clock,
+      ...over,
+    });
 
   /** A draft of the guardian on the Charter pair, with fixture `A`, for a company declared under
    *  the pair's declaration. */
@@ -599,22 +1357,42 @@ describe("the adoption in words", () => {
     );
   }
 
-  /** The order's adoption through both doors, the served typed data signed as it arrives: the
-   *  stored row. */
-  async function adoptedThroughTheDoors(
-    row: LegalBodyRecord,
-    deps: LegalBodyOrderDeps,
-  ): Promise<AgreementAdoption> {
-    const served = adoptionMessage(deps, guardian.address, row.legalBodyId);
-    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    const answer = await adoptAgreement(deps, guardian.address, row.legalBodyId, {
-      issuedAt: served.issuedAt,
+  /** The order's adoption in the earlier form its text chooses (words then six fields, or the six
+   *  alone), signed by the guardian as a wallet signs its wire form, checked by `verifyAdoption` and
+   *  recorded as the doors recorded one before they served the factory's form: the stored row. */
+  async function adoptedInAnEarlierForm(row: LegalBodyRecord): Promise<AgreementAdoption> {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const { message, signature } = await signed(row, BigInt(nowSec));
+    const { digest } = await verifyAdoption({
+      chainId: CHAIN_ID,
+      factory: FACTORY,
+      tenantId: guardian.address,
+      order: row,
+      terms: frozenOf(row),
+      issuedAt: String(nowSec),
       signature,
+      nowSec,
+      maxAgeSec: MAX_AGE,
     });
-    expect(answer).toEqual({ adoptedAt: expect.any(Number) });
+    const adoptedAt = recordAdoption(
+      { repo: s.repo, adoptions: s.adoptions, transaction: (fn) => s.repo.transaction(fn) },
+      {
+        legalBodyId: row.legalBodyId,
+        manifestHash: message.manifestHash,
+        textId: message.textId,
+        textVersion: message.textVersion,
+        guardian: message.guardian,
+        issuedAt: nowSec,
+        signature: signature.toLowerCase() as Hex,
+        digest,
+        adoptedAt: nowSec,
+        statement: message.statement,
+        factory: null,
+      },
+    );
     const stored = s.adoptions.find(row.legalBodyId);
     if (stored === undefined) throw new Error(`order ${row.legalBodyId}: no adoption stored`);
-    expect(stored.adoptedAt).toBe(answer.adoptedAt);
+    expect(stored.adoptedAt).toBe(adoptedAt);
     return stored;
   }
 
@@ -644,10 +1422,19 @@ describe("the adoption in words", () => {
     );
   });
 
-  test("the form follows the text the order was frozen with", () => {
+  test("the earlier form follows the text the order was frozen with, and the doors serve neither earlier form: on the Charter they serve the factory's, with the same words", async () => {
     const row = charterDraft();
     expect(buildAdoptionMessage(row, frozenOf(row), 1n).statement).toBe(SENTENCE);
-    const { typedData } = adoptionMessage(charterDeps(), guardian.address, row.legalBodyId);
+    const served = await adoptionMessage(charterDeps(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
+    expect(served.typedData.primaryType).toBe("LegalBodyAdoption");
+    expect(served.typedData.message.statement).toBe(SENTENCE);
+    const typedData = adoptionTypedDataWire(
+      CHAIN_ID,
+      FACTORY,
+      buildAdoptionMessage(row, frozenOf(row), 1n),
+    );
     expect(typedData.primaryType).toBe("LegalBodyCharterAdoption");
     if (typedData.primaryType !== "LegalBodyCharterAdoption") throw new Error("not in words");
     expect(typedData.types.LegalBodyCharterAdoption).toEqual(CHARTER_ADOPTION_FIELDS);
@@ -664,8 +1451,12 @@ describe("the adoption in words", () => {
     // On the October pair: no words, and the typed data of the six fields, key for key.
     const october = draft();
     expect(buildAdoptionMessage(october, frozenOf(october), 1n).statement).toBeNull();
-    const served = adoptionMessage(legalBodyOrderDeps(s), guardian.address, october.legalBodyId);
-    expect(served.typedData).toStrictEqual({
+    const six = adoptionTypedDataWire(
+      CHAIN_ID,
+      FACTORY,
+      buildAdoptionMessage(october, frozenOf(october), BigInt(NOW)),
+    );
+    expect(six).toStrictEqual({
       domain: {
         name: ADOPTION_DOMAIN_NAME,
         version: ADOPTION_DOMAIN_VERSION,
@@ -688,28 +1479,32 @@ describe("the adoption in words", () => {
         textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
         textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
         guardian: getAddress(guardian.address),
-        issuedAt: served.issuedAt,
+        issuedAt: String(NOW),
       },
     });
-    expect(Object.keys(served.typedData)).toEqual(["domain", "types", "primaryType", "message"]);
-    expect(Object.keys(served.typedData.types)).toEqual([
-      "EIP712Domain",
-      "OperatingAgreementAdoption",
-    ]);
-    expect(Object.keys(served.typedData.message)).toEqual(SIX_KEYS);
+    expect(Object.keys(six)).toEqual(["domain", "types", "primaryType", "message"]);
+    expect(Object.keys(six.types)).toEqual(["EIP712Domain", "OperatingAgreementAdoption"]);
+    expect(Object.keys(six.message)).toEqual(SIX_KEYS);
   });
 
-  test("a round trip in words", async () => {
+  test("a round trip in words, in the factory's form: the doors serve, the guardian signs as served, and the row holds the words and checks again", async () => {
     const row = charterDraft();
-    const stored = await adoptedThroughTheDoors(row, charterDeps());
+    const served = await adoptionMessage(charterDeps(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+    });
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await adoptAgreement(charterDeps(), guardian.address, row.legalBodyId, {
+      agentId: "42",
+      issuedAt: served.issuedAt,
+      signature,
+    });
+    const stored = s.adoptions.find(row.legalBodyId);
+    if (stored === undefined) throw new Error("no adoption stored");
     expect(stored.statement).toBe(SENTENCE);
-    expect(stored.digest).toBe(
-      adoptionDigest(
-        CHAIN_ID,
-        FACTORY,
-        buildAdoptionMessage(row, frozenOf(row), BigInt(stored.issuedAt)),
-      ),
-    );
+    expect(stored.digest).toBe(hashTypedData(asReceived(served.typedData)));
+    // The served message's delay is the one the row holds, and the row checks again alone.
+    expect(stored.factory?.amendmentDelay).toBe(Number(served.typedData.message.amendmentDelay));
+    expect(await storedAdoptionChecks(stored, { chainId: CHAIN_ID, factory: FACTORY })).toBe(true);
   });
 
   /** A signature the doors must refuse: the order, the deps of its deployment, and the typed data
@@ -719,9 +1514,27 @@ describe("the adoption in words", () => {
     deps: LegalBodyOrderDeps;
     typedData: object;
   };
+  /** The factory's form of `row` at `issuedAt`, as the doors serve it on the fake chain. */
+  const factoryFormAt = (row: LegalBodyRecord, issuedAt: bigint) =>
+    buildFactoryAdoption(row, {
+      statement: SENTENCE,
+      agentId: 42n,
+      agentKey: AGENT_WALLET,
+      version: START_VERSION.version,
+      implementation: START_VERSION.implementation,
+      issuedAt,
+    });
   const otherForms: [string, OtherForm][] = [
     [
-      "the six-field form of the same values, on the Charter",
+      "the earlier form in words of the same order and time, on the Charter",
+      (issuedAt) => {
+        const row = charterDraft();
+        const m = buildAdoptionMessage(row, frozenOf(row), issuedAt);
+        return { row, deps: charterDeps(), typedData: adoptionTypedDataWire(CHAIN_ID, FACTORY, m) };
+      },
+    ],
+    [
+      "the earlier six-field form of the same order and time, on the Charter",
       (issuedAt) => {
         const row = charterDraft();
         const m = { ...buildAdoptionMessage(row, frozenOf(row), issuedAt), statement: null };
@@ -729,56 +1542,49 @@ describe("the adoption in words", () => {
       },
     ],
     [
-      "the form with words, one character of the sentence changed, on the Charter",
+      "the factory's form, one character of the words changed, on the Charter",
       (issuedAt) => {
         const row = charterDraft();
-        const m = { ...buildAdoptionMessage(row, frozenOf(row), issuedAt), statement: OTHER_WORDS };
-        return { row, deps: charterDeps(), typedData: adoptionTypedDataWire(CHAIN_ID, FACTORY, m) };
+        const m = { ...factoryFormAt(row, issuedAt), statement: OTHER_WORDS };
+        return {
+          row,
+          deps: charterDeps(),
+          typedData: factoryAdoptionTypedDataWire(CHAIN_ID, FACTORY, m),
+        };
       },
     ],
     [
-      "the form with words under the primary type name OperatingAgreementAdoption, on the Charter",
+      "the factory's form under the earlier forms' domain, on the Charter",
       (issuedAt) => {
         const row = charterDraft();
-        const { domain, types, message } = adoptionTypedDataWire(
-          CHAIN_ID,
-          FACTORY,
-          buildAdoptionMessage(row, frozenOf(row), issuedAt),
-        );
-        const typedData = {
-          domain,
-          types: {
-            EIP712Domain: types.EIP712Domain,
-            OperatingAgreementAdoption: CHARTER_ADOPTION_FIELDS,
-          },
-          primaryType: "OperatingAgreementAdoption",
-          message,
-        };
+        const wire = factoryAdoptionTypedDataWire(CHAIN_ID, FACTORY, factoryFormAt(row, issuedAt));
+        const typedData = { ...wire, domain: adoptionDomain(CHAIN_ID, FACTORY) };
         return { row, deps: charterDeps(), typedData };
       },
     ],
     [
-      "the form with words, on the October pair",
+      "the factory's form for another factory, on the Charter",
       (issuedAt) => {
-        const row = draft();
-        const m = { ...buildAdoptionMessage(row, frozenOf(row), issuedAt), statement: SENTENCE };
-        return {
-          row,
-          deps: legalBodyOrderDeps(s),
-          typedData: adoptionTypedDataWire(CHAIN_ID, FACTORY, m),
-        };
+        const row = charterDraft();
+        const wire = factoryAdoptionTypedDataWire(
+          CHAIN_ID,
+          OTHER_FACTORY,
+          factoryFormAt(row, issuedAt),
+        );
+        return { row, deps: charterDeps(), typedData: wire };
       },
     ],
   ];
   test.each(otherForms)(
     "an adoption signed in another form or in other words is not valid: %s",
     async (_name, make) => {
-      const issuedAt = BigInt(Math.floor(Date.now() / 1000));
+      const issuedAt = BigInt(Math.floor(clock / 1000));
       const { row, deps, typedData } = make(issuedAt);
       const signature = (await guardian.signTypedData(asReceived(typedData))) as Hex;
       await refused(
         () =>
           adoptAgreement(deps, guardian.address, row.legalBodyId, {
+            agentId: "42",
             issuedAt: String(issuedAt),
             signature,
           }),
@@ -792,8 +1598,8 @@ describe("the adoption in words", () => {
   );
 
   test("a stored adoption is checked again from its row alone", async () => {
-    const inWords = await adoptedThroughTheDoors(charterDraft(), charterDeps());
-    const october = await adoptedThroughTheDoors(draft(), legalBodyOrderDeps(s));
+    const inWords = await adoptedInAnEarlierForm(charterDraft());
+    const october = await adoptedInAnEarlierForm(draft());
     expect(inWords.statement).toBe(SENTENCE);
     expect(october.statement).toBeNull();
     const deployment = { chainId: CHAIN_ID, factory: FACTORY };
@@ -836,6 +1642,138 @@ describe("the adoption in words", () => {
     ).toBe(false);
   });
 
+  /** The adoption of `row` in the factory's own form, for agent 42 and the agent wallet
+   *  `agentKey`, as the guardian's wallet signs its served wire form. */
+  function factoryMessage(
+    row: LegalBodyRecord,
+    agentKey: Address = ANVIL_ACCOUNT_4.address,
+  ): FactoryAdoptionMessage {
+    return buildFactoryAdoption(row, {
+      statement: SENTENCE,
+      agentId: 42n,
+      agentKey,
+      version: 1n,
+      implementation: IMPLEMENTATION,
+      issuedAt: BigInt(NOW),
+    });
+  }
+
+  /** `row`'s adoption in the factory's own form, signed by the guardian and stored with its five
+   *  fields, the amendment delay it signed among them: the stored row. */
+  async function adoptedInTheFactorysForm(row: LegalBodyRecord): Promise<AgreementAdoption> {
+    const message = factoryMessage(row);
+    const signature = (await guardian.signTypedData(
+      asReceived(factoryAdoptionTypedDataWire(row.chainId, row.factory, message)),
+    )) as Hex;
+    const { textId, textVersion } = frozenOf(row);
+    s.adoptions.insert({
+      legalBodyId: row.legalBodyId,
+      manifestHash: message.operatingAgreementHash,
+      textId,
+      textVersion,
+      guardian: message.guardian,
+      issuedAt: NOW,
+      signature,
+      digest: factoryAdoptionDigest(row.chainId, row.factory, message),
+      adoptedAt: NOW,
+      statement: message.statement,
+      factory: {
+        agentId: "42",
+        agentKey: ANVIL_ACCOUNT_4.address,
+        startVersion: 1,
+        implementation: IMPLEMENTATION,
+        amendmentDelay: Number(message.amendmentDelay),
+      },
+    });
+    const stored = s.adoptions.find(row.legalBodyId);
+    if (stored === undefined) throw new Error(`order ${row.legalBodyId}: no adoption stored`);
+    return stored;
+  }
+
+  test("a stored adoption is checked again from its row alone, in the form it was stored in: the factory's with the amendment delay it signed, the words, the six fields; a row in the factory's form with no delay does not check, and never throws", async () => {
+    const factoryOrder = charterDraft();
+    const inFactoryForm = await adoptedInTheFactorysForm(factoryOrder);
+    const inWords = await adoptedInAnEarlierForm(charterDraft());
+    const october = await adoptedInAnEarlierForm(draft());
+    expect(inFactoryForm.factory).toEqual({
+      agentId: "42",
+      agentKey: getAddress(ANVIL_ACCOUNT_4.address),
+      startVersion: 1,
+      implementation: IMPLEMENTATION,
+      amendmentDelay: factoryOrder.amendmentDelay,
+    });
+    expect(inWords.factory).toBeNull();
+    expect(october.factory).toBeNull();
+    const deployment = { chainId: CHAIN_ID, factory: FACTORY };
+    // From the row alone: no order is asked for, in any form.
+    expect(await storedAdoptionChecks(inFactoryForm, deployment)).toBe(true);
+    expect(await storedAdoptionChecks(inWords, deployment)).toBe(true);
+    expect(await storedAdoptionChecks(october, deployment)).toBe(true);
+
+    // Any one of its signed values changed, the delay included, or the row read in another form:
+    // it does not check.
+    const five = inFactoryForm.factory as NonNullable<AgreementAdoption["factory"]>;
+    for (const changed of [
+      { ...inFactoryForm, statement: OTHER_WORDS },
+      { ...inFactoryForm, statement: null },
+      { ...inFactoryForm, factory: null },
+      { ...inFactoryForm, factory: { ...five, agentId: "43" } },
+      { ...inFactoryForm, factory: { ...five, agentKey: getAddress(stranger.address) } },
+      { ...inFactoryForm, factory: { ...five, startVersion: 2 } },
+      { ...inFactoryForm, factory: { ...five, implementation: OTHER_FACTORY } },
+      { ...inFactoryForm, factory: { ...five, amendmentDelay: factoryOrder.amendmentDelay + 1 } },
+      { ...inFactoryForm, manifestHash: H("e") },
+      { ...inFactoryForm, guardian: getAddress(stranger.address) },
+      { ...inFactoryForm, issuedAt: NOW - 1 },
+      { ...inFactoryForm, signature: PLACEHOLDER_ADOPTION_SIGNATURE },
+    ])
+      expect(await storedAdoptionChecks(changed, deployment), JSON.stringify(changed)).toBe(false);
+    // A row in the factory's form with no delay, as one stored before the column would read: it
+    // does not check, and the check answers rather than throws.
+    const noDelay = { ...inFactoryForm, factory: { ...five, amendmentDelay: null } };
+    await expect(storedAdoptionChecks(noDelay, deployment)).resolves.toBe(false);
+    for (const other of [
+      { chainId: CHAIN_ID, factory: OTHER_FACTORY },
+      { chainId: CHAIN_ID + 1, factory: FACTORY },
+    ])
+      expect(await storedAdoptionChecks(inFactoryForm, other)).toBe(false);
+    // A row in an earlier form read as the factory's does not check either.
+    expect(await storedAdoptionChecks({ ...inWords, factory: five }, deployment)).toBe(false);
+    // A row rewritten whole, the agent's key and the digest together: the digest agrees with the
+    // row, and the signature, made over the key that was signed, no longer recovers to the guardian.
+    const rewritten = factoryAdoptionDigest(
+      CHAIN_ID,
+      FACTORY,
+      factoryMessage(factoryOrder, stranger.address),
+    );
+    expect(
+      await storedAdoptionChecks(
+        {
+          ...inFactoryForm,
+          factory: { ...five, agentKey: getAddress(stranger.address) },
+          digest: rewritten,
+        },
+        deployment,
+      ),
+    ).toBe(false);
+    // And the delay and the digest rewritten together: the same.
+    const otherDelay = factoryOrder.amendmentDelay + 86_400;
+    const rewrittenDelay = factoryAdoptionDigest(CHAIN_ID, FACTORY, {
+      ...factoryMessage(factoryOrder),
+      amendmentDelay: BigInt(otherDelay),
+    });
+    expect(
+      await storedAdoptionChecks(
+        {
+          ...inFactoryForm,
+          factory: { ...five, amendmentDelay: otherDelay },
+          digest: rewrittenDelay,
+        },
+        deployment,
+      ),
+    ).toBe(false);
+  });
+
   test("a database made before the words gains the column once, and its rows read back with none", () => {
     const old = new Database(":memory:");
     try {
@@ -872,8 +1810,13 @@ describe("the adoption in words", () => {
 
       addAdoptionStatementColumn(old);
       addAdoptionStatementColumn(old);
-      // And the column `migrate` adds next, which the repository writes too.
+      // And the columns `migrate` adds next, which the repository writes too.
       addAdoptionNoticeColumn(old);
+      addAdoptionAgentIdColumn(old);
+      addAdoptionAgentKeyColumn(old);
+      addAdoptionStartVersionColumn(old);
+      addAdoptionImplementationColumn(old);
+      addAdoptionAmendmentDelayColumn(old);
 
       const columns = (
         old.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]
@@ -924,10 +1867,6 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       statement     TEXT
     )
   `;
-  const columnsOf = (handle: Database.Database) =>
-    (handle.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).map(
-      (c) => c.name,
-    );
   /** One adoption row of `id`, written by hand with the version `version`. */
   const insertWith = (handle: Database.Database, id: string, version: unknown) => () =>
     handle
@@ -939,8 +1878,16 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       )
       .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, version);
 
-  test("a database made fresh holds the column last, after the words", () => {
-    expect(columnsOf(db).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
+  test("a database made fresh holds the column after the words, and the factory's five after it, in their order", () => {
+    expect(columnsOf(db).slice(-7)).toEqual([
+      "statement",
+      "guardian_notice_version",
+      "agent_id",
+      "agent_key",
+      "start_version",
+      "implementation",
+      "amendment_delay",
+    ]);
   });
 
   test("a database made before the version gains the column once, twice in a row, and its rows read back with none", () => {
@@ -971,6 +1918,12 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
         "guardian_notice_version",
       ]);
       expect(columnsOf(old).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
+      // And the columns `migrate` adds next, which the repository writes too.
+      addAdoptionAgentIdColumn(old);
+      addAdoptionAgentKeyColumn(old);
+      addAdoptionStartVersionColumn(old);
+      addAdoptionImplementationColumn(old);
+      addAdoptionAmendmentDelayColumn(old);
       const before = new SqliteLegalBodyAdoptionRepository(old).find("lb_before");
       expect(before?.guardianNoticeVersion).toBeNull();
       expect(before?.statement).toBeNull();
@@ -1038,6 +1991,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       digest: `0x${"d".repeat(64)}` as Hex,
       adoptedAt: NOW,
       statement: null,
+      factory: null,
     };
     for (const guardianNoticeVersion of ["", "v".repeat(101), 7, ["v"]]) {
       const insert = () =>
@@ -1064,20 +2018,526 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
   });
 });
 
+describe("the adoption in the factory's form, in the adoption's row", () => {
+  /** The table as it was before the factory's columns: its ten columns, the words, then the
+   *  version of the Guardian's notice, without the foreign key. */
+  const BEFORE_THE_FACTORY = `
+    CREATE TABLE agreement_adoptions (
+      legal_body_id TEXT PRIMARY KEY NOT NULL,
+      manifest_hash TEXT NOT NULL,
+      text_id       TEXT NOT NULL,
+      text_version  TEXT NOT NULL,
+      guardian      TEXT NOT NULL,
+      issued_at     INTEGER NOT NULL,
+      signature     TEXT NOT NULL,
+      digest        TEXT NOT NULL,
+      adopted_at    INTEGER NOT NULL,
+      created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      statement     TEXT,
+      guardian_notice_version TEXT
+    )
+  `;
+  /** The five columns, in the order `migrate` adds them, and the steps that add each: the four
+   *  that came first, then the amendment delay. */
+  const FACTORY_COLUMNS = [
+    "agent_id",
+    "agent_key",
+    "start_version",
+    "implementation",
+    "amendment_delay",
+  ];
+  const ADD_FACTORY_COLUMNS = [
+    addAdoptionAgentIdColumn,
+    addAdoptionAgentKeyColumn,
+    addAdoptionStartVersionColumn,
+    addAdoptionImplementationColumn,
+    addAdoptionAmendmentDelayColumn,
+  ];
+  /** The five fields of an adoption in the factory's form: the delay is the shortest the factory
+   *  takes, 48 hours. */
+  const FIVE = {
+    agentId: "42",
+    agentKey: getAddress(ANVIL_ACCOUNT_4.address),
+    startVersion: 1,
+    implementation: IMPLEMENTATION,
+    amendmentDelay: 172_800,
+  };
+  /** A row of `row`'s order in the factory's form: the shapes, not a real signature. */
+  const validOf = (row: LegalBodyRecord): NewAgreementAdoption => ({
+    legalBodyId: row.legalBodyId,
+    manifestHash: row.oaManifestHash as Hex,
+    textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
+    textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
+    guardian: guardian.address,
+    issuedAt: NOW,
+    signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+    digest: H("d"),
+    adoptedAt: NOW,
+    statement: "For the Company, I adopt the agreement this message names.",
+    factory: FIVE,
+  });
+  /** One adoption row of `id`, written by hand with `value` in `column`. */
+  const insertWith =
+    (handle: Database.Database, id: string, column: string, value: unknown) => () =>
+      handle
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, ${column})
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, value);
+  /** One adoption row of `id` in the factory's form, written by hand with its four first fields
+   *  and `delay` as its amendment delay. */
+  const insertFactoryForm = (handle: Database.Database, id: string, delay: unknown) => () =>
+    handle
+      .prepare(
+        `INSERT INTO agreement_adoptions
+           (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+            digest, adopted_at, statement, agent_id, agent_key, start_version, implementation,
+            amendment_delay)
+         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', '42', ?, 1, ?, ?)`,
+      )
+      .run(
+        id,
+        H("a"),
+        guardian.address,
+        NOW,
+        PLACEHOLDER_ADOPTION_SIGNATURE,
+        H("b"),
+        NOW,
+        FIVE.agentKey,
+        IMPLEMENTATION,
+        delay,
+      );
+  /** Runs `fn` inside a savepoint of the test's database that is then rolled back: a row written
+   *  there is gone after it, so one order takes as many trial rows as a test needs, under the cap
+   *  on a tenant's open orders (the table refuses a delete; a rollback is none). */
+  const rolledBack = (fn: () => void) => {
+    db.exec("SAVEPOINT trial");
+    try {
+      fn();
+    } finally {
+      db.exec("ROLLBACK TO trial");
+      db.exec("RELEASE trial");
+    }
+  };
+  /** A database made before the factory's columns, with one row, and the five added to it. */
+  function gainedTheFive(): Database.Database {
+    const old = new Database(":memory:");
+    old.exec(BEFORE_THE_FACTORY);
+    old
+      .prepare(
+        `INSERT INTO agreement_adoptions
+           (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+            digest, adopted_at, statement, guardian_notice_version)
+         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', 'v1')`,
+      )
+      .run("lb_before", H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW);
+    for (const add of ADD_FACTORY_COLUMNS) add(old);
+    return old;
+  }
+
+  test("a database made before the factory's five gains each once, in order, twice in a row, and its rows read back with factory: null", () => {
+    const old = gainedTheFive();
+    try {
+      for (const add of ADD_FACTORY_COLUMNS) add(old);
+      for (const name of FACTORY_COLUMNS)
+        expect(columnsOf(old).filter((c) => c === name)).toEqual([name]);
+      expect(columnsOf(old).slice(-7)).toEqual([
+        "statement",
+        "guardian_notice_version",
+        ...FACTORY_COLUMNS,
+      ]);
+      const before = new SqliteLegalBodyAdoptionRepository(old).find("lb_before");
+      expect(before?.factory).toBeNull();
+      expect(before?.statement).toBe("I adopt.");
+      expect(before?.guardianNoticeVersion).toBe("v1");
+    } finally {
+      old.close();
+    }
+  });
+
+  test("a database made after the four and before the amendment delay gains the delay's column once, after the four, twice in a row; a row in the factory's form stored before it reads back with its four and no delay", () => {
+    const old = new Database(":memory:");
+    try {
+      old.exec(BEFORE_THE_FACTORY);
+      for (const add of ADD_FACTORY_COLUMNS.slice(0, 4)) add(old);
+      old
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, statement, agent_id, agent_key, start_version, implementation)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', '42', ?, 1, ?)`,
+        )
+        .run(
+          "lb_four",
+          H("a"),
+          guardian.address,
+          NOW,
+          PLACEHOLDER_ADOPTION_SIGNATURE,
+          H("b"),
+          NOW,
+          FIVE.agentKey,
+          IMPLEMENTATION,
+        );
+      expect(columnsOf(old)).not.toContain("amendment_delay");
+
+      addAdoptionAmendmentDelayColumn(old);
+      addAdoptionAmendmentDelayColumn(old);
+
+      expect(columnsOf(old).filter((c) => c === "amendment_delay")).toEqual(["amendment_delay"]);
+      expect(columnsOf(old).slice(-2)).toEqual(["implementation", "amendment_delay"]);
+      expect(new SqliteLegalBodyAdoptionRepository(old).find("lb_four")?.factory).toEqual({
+        ...FIVE,
+        amendmentDelay: null,
+      });
+      // The column's rule holds on a table that gained it.
+      expect(insertFactoryForm(old, "lb_short", 172_799)).toThrow(/CHECK/);
+      insertFactoryForm(old, "lb_delay", 172_800)();
+      expect(
+        new SqliteLegalBodyAdoptionRepository(old).find("lb_delay")?.factory?.amendmentDelay,
+      ).toBe(172_800);
+    } finally {
+      old.close();
+    }
+  });
+
+  test("migrate adds the factory's five, in its order, to a database that lacks them", () => {
+    const handle = openDatabase(":memory:");
+    try {
+      migrate(handle);
+      for (const name of [...FACTORY_COLUMNS].reverse())
+        handle.exec(`ALTER TABLE agreement_adoptions DROP COLUMN ${name}`);
+      expect(columnsOf(handle).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
+      migrate(handle);
+      expect(columnsOf(handle).slice(-7)).toEqual([
+        "statement",
+        "guardian_notice_version",
+        ...FACTORY_COLUMNS,
+      ]);
+    } finally {
+      handle.close();
+    }
+  });
+
+  test("each column's CHECK refuses a value of the wrong shape, on a database that gained it", () => {
+    const old = gainedTheFive();
+    try {
+      const notAnAddress = [
+        "0x01",
+        `0x${"g".repeat(40)}`,
+        guardian.address.slice(2),
+        `${guardian.address}0`,
+        Buffer.from(guardian.address),
+        1,
+      ];
+      const anAddress = [guardian.address, guardian.address.toLowerCase()];
+      const cases: [string, unknown[], unknown[]][] = [
+        [
+          "agent_id",
+          ["", "01", "1a", "-1", " 1", "9".repeat(79), Buffer.from("42"), 4.5],
+          ["0", "42", "9".repeat(78)],
+        ],
+        ["agent_key", notAnAddress, anAddress],
+        ["start_version", [0, -1, 1.5, "one", Buffer.from([1])], [1, 4_294_967_295]],
+        ["implementation", notAnAddress, anAddress],
+        [
+          "amendment_delay",
+          [0, 172_799, 2_592_001, "two days", 172_800.5, Buffer.from([1])],
+          [172_800, 2_592_000, null],
+        ],
+      ];
+      let n = 0;
+      for (const [column, refusedValues, acceptedValues] of cases) {
+        for (const value of refusedValues)
+          expect(insertWith(old, `lb_bad_${++n}`, column, value), `${column}: ${value}`).toThrow(
+            /CHECK/,
+          );
+        for (const value of acceptedValues) insertWith(old, `lb_good_${++n}`, column, value)();
+      }
+    } finally {
+      old.close();
+    }
+  });
+
+  test("the amendment delay's CHECK is the order's: below 172,800 seconds, above 2,592,000, a text and a real are refused; null and the bounds are taken; on a database made fresh", () => {
+    const order = draft();
+    const insert = (id: string, delay: unknown) => () =>
+      db
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, amendment_delay)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, delay);
+    for (const delay of [172_799, 2_592_001, "two days", 172_800.5])
+      expect(insert(order.legalBodyId, delay), String(delay)).toThrow(/CHECK/);
+    for (const delay of [null, 172_800, 2_592_000])
+      rolledBack(() => {
+        insert(order.legalBodyId, delay)();
+        expect(
+          db
+            .prepare(
+              "SELECT amendment_delay AS d, typeof(amendment_delay) AS t FROM agreement_adoptions WHERE legal_body_id = ?",
+            )
+            .get(order.legalBodyId),
+        ).toEqual({ d: delay, t: delay === null ? "null" : "integer" });
+      });
+  });
+
+  test("the agent's column refuses hidden bytes: an agent number with an embedded NUL is refused by the CHECK, on a database made fresh and on one that gained it; null and a valid number are taken", () => {
+    const fresh = (id: string, value: unknown) => () =>
+      db
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, agent_id)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, value);
+    // Digits on both sides of the NUL: a rule that reads the text only up to the NUL sees "4".
+    const hidden = "4\u00002";
+    const order = draft();
+    expect(fresh(order.legalBodyId, hidden)).toThrow(/CHECK/);
+    expect(fresh(order.legalBodyId, "42\u0000")).toThrow(/CHECK/);
+    for (const value of [null, "42"]) rolledBack(fresh(order.legalBodyId, value));
+    const old = gainedTheFive();
+    try {
+      expect(insertWith(old, "lb_hidden", "agent_id", hidden)).toThrow(/CHECK/);
+      insertWith(old, "lb_none", "agent_id", null)();
+      insertWith(old, "lb_valid", "agent_id", "42")();
+    } finally {
+      old.close();
+    }
+  });
+
+  test("a row the database holds with some of the four and not the others is never read as an earlier form: its read throws", () => {
+    const old = gainedTheFive();
+    try {
+      insertWith(old, "lb_mix", "agent_id", "42")();
+      expect(() => new SqliteLegalBodyAdoptionRepository(old).find("lb_mix")).toThrow(
+        /some of the factory's four fields/,
+      );
+    } finally {
+      old.close();
+    }
+  });
+
+  test("a row the database holds with an amendment delay and none of the four is never read as an earlier form either: its read throws", () => {
+    const old = gainedTheFive();
+    try {
+      insertWith(old, "lb_delay_alone", "amendment_delay", 172_800)();
+      expect(() => new SqliteLegalBodyAdoptionRepository(old).find("lb_delay_alone")).toThrow(
+        /an amendment delay without the factory's four fields/,
+      );
+    } finally {
+      old.close();
+    }
+  });
+
+  test("the repository writes the five or none: a mix, a value of the wrong shape, and a factory-form row without its words or without its amendment delay are refused before writing; the five round-trip", () => {
+    const row = draft();
+    const valid = validOf(row);
+    const { startVersion: _, ...withoutTheVersion } = FIVE;
+    const { amendmentDelay: _delay, ...withoutTheDelay } = FIVE;
+    const bad: [string, unknown][] = [
+      ["no agentId", { ...FIVE, agentId: undefined }],
+      ["agentKey null", { ...FIVE, agentKey: null }],
+      ["no startVersion", withoutTheVersion],
+      ["implementation null", { ...FIVE, implementation: null }],
+      ["the agent alone", { agentId: "42" }],
+      ["an empty object", {}],
+      ["absent", undefined],
+      ["a string", "42"],
+      ["an array", [FIVE]],
+      ["agentId a number", { ...FIVE, agentId: 42 }],
+      ["agentId in hex", { ...FIVE, agentId: "0x2a" }],
+      ["agentId negative", { ...FIVE, agentId: "-1" }],
+      ["agentId empty", { ...FIVE, agentId: "" }],
+      ["agentId 2^256", { ...FIVE, agentId: (2n ** 256n).toString() }],
+      ["agentKey not an address", { ...FIVE, agentKey: "0x01" }],
+      ["startVersion 0", { ...FIVE, startVersion: 0 }],
+      ["startVersion 1.5", { ...FIVE, startVersion: 1.5 }],
+      ["startVersion as text", { ...FIVE, startVersion: "1" }],
+      ["implementation not an address", { ...FIVE, implementation: "0x01" }],
+      // The amendment delay the guardian signed: always there, and within the factory's bounds.
+      ["no amendmentDelay", withoutTheDelay],
+      ["amendmentDelay null", { ...FIVE, amendmentDelay: null }],
+      ["amendmentDelay below 48 hours", { ...FIVE, amendmentDelay: 172_799 }],
+      ["amendmentDelay above 30 days", { ...FIVE, amendmentDelay: 2_592_001 }],
+      ["amendmentDelay 1.5", { ...FIVE, amendmentDelay: 172_800.5 }],
+      ["amendmentDelay as text", { ...FIVE, amendmentDelay: "172800" }],
+      ["amendmentDelay a bigint", { ...FIVE, amendmentDelay: 172_800n }],
+    ];
+    for (const [name, factory] of bad)
+      expect(
+        () => s.adoptions.insert({ ...valid, factory } as unknown as NewAgreementAdoption),
+        name,
+      ).toThrow(LegalBodyInputError);
+    // A factory-form adoption without its delay is refused, with a sentence naming the field.
+    expect(() =>
+      s.adoptions.insert({ ...valid, factory: withoutTheDelay } as unknown as NewAgreementAdoption),
+    ).toThrow("factory.amendmentDelay must be a whole number of seconds from 172800 to 2592000");
+    // An adoption in the factory's form always holds its words.
+    const noWords = () => s.adoptions.insert({ ...valid, statement: null });
+    expect(noWords).toThrow(LegalBodyInputError);
+    expect(noWords).toThrow("an adoption in the factory's form must hold its words");
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+
+    // The longest delay the factory takes, written and read back (and rolled back, to keep the
+    // order for the five below).
+    rolledBack(() => {
+      s.adoptions.insert({ ...valid, factory: { ...FIVE, amendmentDelay: 2_592_000 } });
+      expect(s.adoptions.find(row.legalBodyId)?.factory?.amendmentDelay).toBe(2_592_000);
+    });
+    // The five, written: the agent id in its one spelling, the addresses checksummed, the delay
+    // as given.
+    s.adoptions.insert({
+      ...valid,
+      factory: {
+        ...FIVE,
+        agentId: "042",
+        agentKey: FIVE.agentKey.toLowerCase() as Address,
+        implementation: IMPLEMENTATION.toLowerCase() as Address,
+      },
+    });
+    expect(s.adoptions.find(row.legalBodyId)?.factory).toEqual(FIVE);
+    // And none: an adoption in an earlier form, with or without words, written with no delay.
+    for (const statement of [null, "I adopt."]) {
+      const other = draft();
+      s.adoptions.insert({ ...validOf(other), statement, factory: null });
+      expect(s.adoptions.find(other.legalBodyId)?.factory).toBeNull();
+      expect(
+        db
+          .prepare("SELECT amendment_delay FROM agreement_adoptions WHERE legal_body_id = ?")
+          .get(other.legalBodyId),
+      ).toEqual({ amendment_delay: null });
+    }
+  });
+
+  test("words of 2,048 bytes in UTF-8 are stored, multi-byte text included", () => {
+    const row = draft();
+    const words = "é".repeat(1024);
+    expect(new TextEncoder().encode(words).length).toBe(2048);
+    s.adoptions.insert({ ...validOf(row), statement: words });
+    expect(s.adoptions.find(row.legalBodyId)?.statement).toBe(words);
+  });
+
+  test("words over 2,000 characters are refused by the repository's own rule before the database, even within 2,048 bytes; characters are counted as the column counts them, one for each code point", () => {
+    /** Two bytes in UTF-8, one code point, one UTF-16 unit. */
+    const e = "é";
+    /** Four bytes in UTF-8, one code point, two UTF-16 units. */
+    const astral = "\u{1F600}";
+    const bytesOf = (text: string) => new TextEncoder().encode(text).length;
+    const charactersOf = (text: string) => [...text].length;
+    const taken: [string, string][] = [
+      ["2,000 plain characters", "a".repeat(2000)],
+      [
+        "2,000 characters in 2,048 bytes, 48 of them of two bytes",
+        `${e.repeat(48)}${"a".repeat(1952)}`,
+      ],
+      // 2,016 UTF-16 units but 2,000 code points, which the column counts.
+      [
+        "2,000 code points in 2,048 bytes, 16 of them of four bytes",
+        `${astral.repeat(16)}${"a".repeat(1984)}`,
+      ],
+    ];
+    const refused: [string, string][] = [
+      ["2,001 plain characters", "a".repeat(2001)],
+      [
+        "2,001 characters in 2,048 bytes, 47 of them of two bytes",
+        `${e.repeat(47)}${"a".repeat(1954)}`,
+      ],
+      [
+        "2,001 code points in 2,046 bytes, 15 of them of four bytes",
+        `${astral.repeat(15)}${"a".repeat(1986)}`,
+      ],
+    ];
+    expect(taken.map(([, w]) => [charactersOf(w), bytesOf(w)])).toEqual([
+      [2000, 2000],
+      [2000, 2048],
+      [2000, 2048],
+    ]);
+    expect(refused.map(([, w]) => [charactersOf(w), bytesOf(w)])).toEqual([
+      [2001, 2001],
+      [2001, 2048],
+      [2001, 2046],
+    ]);
+    const row = draft();
+    for (const [name, words] of taken)
+      rolledBack(() => {
+        s.adoptions.insert({ ...validOf(row), statement: words });
+        expect(s.adoptions.find(row.legalBodyId)?.statement, name).toBe(words);
+      });
+    for (const [name, words] of refused) {
+      const insert = () => s.adoptions.insert({ ...validOf(row), statement: words });
+      // The repository's own refusal, which names the rule, never the database's CHECK.
+      expect(insert, name).toThrow(LegalBodyInputError);
+      expect(insert, name).toThrow(
+        "statement must be null or 1 to 2048 bytes of text in UTF-8, and at most 2000 characters",
+      );
+      expect(s.adoptions.find(row.legalBodyId), name).toBeUndefined();
+    }
+  });
+
+  test("a row in the factory's form is written once: a second insert, an update of any of the five, a delete and a replace are all refused", () => {
+    const row = draft();
+    s.adoptions.insert(validOf(row));
+    const stored = s.adoptions.find(row.legalBodyId);
+    expect(stored?.factory).toEqual(FIVE);
+    expect(() => s.adoptions.insert(validOf(row))).toThrow();
+    for (const set of [
+      "agent_id = '43'",
+      `agent_key = '${getAddress(stranger.address)}'`,
+      "start_version = start_version + 1",
+      `implementation = '${OTHER_FACTORY}'`,
+      "amendment_delay = amendment_delay + 1",
+    ])
+      expect(() => db.prepare(`UPDATE agreement_adoptions SET ${set}`).run(), set).toThrow(
+        /written once/,
+      );
+    expect(() => db.prepare("DELETE FROM agreement_adoptions").run()).toThrow(/written once/);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, statement, agent_id, agent_key, start_version, implementation,
+              amendment_delay)
+           SELECT legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at,
+                  signature, digest, adopted_at, statement, '43', agent_key, start_version,
+                  implementation, amendment_delay
+             FROM agreement_adoptions`,
+        )
+        .run(),
+    ).toThrow(/written once/);
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+  });
+});
+
 describe("the notice before a grant is served for signature", () => {
   /** The Guardian's recorded address, the one it replaces, and the database's own clock. */
   const ADDRESS = "guardian.one@example.test";
   const OLD_ADDRESS = "guardian.old@example.test";
 
-  /** The server's clock in milliseconds, which the outbox writes with too: it starts at the real
-   *  time, the one a draft is stamped with, and each test moves it. */
+  /** The agent every adoption here is for: the one the fake registry knows. */
+  const AGENT_ID = "42";
+  /** The server's clock in milliseconds, which the outbox writes with too: it starts two seconds
+   *  after the real time, the one a draft is stamped with, and each test moves it. The fake
+   *  chain's head follows it, so the adoption, dated by the head, is never before the second a
+   *  draft was placed. */
   let clock: number;
   let outbox: SqliteEmailOutbox;
   let emails: SqliteGuardianEmailRepository;
   let safety: GrantSafetyDeps;
+  let chain: FakeLinkChainMembers;
 
   beforeEach(() => {
-    clock = Date.now();
+    clock = Date.now() + 2_000;
+    chain = fakeLinkChainMembers();
+    chain.head.mockImplementation(headFollowing(() => clock));
     outbox = new SqliteEmailOutbox(db, { now: () => clock });
     emails = new SqliteGuardianEmailRepository(db);
     safety = grantSafetyDepsOf(db, outbox);
@@ -1086,12 +2546,13 @@ describe("the notice before a grant is served for signature", () => {
   const seconds = () => Math.floor(clock / 1000);
 
   /** The order deps of a production deployment that serves the Charter pair (its agreement copied
-   *  as approved), with an email system, on this test's clock. */
+   *  as approved), with an email system, on this test's clock and fake chain. */
   const production = (over: Partial<LegalBodyOrderDeps> = {}) =>
     legalBodyOrderDeps(s, {
       environment: "production",
       texts: approvedCharterTexts(),
       grantSafety: safety,
+      chain: asChainPort(chain),
       now: () => clock,
       ...over,
     });
@@ -1101,8 +2562,19 @@ describe("the notice before a grant is served for signature", () => {
     legalBodyOrderDeps(s, {
       texts: CHARTER_LEGAL_TEXTS,
       grantSafety: safety,
+      chain: asChainPort(chain),
       now: () => clock,
       ...over,
+    });
+  /** The same, on a production deployment that serves the October pair (its agreement copied as
+   *  approved), whose text takes no grant and has no words of adoption. */
+  const octoberProduction = () =>
+    legalBodyOrderDeps(s, {
+      environment: "production",
+      texts: legalTextsWithStatus({ agreement: "approved" }),
+      grantSafety: safety,
+      chain: asChainPort(chain),
+      now: () => clock,
     });
 
   /** What a screen posts back to both doors of `deps`: the version of the Guardian's notice the
@@ -1142,10 +2614,22 @@ describe("the notice before a grant is served for signature", () => {
     upsertContact: async () => ({ providerContactId: "unused" }),
   };
 
-  /** The guardian's signature of the order's adoption issued at `issuedAt`. */
+  /** What the acting door is posted for the order's adoption issued at `issuedAt`, in the factory's
+   *  form, for agent 42 and the wallet the fake registry names, on the version the fake factory
+   *  offers: the agent, the time and the guardian's signature. A text with no words of its own is
+   *  signed with the test's words: no door adopts it. */
   async function signedAt(row: LegalBodyRecord, issuedAt: number) {
-    const { signature } = await signed(row, BigInt(issuedAt));
-    return { issuedAt: String(issuedAt), signature };
+    const message = buildFactoryAdoption(row, {
+      statement: adoptionStatementOfVersion(frozenOf(row).textVersion) ?? TEST_ADOPTION_WORDS,
+      agentId: BigInt(AGENT_ID),
+      agentKey: AGENT_WALLET,
+      version: START_VERSION.version,
+      implementation: START_VERSION.implementation,
+      issuedAt: BigInt(issuedAt),
+    });
+    const wire = factoryAdoptionTypedDataWire(CHAIN_ID, FACTORY, message);
+    const signature = (await guardian.signTypedData(asReceived(wire))) as Hex;
+    return { agentId: AGENT_ID, issuedAt: String(issuedAt), signature };
   }
   /** The same, with what a screen of a production deployment posts back of the Guardian's notice. */
   async function signedShownAt(row: LegalBodyRecord, issuedAt: number) {
@@ -1177,7 +2661,11 @@ describe("the notice before a grant is served for signature", () => {
     status = 409,
   ): Promise<void> {
     await refusedAs(
-      () => adoptionMessage(deps, guardian.address, row.legalBodyId, shown(deps)),
+      () =>
+        adoptionMessage(deps, guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...shown(deps),
+        }),
       code,
       status,
     );
@@ -1187,6 +2675,26 @@ describe("the notice before a grant is served for signature", () => {
       code,
       status,
     );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+  }
+
+  /** Both doors on `row`, an order on the October pair, past every step, each with `posted`: each
+   *  reads the chain, then throws the Error of a text with no words of adoption, and nothing is
+   *  stored. */
+  async function noWordsAtBothDoors(
+    deps: LegalBodyOrderDeps,
+    row: LegalBodyRecord,
+    posted: object = {},
+  ): Promise<void> {
+    const reads = chain.startVersion.mock.calls.length;
+    await expect(
+      adoptionMessage(deps, guardian.address, row.legalBodyId, { agentId: AGENT_ID, ...posted }),
+    ).rejects.toThrow(/no words of adoption/);
+    const signedNow = await signedAt(row, seconds());
+    await expect(
+      adoptAgreement(deps, guardian.address, row.legalBodyId, { ...signedNow, ...posted }),
+    ).rejects.toThrow(/no words of adoption/);
+    expect(chain.startVersion.mock.calls.length).toBe(reads + 2);
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
   }
 
@@ -1233,10 +2741,14 @@ describe("the notice before a grant is served for signature", () => {
     const sentAt = Math.floor(sentRow.sentAt / 1000);
 
     clock += 2_000;
-    const served = adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN);
+    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+      ...SHOWN,
+    });
     expect(served.issuedAt).toBe(String(seconds()));
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     const answer = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
       issuedAt: served.issuedAt,
       signature,
       ...SHOWN,
@@ -1260,6 +2772,52 @@ describe("the notice before a grant is served for signature", () => {
       noticeSentAt: sentAt,
     });
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "sent" }]);
+  });
+
+  test("a screen that asks the message door while the notice is pending costs no token: grant_notice_pending is answered before the chain is read, with both throttles empty; once the notice is sent, the message takes its token", async () => {
+    const row = charterDraft();
+    record();
+    let asked = 0;
+    const empty = {
+      take: () => {
+        asked += 1;
+        return false;
+      },
+    };
+    const throttled = production({ tenantBucket: () => empty, doorBudget: empty });
+    for (let poll = 0; poll < 3; poll += 1)
+      await refusedAs(
+        () =>
+          adoptionMessage(throttled, guardian.address, row.legalBodyId, {
+            agentId: AGENT_ID,
+            ...SHOWN,
+          }),
+        "grant_notice_pending",
+        409,
+      );
+    expect(asked).toBe(0);
+    expect(chain.head).not.toHaveBeenCalled();
+
+    clock += 3_000;
+    expect(await deliver()).toMatchObject({ sent: 1 });
+    clock += 2_000;
+    await refusedAs(
+      () =>
+        adoptionMessage(throttled, guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        }),
+      "rate_limited",
+      429,
+    );
+    // The tenant's bucket refused: the doors' budget was not asked.
+    expect(asked).toBe(1);
+    expect(chain.head).not.toHaveBeenCalled();
+    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+      ...SHOWN,
+    });
+    expect(served.issuedAt).toBe(String(seconds()));
   });
 
   test("a notice that failed for good is 409 grant_notice_failed at both doors; a new address is told under its own key, and an email to the replaced one that failed for good does not hold the doors", async () => {
@@ -1301,9 +2859,14 @@ describe("the notice before a grant is served for signature", () => {
     expect(view.notice).toMatchObject({ required: true, status: "sent", sentAt });
     expect(view.ready).toBe(true);
     clock += 1_000;
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN).issuedAt).toBe(
-      String(seconds()),
-    );
+    expect(
+      (
+        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        })
+      ).issuedAt,
+    ).toBe(String(seconds()));
     // The acting door holds the time to that send, and stores the adoption with its note.
     await expect(
       adoptAgreement(
@@ -1367,9 +2930,14 @@ describe("the notice before a grant is served for signature", () => {
     expect(view().notice).toMatchObject({ status: "sent", sentAt: laterAt });
     expect(view().ready).toBe(true);
     clock += 2_000;
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN).issuedAt).toBe(
-      String(seconds()),
-    );
+    expect(
+      (
+        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        })
+      ).issuedAt,
+    ).toBe(String(seconds()));
     // An issuedAt one second before the later send is stale, though after the first; the same
     // second is taken, and the note names the recorded address's row with the later second.
     await refused(
@@ -1436,6 +3004,49 @@ describe("the notice before a grant is served for signature", () => {
     ]);
   });
 
+  test("the message door serves no message its acting door would refuse for its time: with the notice required, a head one second before the notice was sent is 409 grant_notice_pending, and nothing is stored; at that second the message is served, and the acting door takes it as it was signed", async () => {
+    const row = charterDraft();
+    record();
+    await bothRefuse(production(), row, "grant_notice_pending");
+    clock += 1_500;
+    await deliver();
+    const sentRow = outbox.findByKey(grantSignatureNoticeIdempotencyKey(row.publicId, 1));
+    if (sentRow?.sentAt == null) throw new Error("the notice is not sent");
+    const sentAt = Math.floor(sentRow.sentAt / 1000);
+    clock += 5_000;
+
+    // The chain's head one second behind the notice's sending second: the screen waits, as it
+    // waits for a notice on its way.
+    chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(sentAt - 1) });
+    await refusedAs(
+      () =>
+        adoptionMessage(production(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        }),
+      "grant_notice_pending",
+      409,
+    );
+    expect(chain.identityOwner).not.toHaveBeenCalled();
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+
+    chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(sentAt) });
+    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+      ...SHOWN,
+    });
+    expect(served.issuedAt).toBe(String(sentAt));
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    const answer = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+      issuedAt: served.issuedAt,
+      signature,
+      ...SHOWN,
+    });
+    expect(answer).toEqual({ adoptedAt: seconds() });
+    expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(sentAt);
+  });
+
   test("a draft adopted, then the address changed: the message door serves with no new notice and no new link, and the view reads ready", async () => {
     const row = charterDraft();
     record(OLD_ADDRESS);
@@ -1443,10 +3054,14 @@ describe("the notice before a grant is served for signature", () => {
     clock += 1_000;
     await deliver();
     clock += 1_000;
-    const served = adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN);
+    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+      ...SHOWN,
+    });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
       adoptAgreement(production(), guardian.address, row.legalBodyId, {
+        agentId: AGENT_ID,
         issuedAt: served.issuedAt,
         signature,
         ...SHOWN,
@@ -1458,9 +3073,13 @@ describe("the notice before a grant is served for signature", () => {
     record();
     const rows = outboxRows();
     const links = linkCount();
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
-      String(seconds()),
-    );
+    expect(
+      (
+        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+        })
+      ).issuedAt,
+    ).toBe(String(seconds()));
     expect(outboxRows()).toEqual(rows);
     expect(linkCount()).toBe(links);
     const view = grantSafetyView(production(), guardian.address, row.legalBodyId);
@@ -1480,12 +3099,10 @@ describe("the notice before a grant is served for signature", () => {
     ).toBe(false);
     await refusedAs(
       () =>
-        adoptionMessage(
-          production({ adoptions: otherHash }),
-          guardian.address,
-          row.legalBodyId,
-          SHOWN,
-        ),
+        adoptionMessage(production({ adoptions: otherHash }), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        }),
       "grant_notice_pending",
       409,
     );
@@ -1504,22 +3121,9 @@ describe("the notice before a grant is served for signature", () => {
     expect(safetyNotes(row.legalBodyId)).toEqual([]);
   });
 
-  test("an order whose agreement takes no grant passes both doors with no step, on production too", async () => {
+  test("an order whose agreement takes no grant meets no step at either door, on production too: both go on to the agent and the chain, and adopt nothing, since its text has no words of adoption", async () => {
     const row = draft();
-    const october = legalBodyOrderDeps(s, {
-      environment: "production",
-      texts: legalTextsWithStatus({ agreement: "approved" }),
-      grantSafety: safety,
-      now: () => clock,
-    });
-    const served = adoptionMessage(october, guardian.address, row.legalBodyId);
-    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    await expect(
-      adoptAgreement(october, guardian.address, row.legalBodyId, {
-        issuedAt: served.issuedAt,
-        signature,
-      }),
-    ).resolves.toEqual({ adoptedAt: seconds() });
+    await noWordsAtBothDoors(octoberProduction(), row);
     expect(outboxRows()).toEqual([]);
     expect(safetyNotes(row.legalBodyId)).toEqual([]);
   });
@@ -1527,9 +3131,13 @@ describe("the notice before a grant is served for signature", () => {
   test("on a test deployment with an email system, the message door queues the notice and serves at once; the acting door does not look", async () => {
     // With no address recorded: served, and nothing queued.
     const unrecorded = charterDraft();
-    expect(adoptionMessage(sandbox(), guardian.address, unrecorded.legalBodyId).issuedAt).toBe(
-      String(seconds()),
-    );
+    expect(
+      (
+        await adoptionMessage(sandbox(), guardian.address, unrecorded.legalBodyId, {
+          agentId: AGENT_ID,
+        })
+      ).issuedAt,
+    ).toBe(String(seconds()));
     expect(outboxRows()).toEqual([]);
 
     record();
@@ -1548,12 +3156,15 @@ describe("the notice before a grant is served for signature", () => {
     // The message door queues the notice and serves the message without waiting for it; the
     // adoption is stored while the notice still waits, with no note.
     const row = charterDraft();
-    const served = adoptionMessage(sandbox(), guardian.address, row.legalBodyId);
+    const served = await adoptionMessage(sandbox(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+    });
     const key = grantSignatureNoticeIdempotencyKey(row.publicId, 1);
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
       adoptAgreement(sandbox(), guardian.address, row.legalBodyId, {
+        agentId: AGENT_ID,
         issuedAt: served.issuedAt,
         signature,
       }),
@@ -1564,10 +3175,13 @@ describe("the notice before a grant is served for signature", () => {
     // With no email system at all: served, nothing queued.
     const quiet = charterDraft();
     expect(
-      adoptionMessage(
-        sandbox({ grantSafety: grantSafetyDepsOf(db, undefined) }),
-        guardian.address,
-        quiet.legalBodyId,
+      (
+        await adoptionMessage(
+          sandbox({ grantSafety: grantSafetyDepsOf(db, undefined) }),
+          guardian.address,
+          quiet.legalBodyId,
+          { agentId: AGENT_ID },
+        )
       ).issuedAt,
     ).toBe(String(seconds()));
     expect(outboxRows()).toHaveLength(1);
@@ -1581,7 +3195,10 @@ describe("the notice before a grant is served for signature", () => {
     await bothRefuse(on, row, "grant_notice_pending");
     clock += 1_000;
     await deliver();
-    expect(adoptionMessage(on, guardian.address, row.legalBodyId).issuedAt).toBe(String(seconds()));
+    expect(
+      (await adoptionMessage(on, guardian.address, row.legalBodyId, { agentId: AGENT_ID }))
+        .issuedAt,
+    ).toBe(String(seconds()));
   });
 
   test("where the notice is required and it cannot be queued, both doors answer 500 internal_error, never the message", async () => {
@@ -1657,9 +3274,14 @@ describe("the notice before a grant is served for signature", () => {
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
     clock += 1_000;
     await deliver();
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN).issuedAt).toBe(
-      String(seconds()),
-    );
+    expect(
+      (
+        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        })
+      ).issuedAt,
+    ).toBe(String(seconds()));
   });
 
   test("an account whose match an operator confirmed is 403 request_not_served at both doors, and nothing is queued or linked", async () => {
@@ -1676,9 +3298,13 @@ describe("the notice before a grant is served for signature", () => {
     holdUnderReview();
     // No checks wired, and checks wired with the switch off (as on the testnet box): both serve.
     const unwired = charterDraft();
-    expect(adoptionMessage(sandbox(), guardian.address, unwired.legalBodyId).issuedAt).toBe(
-      String(seconds()),
-    );
+    expect(
+      (
+        await adoptionMessage(sandbox(), guardian.address, unwired.legalBodyId, {
+          agentId: AGENT_ID,
+        })
+      ).issuedAt,
+    ).toBe(String(seconds()));
     const off = {
       ...clearScreening(db, () => clock),
       environment: "sandbox" as const,
@@ -1686,8 +3312,14 @@ describe("the notice before a grant is served for signature", () => {
     };
     const switchedOff = charterDraft();
     expect(
-      adoptionMessage(sandbox({ screening: off }), guardian.address, switchedOff.legalBodyId)
-        .issuedAt,
+      (
+        await adoptionMessage(
+          sandbox({ screening: off }),
+          guardian.address,
+          switchedOff.legalBodyId,
+          { agentId: AGENT_ID },
+        )
+      ).issuedAt,
     ).toBe(String(seconds()));
     const queued = outboxRows();
     expect(queued).toHaveLength(2);
@@ -1708,23 +3340,10 @@ describe("the notice before a grant is served for signature", () => {
     expect(outboxRows()).toEqual(before);
   });
 
-  test("a held account whose agreement takes no grant passes both doors as before, on production too", async () => {
+  test("a held account whose agreement takes no grant is not held at either door, on production too: both go on to the agent and the chain, and adopt nothing, since its text has no words of adoption", async () => {
     const row = draft();
     holdUnderReview();
-    const october = legalBodyOrderDeps(s, {
-      environment: "production",
-      texts: legalTextsWithStatus({ agreement: "approved" }),
-      grantSafety: safety,
-      now: () => clock,
-    });
-    const served = adoptionMessage(october, guardian.address, row.legalBodyId);
-    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    await expect(
-      adoptAgreement(october, guardian.address, row.legalBodyId, {
-        issuedAt: served.issuedAt,
-        signature,
-      }),
-    ).resolves.toEqual({ adoptedAt: seconds() });
+    await noWordsAtBothDoors(octoberProduction(), row);
     expect(outboxRows()).toEqual([]);
   });
 
@@ -1750,7 +3369,11 @@ describe("the notice before a grant is served for signature", () => {
       status = 409,
     ): Promise<void> {
       await refusedAs(
-        () => adoptionMessage(deps, guardian.address, row.legalBodyId, posted),
+        () =>
+          adoptionMessage(deps, guardian.address, row.legalBodyId, {
+            agentId: AGENT_ID,
+            ...posted,
+          }),
         code,
         status,
       );
@@ -1778,7 +3401,8 @@ describe("the notice before a grant is served for signature", () => {
       record();
       // A message door asked as before, with nothing posted.
       await refusedAs(
-        () => adoptionMessage(production(), guardian.address, row.legalBodyId),
+        () =>
+          adoptionMessage(production(), guardian.address, row.legalBodyId, { agentId: AGENT_ID }),
         "guardian_notice_required",
         409,
       );
@@ -1842,11 +3466,15 @@ describe("the notice before a grant is served for signature", () => {
       clock += 1_000;
       await deliver();
       clock += 1_000;
-      const served = adoptionMessage(production(), guardian.address, row.legalBodyId, posted);
+      const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        agentId: AGENT_ID,
+        ...posted,
+      });
       expect(served.issuedAt).toBe(String(seconds()));
       const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
       await expect(
         adoptAgreement(production(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
           issuedAt: served.issuedAt,
           signature,
           ...posted,
@@ -1872,9 +3500,13 @@ describe("the notice before a grant is served for signature", () => {
       clock += 1_000;
       await deliver();
       clock += 1_000;
-      const served = adoptionMessage(production(), guardian.address, row.legalBodyId, posted);
+      const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        agentId: AGENT_ID,
+        ...posted,
+      });
       const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
       const { adoptedAt } = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+        agentId: AGENT_ID,
         issuedAt: served.issuedAt,
         signature,
         ...posted,
@@ -1890,7 +3522,12 @@ describe("the notice before a grant is served for signature", () => {
           }),
         ).resolves.toEqual({ adoptedAt });
         expect(
-          adoptionMessage(production(), guardian.address, row.legalBodyId, again).issuedAt,
+          (
+            await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+              agentId: AGENT_ID,
+              ...again,
+            })
+          ).issuedAt,
         ).toBe(String(seconds()));
       }
       expect(storedVersion(row)).toBe(VERSION);
@@ -1927,10 +3564,14 @@ describe("the notice before a grant is served for signature", () => {
         { guardianNoticeVersion: 2 },
       ]) {
         const row = charterDraft();
-        const served = adoptionMessage(sandbox(), guardian.address, row.legalBodyId, posted);
+        const served = await adoptionMessage(sandbox(), guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...posted,
+        });
         const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
         await expect(
           adoptAgreement(sandbox(), guardian.address, row.legalBodyId, {
+            agentId: AGENT_ID,
             issuedAt: served.issuedAt,
             signature,
             ...posted,
@@ -1957,10 +3598,14 @@ describe("the notice before a grant is served for signature", () => {
       await bothRefuseWith(on, row, {}, "guardian_notice_required");
       await bothRefuseWith(on, row, { guardianNoticeVersion: "older" }, "guardian_notice_outdated");
       const posted = { guardianNoticeVersion: VERSION };
-      const served = adoptionMessage(on, guardian.address, row.legalBodyId, posted);
+      const served = await adoptionMessage(on, guardian.address, row.legalBodyId, {
+        agentId: AGENT_ID,
+        ...posted,
+      });
       const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
       await expect(
         adoptAgreement(on, guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
           issuedAt: served.issuedAt,
           signature,
           ...posted,
@@ -1980,26 +3625,13 @@ describe("the notice before a grant is served for signature", () => {
       expect(linkCount()).toBe(0);
     });
 
-    test("the October pair asks for no version on production: none is needed, and one posted is not kept", async () => {
-      const october = legalBodyOrderDeps(s, {
-        environment: "production",
-        texts: legalTextsWithStatus({ agreement: "approved" }),
-        grantSafety: safety,
-        now: () => clock,
-      });
+    test("the October pair asks for no version on production: with none posted, or one, both doors go past the notice to the agent and the chain, and adopt nothing, since its text has no words of adoption", async () => {
+      const october = octoberProduction();
       expect(orderGuardianNotice(october)).toBeNull();
       const row = draft();
-      const posted = { guardianNoticeVersion: VERSION };
-      const served = adoptionMessage(october, guardian.address, row.legalBodyId, posted);
-      const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-      await expect(
-        adoptAgreement(october, guardian.address, row.legalBodyId, {
-          issuedAt: served.issuedAt,
-          signature,
-          ...posted,
-        }),
-      ).resolves.toEqual({ adoptedAt: seconds() });
-      expect(storedVersion(row)).toBeNull();
+      await noWordsAtBothDoors(october, row);
+      await noWordsAtBothDoors(october, row, { guardianNoticeVersion: VERSION });
+      expect(storedVersion(row)).toBeUndefined();
     });
   });
 });

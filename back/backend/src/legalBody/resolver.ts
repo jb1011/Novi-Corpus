@@ -1,5 +1,6 @@
 import { type Address, type Hex, isAddressEqual } from "viem";
 import {
+  type CreateOutcome,
   type LegalBodyCreated,
   LegalBodyGasTooHighError,
   type SubmitCreateResult,
@@ -13,8 +14,10 @@ import type {
 } from "../persistence/legalBodyRepository";
 import { checkLink } from "./checkLink";
 import {
+  AgentKeyChangedError,
   CreateCapError,
   MAX_CREATE_SUBMISSIONS_PER_ORDER,
+  adoptionOfRow,
   linkOfRow,
   submitCreateFor,
 } from "./create";
@@ -25,11 +28,11 @@ import { type LegalBodyOrderDeps, companyEligible } from "./orders";
  *
  * A reserved order holds an identity for a link its owner signed, and every create submitted for
  * it is recorded before it was sent (hash, raw bytes, nonce). The resolver reads what the chain
- * says now and takes the first rule of `resolveOrder` that matches: it adopts a body the row's
- * owner created, lapses an order whose body was made for someone else or whose deadline the chain
- * has passed, submits the create again when its bytes are dead, waits while the node's pool holds
- * their nonce, sends the same bytes again when the node lost them, and fills a nonce of the
- * platform key that nothing holds, since nothing above it can be mined until it is filled.
+ * says now and takes the first rule of `resolveOrder` that matches: it adopts the body the factory
+ * created at the order's address, lapses an order whose deadline the chain has passed, submits the
+ * create again when its bytes are dead, waits while the node's pool holds their nonce, sends the
+ * same bytes again when the node lost them, and fills a nonce of the platform key that nothing
+ * holds, since nothing above it can be mined until it is filled.
  *
  * EVERY DECISION COMES FROM THE CHAIN: `createdState`, `createOutcome`, `findCreation` and the
  * executor's two nonce counts. A hash is written only when the chain named it, from a receipt or
@@ -44,15 +47,20 @@ import { type LegalBodyOrderDeps, companyEligible } from "./orders";
  *
  * A CHAIN THAT CANNOT ANSWER IS `unknown`: no state moves, the schedule backs off, and one line
  * names the error, never its message (a transport error's message can carry the node's URL).
- * Rules 8 and 9a name their own answer to a failed re-send: `waiting`.
+ * Rules 7 and 8a name their own answer to a failed re-send: `waiting`.
  *
  * NOBODY CAN STOP THE CALLER: every answer but `deployed`, `lapsed` and `not_reserved` moves the
  * row's schedule (the resolve schedule), so a row that cannot be settled backs off instead of
  * staying due. A row is logged once per outcome, never once per pass, and a throw is a warning,
  * never a page.
  *
+ * THE ADOPTION THE FACTORY USED UP IS COMPARED WITH THE STORED ONE whenever the order is marked
+ * deployed (`compareAdoptedDigest`), whether a receipt or the factory's log settles it: a
+ * difference, or no adoption the factory logged beside a creation found in its log, writes one
+ * error line and changes nothing in the order, since the chain is the truth.
+ *
  * A BODY THE CHAIN CREATED WHOSE CREATION CANNOT BE LOCATED IS AN ERROR: the row answers `unknown`
- * on every pass, past its deadline too, since rule 1 comes before rule 3, so it never lapses and
+ * on every pass, past its deadline too, since rule 1 comes before rule 2, so it never lapses and
  * its identity stays held. No hash is invented for it: one error line says so, for a person to
  * look at.
  */
@@ -128,29 +136,30 @@ function reservedLink(row: LegalBodyRecord): ReservedLink {
  * Settle one reserved order from the chain. The caller holds the order's lock.
  *
  * Anything but a `reserved` row is `not_reserved`, with no chain call. Then the head is read, the
- * order's submissions listed (`s` is the newest), and the body's state asked at the head, for the
- * ROW's owner: after a legitimate transfer, a fresh owner read would call a good body foreign.
- * The first rule that matches decides:
+ * order's submissions listed (`s` is the newest), and the body's state asked at the head, by its
+ * address alone: whether the factory records an owner for the body at the order's address,
+ * whoever it is. No owner is compared, the row's or the registry's: a re-link moves the factory's
+ * record to the identity's new owner, and the body is still the order's. The first rule that
+ * matches decides:
  *
  *  1. `created`: the hash is the chain's. `createOutcome` on each recorded hash, newest first,
  *     the first `created` winning; with none, the factory's log, from the block the link was
  *     accepted at to the head of the first pass that searched (kept in a `note`, so the search
  *     does not grow). Found: `deployed`. Not found: `unknown`, the row as it was, with an error
  *     line (`legal_body_creation_unlocatable`).
- *  2. `foreign`: `lapsed` (`foreign_body`), at the head's time.
- *  3. The head's time is past the deadline: `lapsed` (`deadline_passed`). Safe on a lagging node
+ *  2. The head's time is past the deadline: `lapsed` (`deadline_passed`). Safe on a lagging node
  *     too: the factory refuses a link after its deadline, and every later block is later still.
- *  4. No submission recorded: the re-submit step.
- *  5. `createOutcome(s)`: `created` is `deployed`, from that receipt; `reverted` is the re-submit
+ *  3. No submission recorded: the re-submit step.
+ *  4. `createOutcome(s)`: `created` is `deployed`, from that receipt; `reverted` is the re-submit
  *     step; `absent` goes on.
- *  6. The executor's MINED count is above `s.nonce`: `s`'s nonce is spent. `createOutcome(s)` once
+ *  5. The executor's MINED count is above `s.nonce`: `s`'s nonce is spent. `createOutcome(s)` once
  *     more: `created` is `deployed`; anything else means the bytes are dead: the re-submit step.
- *  7. The node's PENDING count is above `s.nonce`: `waiting`. The pool holds that nonce, with these
+ *  6. The node's PENDING count is above `s.nonce`: `waiting`. The pool holds that nonce, with these
  *     bytes or another platform transaction, and nothing is sent over it.
- *  8. It equals `s.nonce`: the node lost these bytes, and their nonce is the next one. The same
+ *  7. It equals `s.nonce`: the node lost these bytes, and their nonce is the next one. The same
  *     bytes are sent again (`rebroadcast`; a throw is `waiting`), never a fresh create, which the
  *     sender's floor could number above the free nonce.
- *  9. It is below `s.nonce`: a gap, which must be filled before `s` can be mined.
+ *  8. It is below `s.nonce`: a gap, which must be filled before `s` can be mined.
  *     (a) bytes recorded at the gap's nonce, by any order of this deployment in any state: those
  *         bytes are sent again (`rebroadcast`; a throw is `waiting`). They fill the nonce,
  *         whatever they do then;
@@ -159,9 +168,10 @@ function reservedLink(row: LegalBodyRecord): ReservedLink {
  *
  * The re-submit step, in this order: three submissions already is `waiting`, with no chain call;
  * a revoked order, or a company no longer eligible, is `waiting`; the link is checked again with
- * the row's own link and signature (a throw is `unknown`; a refusal, or an acceptance for another
- * owner than the row's, is `waiting`, and rule 3 lapses the row at its deadline); then
- * `submitCreateFor`: `resubmitted`, or `waiting` for a create not recorded, a cap or a refusal.
+ * the row's own link and signature and the guardian's stored adoption (a throw is `unknown`; a
+ * refusal, or an acceptance for another owner than the row's, is `waiting`, and rule 2 lapses the
+ * row at its deadline); then `submitCreateFor`: `resubmitted`, or `waiting` for a create not
+ * recorded, a cap or a refusal, a registry that no longer names the adopted key included.
  */
 export async function resolveOrder(deps: LegalBodyOrderDeps, id: string): Promise<ResolveOutcome> {
   const row = deps.repo.findById(id);
@@ -185,54 +195,52 @@ export async function resolveOrder(deps: LegalBodyOrderDeps, id: string): Promis
 /** The rules, in order. A chain call that throws escapes as `ChainUnknown`. */
 async function settle(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<Settled> {
   const id = row.legalBodyId;
-  const { bodyAddress, identityOwner, linkDeadline } = reservedLink(row);
+  const { bodyAddress, linkDeadline } = reservedLink(row);
   const head = await fromChain("head", () => deps.chain.head());
   const subs = deps.repo.listDeploySubmissions(id);
   const state = await fromChain("created_state", () =>
-    deps.chain.createdState({ bodyAddress, identityOwner, blockNumber: head.number }),
+    deps.chain.createdState({ bodyAddress, blockNumber: head.number }),
   );
 
   // 1.
   if (state === "created") return adoptCreation(deps, row, bodyAddress, subs, head.number);
   // 2.
-  if (state === "foreign") return lapse(deps, id, "foreign_body", head.timestamp);
-  // 3.
   if (head.timestamp > BigInt(linkDeadline))
     return lapse(deps, id, "deadline_passed", head.timestamp);
-  // 4.
+  // 3.
   const s = subs[0];
   if (s === undefined) return resubmit(deps, row, subs);
 
-  // 5.
+  // 4.
   const outcome = await fromChain("create_outcome", () =>
     deps.chain.createOutcome(s.txHash, { bodyAddress }),
   );
-  if (outcome.status === "created") return deployed(deps, id, outcome.created, "receipt");
+  if (outcome.status === "created") return deployed(deps, id, fromReceipt(outcome));
   if (outcome.status === "reverted") return resubmit(deps, row, subs);
 
-  // 6.
+  // 5.
   const mined = await fromChain("executor_nonce", () => deps.chain.executorNonce());
   if (mined > s.nonce) {
     const again = await fromChain("create_outcome", () =>
       deps.chain.createOutcome(s.txHash, { bodyAddress }),
     );
-    if (again.status === "created") return deployed(deps, id, again.created, "receipt");
+    if (again.status === "created") return deployed(deps, id, fromReceipt(again));
     return resubmit(deps, row, subs);
   }
 
-  // 7.
+  // 6.
   const pending = await fromChain("executor_pending_nonce", () =>
     deps.chain.executorPendingNonce(),
   );
   if (pending > s.nonce) return { outcome: "waiting", why: "nonce_in_pool" };
 
-  // 8.
+  // 7.
   if (pending === s.nonce) return rebroadcast(deps, s, "lost_bytes");
 
-  // 9a.
+  // 8a.
   const filler = deps.repo.deploySubmissionAtNonce(deps.deployment, pending);
   if (filler !== undefined) return rebroadcast(deps, filler, "nonce_gap");
-  // 9b.
+  // 8b.
   const filled = await resubmit(deps, row, subs, pending);
   if (filled.outcome === "resubmitted") return filled;
   return {
@@ -243,10 +251,11 @@ async function settle(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<S
 }
 
 /**
- * Rule 1: the body exists and its creator is the row's owner. The hash is the one the chain names:
- * a recorded hash whose receipt reads `created` (newest first), or else the factory's log, from
- * the block the link was accepted at up to the head the first search stopped at, kept so that a
- * search repeated on later passes covers the same blocks and does not grow.
+ * Rule 1: the factory records an owner for the body at the order's address, whoever it is. The
+ * hash is the one the chain names: a recorded hash whose receipt reads `created` (newest first),
+ * or else the factory's log, from the block the link was accepted at up to the head the first
+ * search stopped at, kept so that a search repeated on later passes covers the same blocks and
+ * does not grow.
  */
 async function adoptCreation(
   deps: LegalBodyOrderDeps,
@@ -260,7 +269,7 @@ async function adoptCreation(
     const outcome = await fromChain("create_outcome", () =>
       deps.chain.createOutcome(sub.txHash, { bodyAddress }),
     );
-    if (outcome.status === "created") return deployed(deps, id, outcome.created, "receipt");
+    if (outcome.status === "created") return deployed(deps, id, fromReceipt(outcome));
   }
 
   const fromBlock = deps.repo.acceptedAtBlock(id);
@@ -280,7 +289,11 @@ async function adoptCreation(
   );
   if (found === undefined)
     return { outcome: "unknown", stage: "find_creation", why: CREATION_NOT_FOUND };
-  return deployed(deps, id, found, "factory_log");
+  return deployed(deps, id, {
+    from: "factory_log",
+    created: found.created,
+    adoptionDigest: found.adoptionDigest,
+  });
 }
 
 /** The head the first search for this order's creation stopped at, from the system's note. */
@@ -297,14 +310,59 @@ function keptSearchEnd(deps: LegalBodyOrderDeps, id: string): number | undefined
   return undefined;
 }
 
+/**
+ * The digest of the adoption the factory used up for the order's body (`adoptionDigest`: from the
+ * creating receipt, or from the factory's log beside the creation it names, null where that log
+ * holds none) against the digest of the order's stored adoption. They are the same for every
+ * create this server sends: the create carries the stored adoption, and the factory computes the
+ * digest the guardian signed. A difference, no digest from the chain, or no adoption stored for the
+ * order, changes nothing in the order, since the chain is the truth: one error line names the
+ * order and both digests (public hashes, or null), for a person to look at. The link door and the
+ * resolver call it wherever they mark the order deployed.
+ */
+export function compareAdoptedDigest(
+  deps: Pick<LegalBodyOrderDeps, "adoptions">,
+  orderId: string,
+  adoptionDigest: Hex | null,
+): void {
+  const stored = deps.adoptions.find(orderId)?.digest;
+  if (
+    stored !== undefined &&
+    adoptionDigest !== null &&
+    stored.toLowerCase() === adoptionDigest.toLowerCase()
+  )
+    return;
+  opsLog("legal_body_adoption_digest_differs", {
+    level: "error",
+    orderId,
+    chainDigest: adoptionDigest,
+    storedDigest: stored ?? null,
+  });
+}
+
+/**
+ * A creation the chain settles an order with, and the digest of the adoption the factory used up
+ * for its body: from the creating receipt, which always holds it, or from the factory's log, which
+ * may hold none. Every way of marking an order deployed carries one, so none can skip the compare.
+ */
+type SettlingCreation =
+  | { from: "receipt"; created: LegalBodyCreated; adoptionDigest: Hex }
+  | { from: "factory_log"; created: LegalBodyCreated; adoptionDigest: Hex | null };
+
+/** A receipt's `created` answer, as the creation that settles the order. */
+function fromReceipt(outcome: Extract<CreateOutcome, { status: "created" }>): SettlingCreation {
+  return { from: "receipt", created: outcome.created, adoptionDigest: outcome.adoptionDigest };
+}
+
 /** `reserved` → `deployed`, with the hash and the block time the chain gave, and the binding
- *  check scheduled from now, every minute; one transaction. A row moved meanwhile is left alone. */
+ *  check scheduled from now, every minute; one transaction. A row moved meanwhile is left alone.
+ *  The adoption the factory used up is compared first (`compareAdoptedDigest`), on every path. */
 function deployed(
   deps: LegalBodyOrderDeps,
   id: string,
-  created: LegalBodyCreated,
-  from: "receipt" | "factory_log",
+  { from, created, adoptionDigest }: SettlingCreation,
 ): Settled {
+  compareAdoptedDigest(deps, id, adoptionDigest);
   const moved = deps.transaction(() => {
     if (!deps.repo.markDeployed(id, { txHash: created.txHash, deployedAt: created.deployedAt }))
       return false;
@@ -321,7 +379,7 @@ function deployed(
 function lapse(
   deps: LegalBodyOrderDeps,
   id: string,
-  reason: "foreign_body" | "deadline_passed",
+  reason: "deadline_passed",
   headTime: bigint,
 ): Settled {
   return deps.repo.lapse(id, { reason, blockTime: Number(headTime) })
@@ -329,7 +387,7 @@ function lapse(
     : { outcome: "not_reserved" };
 }
 
-/** Rules 8 and 9a: recorded bytes sent again. A throw is `waiting`: the bytes are the same
+/** Rules 7 and 8a: recorded bytes sent again. A throw is `waiting`: the bytes are the same
  *  transaction, and the next pass reads the counts again. */
 async function rebroadcast(
   deps: LegalBodyOrderDeps,
@@ -369,10 +427,12 @@ async function resubmit(
   const operatingAgreementHash = row.oaManifestHash;
   if (signature === null || operatingAgreementHash === null)
     throw new Error(`legal body ${id} is reserved without its signature or agreement`);
+  const adoption = adoptionOfRow(deps, row);
   const check = await fromChain("check_link", () =>
     checkLink(deps.chain, {
       link,
       signature,
+      adoption,
       expected: {
         tenant: row.tenantId,
         operatingAgreementHash,
@@ -399,13 +459,17 @@ async function resubmit(
 }
 
 /**
- * The chain's refusal of the create, before anything was sent: a revert with data (named or not:
- * the bytes, not the name, make it deterministic), or the gas ceiling. Anything else that
- * `submitCreate` throws (a platform fault, the fee cap, a node that could not answer) is not an
- * answer about the link.
+ * The refusal of the create, before anything was sent: the chain's revert with data (named or not:
+ * the bytes, not the name, make it deterministic), the gas ceiling, or a registry that no longer
+ * names the key the guardian adopted with. Anything else that `submitCreate` throws (a platform
+ * fault, the fee cap, a node that could not answer) is not an answer about the link.
  */
 function isCreateRefusal(err: unknown): boolean {
-  return err instanceof ContractRevertError || err instanceof LegalBodyGasTooHighError;
+  return (
+    err instanceof ContractRevertError ||
+    err instanceof LegalBodyGasTooHighError ||
+    err instanceof AgentKeyChangedError
+  );
 }
 
 const now = (deps: LegalBodyOrderDeps) => (deps.now ?? Date.now)();

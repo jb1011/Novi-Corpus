@@ -12,9 +12,10 @@ import {NoviController} from "../src/NoviController.sol";
 ///         LegalBodyFactory owned by the controller from construction, and a NoviController that
 ///         grants the executor only the two legal-body selectors and pins both to the factory in
 ///         its constructor. The same constructor pins the factory's two release selectors
-///         (publishing and withdrawing a version of the body's code) to the factory and grants
-///         them to no one. Nothing is relayable before it is pinned, and no admin transaction
-///         follows: there is no acceptOwnership, no pin ceremony and no break-glass.
+///         (publishing and withdrawing a version of the body's code) and its take-back selector
+///         (taking a body back in its first 14 days) to the factory, and grants them to no one.
+///         Nothing is relayable before it is pinned, and no admin transaction follows: there is
+///         no acceptOwnership, no pin ceremony and no break-glass.
 /// @dev    Env:
 ///           PRIVATE_KEY              throwaway deployer key; it ends up holding no role
 ///           CHAIN_ID                 must equal the connected chain's id
@@ -192,6 +193,20 @@ contract DeployMinimal is Script {
                 !controller.hasRole(role, c.executor) && !controller.hasRole(role, c.admin)
                     && !controller.hasRole(role, deployer),
                 "a release selector is granted"
+            );
+        }
+        // Taking a body back is pinned to the factory and held by no one too: a take-back is a
+        // one-off ceremony of the role administrator, never a standing grant.
+        bytes4[] memory takeBack = ControllerSelectors.minimalTakeBackSelectors();
+        for (uint256 i = 0; i < takeBack.length; i++) {
+            require(
+                controller.boundTarget(takeBack[i]) == address(factory), "take-back selector not pinned to the factory"
+            );
+            bytes32 role = bytes32(takeBack[i]);
+            require(
+                !controller.hasRole(role, c.executor) && !controller.hasRole(role, c.admin)
+                    && !controller.hasRole(role, deployer),
+                "a take-back selector is granted"
             );
         }
 

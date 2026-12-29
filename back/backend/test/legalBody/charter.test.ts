@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { getAddress } from "viem";
 import { expect, test } from "vitest";
-import { CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1 } from "../../src/legalBody/texts/adoptionStatement";
+import {
+  CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
+  CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2,
+} from "../../src/legalBody/texts/adoptionStatement";
 import {
   type CharterFields,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_1,
@@ -9,6 +12,7 @@ import {
   LEGAL_BODY_CHARTER_2026_11_DRAFT_4,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
+  LEGAL_BODY_CHARTER_2026_12_DRAFT_8,
 } from "../../src/legalBody/texts/legalBodyCharter";
 import {
   type AgreementFields,
@@ -40,6 +44,7 @@ const CHARTERS = [
   LEGAL_BODY_CHARTER_2026_11_DRAFT_4,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
+  LEGAL_BODY_CHARTER_2026_12_DRAFT_8,
 ];
 const WITH = { ...FIELDS, scheduleA: "No grant is in force." };
 
@@ -49,10 +54,11 @@ const PINS = {
   "2026-11-draft-4": "2bc1eb1c387ef9ac7e2d9ad3bae6365ab7c01fce6d30afd29c562f8382ef9ca6",
   "2026-11-draft-5": "763f52ac1447c7f9f796140586840233d6ef104316360e86545fd3e339e68cfb",
   "2026-11-draft-6": "d36f8be675af0b9e8baa93ef68c97aa6432027005d628ddacf717c7adaf9180d",
+  "2026-12-draft-8": "3aa8dd9686bec03ee4334dbb97a0cad53f54d74a5570150d21332faf3ab01e20",
 } as const;
 
 test("each version of the Charter is a draft of the agreement text under its own name, and none is the served one", () => {
-  expect(LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS.slice(-5)).toEqual(CHARTERS);
+  expect(LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS.slice(-6)).toEqual(CHARTERS);
   for (const text of CHARTERS) {
     expect(text.id).toBe("legal-body-operating-agreement");
     expect(text.status).toBe("draft");
@@ -66,6 +72,7 @@ test.each([
   ["2026-11-draft-4", LEGAL_BODY_CHARTER_2026_11_DRAFT_4],
   ["2026-11-draft-5", LEGAL_BODY_CHARTER_2026_11_DRAFT_5],
   ["2026-11-draft-6", LEGAL_BODY_CHARTER_2026_11_DRAFT_6],
+  ["2026-12-draft-8", LEGAL_BODY_CHARTER_2026_12_DRAFT_8],
 ] as const)("a version that states a notice states it on its sixth line: %s", (_version, text) => {
   expect(text.template.split("\n")[5]).toBe(
     "Notice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).",
@@ -179,4 +186,12 @@ test("the sentence of adoption is one line of plain text, with no field", () => 
     ),
   ).toBe(true);
   expect(s.endsWith("I confirm each point of its section 13.")).toBe(true);
+});
+
+test("the second sentence of adoption is one line of plain text, with no field", () => {
+  const s = CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2;
+  expect(sha256(s)).toBe("54519d9b8a7ce93875507f82ffd4dac8d2b3c69de610b1a6e73b2f58f0d5e76b");
+  expect(Buffer.byteLength(s, "utf8")).toBe(717);
+  expect(s).toMatch(/^[\x20-\x7e]+$/);
+  expect(s).not.toMatch(/[{}]/);
 });

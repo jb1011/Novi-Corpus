@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { getAddress, isAddress } from "viem";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
 import { opsLog } from "../observability/opsLog";
+import { OUTBOX_KINDS } from "./emailOutboxRepository";
 
 /** Open (and create dirs for) a SQLite db. Use ":memory:" in tests. */
 export function openDatabase(path: string): Database.Database {
@@ -1396,13 +1397,20 @@ const SCHEDULED_JOB_RUNS_DDL = `
  *    time, and only a sent row a delivery state (with its time).
  * `last_error` holds an HTTP status and the provider's code, never a body the provider wrote.
  * Times are ms. The due index serves the job's one query: pending rows by their next attempt.
+ *
+ * The kinds are a CHECK, which SQLite cannot change in place: a database made before a kind was
+ * added is brought to this list by `migrateEmailOutboxKinds`, which rebuilds the table.
+ *
+ * The table's definition is written once, for two names: `IF NOT EXISTS email_outbox`, as the
+ * start runs it, and `email_outbox_next`, the name the rebuild writes a new table under first.
  */
-const EMAIL_OUTBOX_DDL = `
-  CREATE TABLE IF NOT EXISTS email_outbox (
+const emailOutboxTableDdl = (name: "IF NOT EXISTS email_outbox" | "email_outbox_next") => `
+  CREATE TABLE ${name} (
     email_id            TEXT PRIMARY KEY,
     kind                TEXT NOT NULL CHECK (kind IN ('filing_landed', 'waitlist_confirm',
                           'invite_code', 'identity_link', 'contact_upsert',
-                          'grant_signature_notice', 'grant_change_notice')),
+                          'grant_signature_notice', 'grant_change_notice',
+                          'legal_body_change_notice')),
     subject_ref         TEXT,
     idempotency_key     TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 256),
     to_address          TEXT CHECK (to_address IS NULL OR to_address != ''),
@@ -1432,12 +1440,66 @@ const EMAIL_OUTBOX_DDL = `
     CHECK (delivery_state IS NULL OR status = 'sent'),
     CHECK ((delivery_state IS NULL) = (delivery_at IS NULL))
   );
+`;
+
+/** The outbox's three indexes: made with the table, and made again after a rebuild. */
+const EMAIL_OUTBOX_INDEXES_DDL = `
   CREATE INDEX IF NOT EXISTS idx_email_outbox_due ON email_outbox(status, next_attempt_at);
   CREATE INDEX IF NOT EXISTS idx_email_outbox_failed ON email_outbox(failed_at)
     WHERE failed_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_email_outbox_provider_message
     ON email_outbox(provider_message_id) WHERE provider_message_id IS NOT NULL;
 `;
+
+const EMAIL_OUTBOX_DDL = `${emailOutboxTableDdl("IF NOT EXISTS email_outbox")}${EMAIL_OUTBOX_INDEXES_DDL}`;
+
+/**
+ * THE KINDS OF THE EMAIL OUTBOX, ON A DATABASE MADE BEFORE ONE OF THEM WAS ADDED. `CREATE TABLE IF
+ * NOT EXISTS` leaves an older table as it was made, with the older CHECK on its kinds, and SQLite
+ * cannot change a CHECK in place. So when the stored definition of `email_outbox` does not name
+ * every kind of `OUTBOX_KINDS`, the table is rebuilt from the code's definition: a new table is
+ * made under `email_outbox_next`, every row is copied into it with every column of the older table,
+ * its rowid included, the older table is dropped with its indexes, the new one takes its name, and
+ * the three indexes are made again. Every row keeps its id, its state and every value; every rule
+ * of the table but the list of kinds is the same before and after. Nothing else in the database
+ * names `email_outbox` (no foreign key, trigger or view), so nothing else is touched. A fresh
+ * database is made with the code's definition and has nothing to do here.
+ *
+ * As the funnel step does it: a look first, at the definition `sqlite_master` stores, which takes no
+ * write lock, so a start that finds every kind in place never waits for another process's write.
+ * When a kind is missing, one IMMEDIATE transaction looks again under the write lock (another
+ * process may have rebuilt the table in between, and then nothing is written) and makes the whole
+ * move, so a failure part-way leaves the table as it was. The new table is made without `IF NOT
+ * EXISTS`: a table already under that name stops the move, and is never handed the rows.
+ *
+ * After the rename SQLite stores the definition as `CREATE TABLE "email_outbox" (...)`, the name in
+ * quotes. The look reads only the quoted kinds in the text, so it finds them there as well.
+ */
+export function migrateEmailOutboxKinds(db: Database.Database): void {
+  const kindsMissing = (): boolean => {
+    const table = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_outbox'")
+      .get() as { sql: string } | undefined;
+    // `migrate` makes the table before this step; with no table there is nothing to bring up.
+    if (table === undefined) return false;
+    return OUTBOX_KINDS.some((kind) => !table.sql.includes(`'${kind}'`));
+  };
+  if (!kindsMissing()) return;
+  db.transaction(() => {
+    if (!kindsMissing()) return;
+    const columns = (db.prepare("PRAGMA table_info(email_outbox)").all() as { name: string }[])
+      .map((c) => `"${c.name}"`)
+      .join(", ");
+    db.exec(emailOutboxTableDdl("email_outbox_next"));
+    // Every column of the older table: one the new table did not have would stop the move.
+    db.exec(
+      `INSERT INTO email_outbox_next (rowid, ${columns}) SELECT rowid, ${columns} FROM email_outbox`,
+    );
+    db.exec("DROP TABLE email_outbox");
+    db.exec("ALTER TABLE email_outbox_next RENAME TO email_outbox");
+    db.exec(EMAIL_OUTBOX_INDEXES_DDL);
+  }).immediate();
+}
 
 /**
  * THE DELIVERY EVENTS NO SENT EMAIL CLAIMS YET (`email_delivery_orphans`, see
@@ -1816,7 +1878,14 @@ const STATEMENT_LOG_DDL = `
 `;
 
 /** The column of an adoption's words: the table's DDL and the step that adds it to a table made
- *  before it (`addAdoptionStatementColumn`) both use this one definition. */
+ *  before it (`addAdoptionStatementColumn`) both use this one definition. Its CHECK counts
+ *  characters, up to 2,000 (`length()` of a text: one for each code point). The repository's rule
+ *  (`requireStatement`) counts both: bytes of UTF-8, up to the factory's 2,048, and characters as
+ *  this CHECK counts them, up to its 2,000 (`MAX_ADOPTION_STATEMENT_CHARACTERS`), and so does the
+ *  start check of the words a deployment serves (in `legalBody/texts/sets.ts`). So words over 2,000
+ *  characters, even within 2,048 bytes, are refused before they reach this CHECK, which stays as
+ *  the database's own guard. For a text that holds a NUL, the server's count is the higher one:
+ *  SQLite's `length()` stops at the first NUL, so the server is the stricter. */
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 
@@ -1825,6 +1894,23 @@ const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
  *  one definition. */
 const AGREEMENT_ADOPTION_NOTICE_COLUMN =
   "guardian_notice_version TEXT CHECK (guardian_notice_version IS NULL OR length(guardian_notice_version) BETWEEN 1 AND 100)";
+
+/** The five columns of an adoption in the factory's own form (`legalBody/factoryAdoption.ts`): the
+ *  agent's ERC-8004 agentId (in the one spelling `sqlIsAgentId` holds, hidden bytes refused), the
+ *  agent's key, the number of the version of the legal body's code the body starts on, that
+ *  version's implementation, and the amendment delay the guardian signed, under the same rule as
+ *  `legal_bodies.amendment_delay`. Null in a row of an earlier form. The table's DDL and the step
+ *  that adds each to a table made before it (`addAdoptionAgentIdColumn`,
+ *  `addAdoptionAgentKeyColumn`, `addAdoptionStartVersionColumn`,
+ *  `addAdoptionImplementationColumn`, `addAdoptionAmendmentDelayColumn`) both use these
+ *  definitions. */
+const AGREEMENT_ADOPTION_AGENT_ID_COLUMN = `agent_id TEXT CHECK (agent_id IS NULL OR (${sqlIsAgentId("agent_id")}))`;
+const AGREEMENT_ADOPTION_AGENT_KEY_COLUMN = `agent_key TEXT CHECK (agent_key IS NULL OR (${sqlIsAddress("agent_key")}))`;
+const AGREEMENT_ADOPTION_START_VERSION_COLUMN =
+  "start_version INTEGER CHECK (start_version IS NULL OR (typeof(start_version) = 'integer' AND start_version > 0))";
+const AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN = `implementation TEXT CHECK (implementation IS NULL OR (${sqlIsAddress("implementation")}))`;
+const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
+  "amendment_delay INTEGER CHECK (amendment_delay IS NULL OR (typeof(amendment_delay) = 'integer' AND amendment_delay BETWEEN 172800 AND 2592000))";
 
 /**
  * THE ADOPTIONS OF AN ORDER'S OPERATING AGREEMENT (see `legalBodyAdoptionRepository.ts`): one row
@@ -1848,8 +1934,11 @@ const AGREEMENT_ADOPTION_NOTICE_COLUMN =
  * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
  * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
  * version of the Guardian's notice the screen named at the adoption, where the deployment shows
- * that notice, and is null otherwise. Both came after the table's first rows were written, so a
- * table made before them gains each by its own step, in this order.
+ * that notice, and is null otherwise. `agent_id`, `agent_key`, `start_version`, `implementation`
+ * and `amendment_delay` hold what an adoption in the factory's own form signs beyond the earlier
+ * forms, and are null in a row of an earlier form; the repository writes the five or none, and with
+ * them always the words, so the row is evidence on its own. All seven came after the table's first
+ * rows were written, so a table made before them gains each by its own step, in this order.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1867,6 +1956,11 @@ const AGREEMENT_ADOPTIONS_DDL = `
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ${AGREEMENT_ADOPTION_STATEMENT_COLUMN},
     ${AGREEMENT_ADOPTION_NOTICE_COLUMN},
+    ${AGREEMENT_ADOPTION_AGENT_ID_COLUMN},
+    ${AGREEMENT_ADOPTION_AGENT_KEY_COLUMN},
+    ${AGREEMENT_ADOPTION_START_VERSION_COLUMN},
+    ${AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN},
+    ${AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN},
     CHECK (rowid > 0)
   );
 
@@ -1920,6 +2014,39 @@ export function addAdoptionStatementColumn(db: Database.Database): void {
  *  already stored read back with no version: no notice was shown before them. */
 export function addAdoptionNoticeColumn(db: Database.Database): void {
   addAdoptionColumn(db, "guardian_notice_version", AGREEMENT_ADOPTION_NOTICE_COLUMN);
+}
+
+/** Adds the column of the agent an adoption in the factory's form names to an
+ *  `agreement_adoptions` made before it, once (`addAdoptionColumn`), after the version of the
+ *  Guardian's notice, which `migrate` adds first. The rows already stored read back in an earlier
+ *  form. */
+export function addAdoptionAgentIdColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "agent_id", AGREEMENT_ADOPTION_AGENT_ID_COLUMN);
+}
+
+/** Adds the column of the agent's key to an `agreement_adoptions` made before it, once
+ *  (`addAdoptionColumn`), after the agent's, which `migrate` adds first. */
+export function addAdoptionAgentKeyColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "agent_key", AGREEMENT_ADOPTION_AGENT_KEY_COLUMN);
+}
+
+/** Adds the column of the version the body starts on to an `agreement_adoptions` made before it,
+ *  once (`addAdoptionColumn`), after the agent's key, which `migrate` adds first. */
+export function addAdoptionStartVersionColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "start_version", AGREEMENT_ADOPTION_START_VERSION_COLUMN);
+}
+
+/** Adds the column of that version's implementation to an `agreement_adoptions` made before it,
+ *  once (`addAdoptionColumn`), after the version, which `migrate` adds first. */
+export function addAdoptionImplementationColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "implementation", AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN);
+}
+
+/** Adds the column of the amendment delay an adoption in the factory's form signs to an
+ *  `agreement_adoptions` made before it, once (`addAdoptionColumn`), after the implementation,
+ *  which `migrate` adds first. The rows already stored read back with no delay. */
+export function addAdoptionAmendmentDelayColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "amendment_delay", AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN);
 }
 
 /**
@@ -2719,6 +2846,27 @@ const GRANT_NOTICE_LINKS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'grant_notice_links: a link keeps its facts; its cancel and its report are each set once');
   END;
+`;
+
+/**
+ * THE CURSOR OF THE READER OF A FACTORY'S CHANGES (`legalBody/changeNotices.ts`): for each chain
+ * and legal-body factory, the next block the reader reads the factory's changes from. The reader
+ * writes it once, at the head plus one, the first time it runs, and from then on moves it only
+ * forward, to the block after a window it has read, in the transaction that notes the window's
+ * changes on their orders (`SqliteLegalBodyNoticeCursorRepository`).
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`: the legal-body schema step never sees it, and it
+ * references no table, so `migrate` creates it anywhere. The guards: the factory is an address
+ * (the repository stores it checksummed, one spelling per factory), the block a whole number from
+ * zero.
+ */
+const LEGAL_BODY_NOTICE_CURSOR_DDL = `
+  CREATE TABLE IF NOT EXISTS legal_body_notice_cursor (
+    chain_id   INTEGER NOT NULL,
+    factory    TEXT NOT NULL CHECK (${sqlIsAddress("factory")}),
+    next_block INTEGER NOT NULL CHECK (typeof(next_block) = 'integer' AND next_block >= 0),
+    PRIMARY KEY (chain_id, factory)
+  );
 `;
 
 /** Create tables if absent. Idempotent. */
@@ -3571,6 +3719,11 @@ export function migrate(db: Database.Database): void {
   db.exec(AGREEMENT_ADOPTIONS_DDL);
   addAdoptionStatementColumn(db);
   addAdoptionNoticeColumn(db);
+  addAdoptionAgentIdColumn(db);
+  addAdoptionAgentKeyColumn(db);
+  addAdoptionStartVersionColumn(db);
+  addAdoptionImplementationColumn(db);
+  addAdoptionAmendmentDelayColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
@@ -3638,6 +3791,11 @@ export function migrate(db: Database.Database): void {
   // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
   // the pot's notes do.
   db.exec(GRANT_NOTICE_LINKS_DDL);
+  // The cursor of the reader of the factory's changes references nothing.
+  db.exec(LEGAL_BODY_NOTICE_CURSOR_DDL);
+  // An outbox made before its latest kind is rebuilt with every kind; no write lock when they are
+  // all in place (`migrateEmailOutboxKinds`).
+  migrateEmailOutboxKinds(db);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

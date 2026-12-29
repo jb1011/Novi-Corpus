@@ -48,14 +48,14 @@ const deploy = (id = lb("1")) =>
     )
     .run(H("c"), id);
 
-test("migrate is idempotent and creates both tables", () => {
+test("migrate is idempotent and creates both tables, and beside them, outside their schema, the notice cursor's", () => {
   expect(() => migrate(db)).not.toThrow();
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'legal_bod%'")
     .all()
     .map((r) => (r as { name: string }).name)
     .sort();
-  expect(names).toEqual(["legal_bodies", "legal_body_events"]);
+  expect(names).toEqual(["legal_bodies", "legal_body_events", "legal_body_notice_cursor"]);
 });
 
 test("a draft needs no link fields; binding_state defaults to draft", () => {
