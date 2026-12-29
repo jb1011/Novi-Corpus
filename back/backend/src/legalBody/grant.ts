@@ -193,7 +193,7 @@ export function container(
 }
 
 /** A number that is a safe integer of at least 1. */
-const isWholeFromOne = (v: unknown): v is number =>
+export const isWholeFromOne = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
 const readAmount: Reader<number> = (field, raw, problems) =>

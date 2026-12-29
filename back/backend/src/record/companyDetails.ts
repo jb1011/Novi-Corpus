@@ -14,7 +14,12 @@ export function companyDetailsText(p: { companyName: string; filingNumber: strin
   bytes: Uint8Array;
   fingerprint: Hex;
 } {
-  if (!filedNamesPrintable({ legalName: p.companyName, filingNumber: p.filingNumber }))
+  // `filedNamesPrintable` takes a missing value as unchanged, so both must be text first.
+  if (
+    typeof p.companyName !== "string" ||
+    typeof p.filingNumber !== "string" ||
+    !filedNamesPrintable({ legalName: p.companyName, filingNumber: p.filingNumber })
+  )
     throw new Error(
       "company details: the name or the filing number cannot be printed as it stands",
     );

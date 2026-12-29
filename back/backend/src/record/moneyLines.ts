@@ -4,6 +4,7 @@ import {
   at,
   container,
   isFields,
+  isWholeFromOne,
   member,
   own,
   readAllowed,
@@ -62,9 +63,7 @@ const PERIOD_PROBLEM = "must be 7, 14 or 30";
 const PAYEES_PROBLEM = "must be anyone or a list of 1 to 20 addresses";
 
 const readAmount: Reader<number> = (field, raw, problems) =>
-  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MICRO_USD_MAX
-    ? raw
-    : refuse(problems, field, AMOUNT_PROBLEM);
+  isWholeFromOne(raw) && raw <= MICRO_USD_MAX ? raw : refuse(problems, field, AMOUNT_PROBLEM);
 
 const readPeriod: Reader<PeriodDays> = (field, raw, problems) =>
   PERIODS.find((days) => days === raw) ?? refuse(problems, field, PERIOD_PROBLEM);

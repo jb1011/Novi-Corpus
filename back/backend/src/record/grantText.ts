@@ -259,7 +259,8 @@ const actWords = (setting: GrantActSetting, unit: string, afterUnit = ""): strin
     ? `${aloneUpTo(setting.perAct, unit)}${afterUnit}${above(setting.above)}`
     : SETTING_WORDS.not_allowed;
 
-/** An act of part 3: above the agent's own amount, it always needs the guardian's signature. */
+/** An act of part 3: above the agent's own amount, it always needs the Guardian Wallet's
+ *  signature. */
 const heavyWords = (setting: GrantHeavySetting, unit: string): string =>
   setting.mode === "alone"
     ? `${aloneUpTo(setting.perAct, unit)}${above("guardian_signature")}`

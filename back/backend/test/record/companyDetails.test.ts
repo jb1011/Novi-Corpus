@@ -36,6 +36,8 @@ describe("the company's short text", () => {
     ["a number with a line feed at its end", { filingNumber: "2026-001234567\n" }],
     ["a number of 33 characters", { filingNumber: "1".repeat(33) }],
     ["a number that is not text", { filingNumber: 2026001234567 as never }],
+    ["a missing name", { companyName: undefined as never }],
+    ["a missing number", { filingNumber: undefined as never }],
   ])("%s is refused, never cleaned, and not repeated in the error", (_name, bad) => {
     expect(() => companyDetailsText({ ...COMPANY, ...bad })).toThrow(
       new Error("company details: the name or the filing number cannot be printed as it stands"),
