@@ -465,12 +465,12 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
 
     /// @dev An `avatar()` that burns all the gas it is given never makes the record answer
     ///      anything but the no. The read takes all but a 64th of the gas there is, and what is
-    ///      left pays for the no once there is enough of it. Measured once with slots warm, as in
-    ///      this suite, the largest amount at which the record runs out of gas is 17,511; accounts
-    ///      the record finds cold raise that edge. A record that runs out of gas fails closed: the
-    ///      payment does not pass. From 10,000 to 100,000 in steps of 500, each step below 20,000
-    ///      is the no or a revert with no data, and each from 20,000 up is the no; from 100,000 to
-    ///      8,000,000 in steps of 50,000, each is the no.
+    ///      left pays for the no once there is enough of it. Measured with solc 0.8.38 and slots
+    ///      warm, as in this suite, the largest amount at which the record runs out of gas is
+    ///      18,352; accounts the record finds cold raise that edge. A record that runs out of gas
+    ///      fails closed: the payment does not pass. From 10,000 to 100,000 in steps of 500, each
+    ///      step below 20,000 is the no or a revert with no data, and each from 20,000 up is the
+    ///      no; from 100,000 to 8,000,000 in steps of 50,000, each is the no.
     function test_check_burningAvatarAtEveryGasAmount() public {
         (, bytes12 id,) = _paying();
         address caller = address(new MockMisbehaving(MockMisbehaving.Mode.BurnsAllGas, _avatarWord()));
