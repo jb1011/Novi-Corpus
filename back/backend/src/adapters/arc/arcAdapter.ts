@@ -16,6 +16,7 @@ import {
   parseEventLogs,
   parseTransaction,
   recoverTransactionAddress,
+  toFunctionSelector,
 } from "viem";
 import {
   agentTreasuryAbi,
@@ -78,6 +79,13 @@ const EIP712_DOMAIN_ABI = [
     ],
   },
 ] as const;
+
+/** The only functions of the Treasury Record the platform sends: the three that publish a text. */
+const RECORD_TEXT_SELECTORS: ReadonlySet<string> = new Set(
+  ["publish(bytes)", "stagePart(bytes32,bytes)", "publishStaged(bytes32)"].map((signature) =>
+    toFunctionSelector(signature),
+  ),
+);
 
 /** A wallet client that is known to carry the platform account — the shape the sign path needs. */
 type PlatformWallet = LocalWallet;
@@ -162,6 +170,9 @@ export interface ArcAdapterDeps {
    *  (`data = calldata ++ target20`), with managerWallet demoted to executor/tx sender. Absent =>
    *  legacy direct calls, byte-identical to pre-controller behavior. */
   controller?: Address;
+  /** The Treasury Record, the one address {ArcAdapter.prepareRecordCall} prepares a call to.
+   *  Absent: it refuses every call. */
+  recordCallTarget?: Address;
 }
 
 export interface CreateEntityParams {
@@ -235,6 +246,8 @@ export class ArcAdapter {
     data?: Hex;
     value?: bigint;
     gas?: bigint;
+    maxFeePerGas?: bigint;
+    maxPriorityFeePerGas?: bigint;
   }): Promise<PreparedPlatformTx> {
     return prepareLocalTx(this.d.managerWallet, p);
   }
@@ -533,6 +546,39 @@ export class ArcAdapter {
         "ArcAdapter: manager wallet has no account (hoist an account on the WalletClient) — refusing to send as the zero address",
       );
     return this.prepareAsPlatform({ account, to, value, gas });
+  }
+
+  /**
+   * The first half of a call that publishes a text in the Treasury Record, prepared like
+   * {prepareNativeAsPlatform} and sent by {sendPreparedAsPlatform}.
+   *
+   * The platform's key can do nothing else there: any other address and any other function are
+   * refused before the node is asked anything. The gas and both fees are the caller's, and are
+   * written over whatever the preparation came back with, so they bound what the send can cost.
+   */
+  async prepareRecordCall(p: {
+    to: Address;
+    data: Hex;
+    gas: bigint;
+    maxFeePerGas: bigint;
+    maxPriorityFeePerGas: bigint;
+  }): Promise<PreparedPlatformTx> {
+    const { to, data, gas, maxFeePerGas, maxPriorityFeePerGas } = p;
+    const target = this.d.recordCallTarget;
+    if (!target || !isAddressEqual(to, target))
+      throw new Error(
+        "ArcAdapter: a record call goes to the configured Treasury Record and nowhere else",
+      );
+    if (!RECORD_TEXT_SELECTORS.has(data.slice(0, 10).toLowerCase()))
+      throw new Error("ArcAdapter: a record call only publishes texts, by one of three functions");
+    const account = this.d.managerWallet.account;
+    if (!account)
+      throw new Error(
+        "ArcAdapter: manager wallet has no account (hoist an account on the WalletClient): refusing to send as the zero address",
+      );
+    const fees = { maxFeePerGas, maxPriorityFeePerGas };
+    const prepared = await this.prepareAsPlatform({ account, to, data, gas, ...fees });
+    return { ...prepared, gas, ...fees };
   }
 
   /**
