@@ -163,7 +163,12 @@ describe("the sample server", () => {
       name: "Atlas Freight DAO LLC",
       number: SAMPLE.filingNumber,
     });
-    expect(await server.readAgentAnswer()).toEqual({ wallet: SAMPLE.wallet });
+    expect(await server.readAgentAnswer()).toEqual({
+      wallet: SAMPLE.wallet,
+      identityOwner: null,
+      written: false,
+      expiresAt: 1_000 + 270_000,
+    });
   });
 
   test("a payment that does not go through says why, and files nothing", async () => {
@@ -231,12 +236,53 @@ describe("the sample server", () => {
       expect(await server.checkCode("phone", wrong), wrong).toBe(false);
   });
 
-  test("the approval goes through its four stages before it is live", async () => {
+  test("the approval waits at each part that is signed, and makes the legal body by itself", async () => {
     const { server } = make(journeyAt("sign"));
     await server.startApproval();
-    const stages = [];
-    for (let i = 0; i < 6; i++) stages.push(await server.readApproval());
-    expect(stages).toEqual(["adopting", "linking", "creating", "pointing", "live", "live"]);
+    const read = async (times: number) => {
+      const stages = [];
+      for (let i = 0; i < times; i++) stages.push(await server.readApproval());
+      return stages;
+    };
+    expect(await read(3)).toEqual(["adopting", "adopting", "adopting"]);
+    await server.giveApproval(["adopting"], SAMPLE.signature);
+    expect(await read(3)).toEqual(["adopting", "linking", "linking"]);
+    await server.giveApproval(["linking", "pointing"], SAMPLE.signature);
+    expect(await read(5)).toEqual(["linking", "creating", "pointing", "live", "live"]);
+  });
+
+  test("the agent's proof runs out, and a new one is asked for", async () => {
+    let now = 1_000;
+    const { server, controls } = createSampleServer(journeyAt("wait"), {
+      wait: async () => {},
+      now: () => now,
+    });
+    controls.agentAnswers();
+    now += 269_000;
+    expect(await server.readAgentAnswer()).not.toBeNull();
+    now += 1_000;
+    expect(await server.readAgentAnswer()).toBeNull();
+    await server.askAgentAgain();
+    expect((await server.readAgentAnswer())?.expiresAt).toBe(now + 270_000);
+    controls.proofRunsOut();
+    expect(await server.readAgentAnswer()).toBeNull();
+    // Once its wallet is written there is nothing left to run out.
+    await server.askAgentAgain();
+    await server.writeAgentWallet(SAMPLE.signature);
+    controls.proofRunsOut();
+    expect((await server.readAgentAnswer())?.written).toBe(true);
+  });
+
+  test("a message carried by hand takes the signature of that wallet, and no other", async () => {
+    const { server } = make(journeyAt("wait"));
+    const { text } = await server.readHandMessage(SAMPLE.wallet);
+    expect(text).toContain(SAMPLE.wallet);
+    expect(text).toMatch(/^Sample message/);
+    expect(await server.answerByHand(SAMPLE.wallet, `0x${"11".repeat(65)}`)).toBeNull();
+    expect(await server.readAgentAnswer()).toBeNull();
+    const answer = await server.answerByHand(SAMPLE.wallet, SAMPLE.signature);
+    expect(answer).toMatchObject({ wallet: SAMPLE.wallet, written: false });
+    expect(await server.readAgentAnswer()).toEqual(answer);
   });
 
   test("the agent's code runs out when the page says it does", async () => {

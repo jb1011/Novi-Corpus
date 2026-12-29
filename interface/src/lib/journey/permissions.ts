@@ -116,17 +116,6 @@ export function repeatLimits(permissions: Permissions, from: ActKey): Permission
   return { ...permissions, acts };
 }
 
-/** Whether what the screen keeps closed is as it was at the start. */
-export const restIsLeft = (permissions: Permissions): boolean =>
-  HEAVY_ACTS.every((act) => permissions.heavyActs[act].mode === "not_allowed") &&
-  permissions.counterparties === "anyone" &&
-  permissions.ends === "none";
-
-/** Puts it back as it was at the start. */
-export function leaveRest(permissions: Permissions): Permissions {
-  return { ...emptyPermissions(), acts: permissions.acts };
-}
-
 /** The grant as the server takes it: numbers for the amounts, a calendar day for the end. */
 export function grantJson(grant: Permissions): Record<string, unknown> {
   const plain = (typed: string): string => String(wholeDollars(typed) ?? typed);
@@ -248,6 +237,40 @@ export const permissionsProblem = (permissions: Permissions, today?: string): Fo
 
 export const actsOn = (permissions: Permissions): ActKey[] =>
   ACT_LINES.filter(({ key }) => permissions.acts[key].allowed).map(({ key }) => key);
+
+export const heavierOn = (permissions: Permissions): HeavyAct[] =>
+  HEAVY_ACTS.filter((act) => permissions.heavyActs[act].mode !== "not_allowed");
+
+/** The acts whose examples a founder reads most easily come first. */
+const EXAMPLES: readonly ActKey[] = [
+  "issueInvoice",
+  "buy",
+  "pay",
+  "provideServices",
+  "acceptEngagement",
+  "engageContractor",
+];
+const NOT_ON_EXAMPLES: readonly HeavyAct[] = ["borrow", "employ", "guarantee", "transferProperty"];
+
+/** What the agent's signature is worth, on examples taken from the founder's own answers: an act
+ *  with its whole limit, and one that is not on. Null while there is none. */
+export function signingExamples(permissions: Permissions): {
+  on: { act: ActKey; perAct: number; above: Above } | null;
+  notOn: ActKey | HeavyAct | null;
+} {
+  const act = EXAMPLES.find((each) => limitIsWhole(permissions, each));
+  const above = act === undefined ? "" : permissions.acts[act].above;
+  return {
+    on:
+      act === undefined || above === ""
+        ? null
+        : { act, perAct: wholeDollars(permissions.acts[act].perAct)!, above },
+    notOn:
+      NOT_ON_EXAMPLES.find((each) => permissions.heavyActs[each].mode === "not_allowed") ??
+      EXAMPLES.find((each) => !permissions.acts[each].allowed) ??
+      null,
+  };
+}
 
 /** The limits when every act has the same ones, or null when they differ or one is missing. */
 export function sharedLimits(

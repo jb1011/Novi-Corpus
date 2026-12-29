@@ -59,6 +59,15 @@ export const FILING_STAGES: readonly FilingStage[] = [
   "complete",
 ];
 
+/**
+ * How the company gets its tax number. `asked`: the founder's address is in the United States, and
+ * the review asks for their Social Security number. `given`: they gave it, and it is not here.
+ * `declined`: they prefer not to. `form`: they live elsewhere. These last two sign a form during the
+ * wait, and then it is `signed`.
+ */
+export const TAX_NUMBER = ["unknown", "asked", "given", "declined", "form", "signed"] as const;
+export type TaxNumber = (typeof TAX_NUMBER)[number];
+
 /** The longest line about the agent. */
 export const DOES_MAX = 120;
 
@@ -75,6 +84,7 @@ export type JourneyState = {
   companyPurpose: string;
   companyIndustry: string;
   checks: Record<CheckKey, CheckState>;
+  taxNumber: TaxNumber;
   kitKept: boolean;
   /** What the Charter said when the founder confirmed it (`charterKey`), or null. An answer
    *  changed afterwards makes another Charter, and that one has not been read. */
@@ -85,10 +95,15 @@ export type JourneyState = {
   filedName: string | null;
   filingNumber: string | null;
   agentWallet: string | null;
+  /** The wallet that owns the agent's identity, when the agent brought one that is not the
+   *  founder's. Null when the identity is the founder's own. */
+  identityOwner: string | null;
   walletWritten: boolean;
   finalCharterRead: boolean;
   presenceConfirmed: boolean;
   live: boolean;
+  /** The one wallet the agent's invoices are paid to, once it is declared. */
+  paidTo: string | null;
 };
 
 export function newJourney(): JourneyState {
@@ -104,6 +119,7 @@ export function newJourney(): JourneyState {
     companyPurpose: "",
     companyIndustry: "",
     checks: { person: "todo", residence: "todo", identity: "todo", reach: "todo" },
+    taxNumber: "unknown",
     kitKept: false,
     charterReadOf: null,
     payMethod: null,
@@ -112,10 +128,12 @@ export function newJourney(): JourneyState {
     filedName: null,
     filingNumber: null,
     agentWallet: null,
+    identityOwner: null,
     walletWritten: false,
     finalCharterRead: false,
     presenceConfirmed: false,
     live: false,
+    paidTo: null,
   };
 }
 
@@ -141,16 +159,19 @@ export type JourneyEvent =
   | { type: "companyNames"; value: readonly [string, string, string] }
   | { type: "companyDoes"; purpose: string; industry: string }
   | { type: "check"; check: CheckKey; result: "passed" | "failed" }
+  | { type: "taxNumber"; value: Exclude<TaxNumber, "unknown"> }
   | { type: "kitKept" }
   | { type: "charterRead" }
   | { type: "payMethod"; value: PayMethod }
   | { type: "paid"; reference: string }
   | { type: "filing"; stage: FilingStage; name: string | null; number: string | null }
-  | { type: "agentAnswered"; wallet: string }
+  /** `written`: the identity it brought names this wallet already. */
+  | { type: "agentAnswered"; wallet: string; identityOwner: string | null; written: boolean }
   | { type: "walletWritten" }
   | { type: "finalCharterRead" }
   | { type: "presenceConfirmed" }
-  | { type: "live" };
+  | { type: "live" }
+  | { type: "paidTo"; wallet: string };
 
 /** The facts after an event. Moving between screens is `steps.ts`. An event that changes nothing
  *  returns the same object, so a page that asks the server every second does not redraw. */
@@ -179,6 +200,8 @@ export function applyEvent(state: JourneyState, event: JourneyEvent): JourneySta
       return { ...state, companyPurpose: event.purpose, companyIndustry: event.industry };
     case "check":
       return { ...state, checks: { ...state.checks, [event.check]: event.result } };
+    case "taxNumber":
+      return { ...state, taxNumber: event.value };
     case "kitKept":
       return { ...state, kitKept: true };
     case "charterRead":
@@ -203,8 +226,15 @@ export function applyEvent(state: JourneyState, event: JourneyEvent): JourneySta
       };
     }
     case "agentAnswered":
-      if (state.paymentReference === null || state.agentWallet === event.wallet) return state;
-      return { ...state, agentWallet: event.wallet, walletWritten: false };
+      if (state.paymentReference === null) return state;
+      if (state.agentWallet === event.wallet && state.identityOwner === event.identityOwner)
+        return state;
+      return {
+        ...state,
+        agentWallet: event.wallet,
+        identityOwner: event.identityOwner,
+        walletWritten: event.written,
+      };
     case "walletWritten":
       return state.agentWallet === null ? state : { ...state, walletWritten: true };
     case "finalCharterRead":
@@ -213,6 +243,8 @@ export function applyEvent(state: JourneyState, event: JourneyEvent): JourneySta
       return { ...state, presenceConfirmed: true };
     case "live":
       return { ...state, live: true };
+    case "paidTo":
+      return state.live ? { ...state, paidTo: event.wallet } : state;
   }
 }
 

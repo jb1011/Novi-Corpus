@@ -1,6 +1,6 @@
 /** The card and the agent's mark: what is on them is true, and nothing more. */
 import { describe, expect, test } from "vitest";
-import { cardOf, dayInWords, groupDigits, mayText } from "@/lib/journey/card";
+import { cardOf, dayInWords, groupDigits, mayInShort, mayLine, type MayRow } from "@/lib/journey/card";
 import {
   BAND_LINES,
   RING_LINES,
@@ -15,6 +15,7 @@ import { emptyPermissions, type Permissions } from "@/lib/journey/permissions";
 import { journeyAt } from "@/lib/journey/samples";
 import { SCREENS, applyEvent, newJourney } from "@/lib/journey/state";
 import { isStill } from "@/lib/journey/steps";
+import { CARD } from "@/lib/journey/words";
 
 describe("the card", () => {
   test("starts as an outline", () => {
@@ -29,58 +30,85 @@ describe("the card", () => {
   const mayWith = (more: Partial<Permissions>) =>
     cardOf({ ...journeyAt("save"), permissions: { ...permissions, ...more } }).may;
 
-  test("says what the agent may do, each act with its own limit", () => {
-    expect(mayText(mayWith({}))).toBe(
-      "Provide its services up to 1,000, accept jobs up to 1,000, send invoices up to 5,000, " +
-        "receive payments, buy up to 300 (2,000 over thirty days). " +
-        "In US dollars, per act. Above that, with your signature.",
-    );
+  /** A line of the table as it is read: its name, then what stands in its columns. */
+  const read = ({ says, perAct, per30Days, words }: MayRow) =>
+    [says, perAct, per30Days, words].filter((cell) => cell !== null);
+
+  test("says what the agent may do as a table, each act with its own amounts", () => {
+    const may = mayWith({})!;
+    expect(may.rows.map(read)).toEqual([
+      ["Provide its services", "1,000"],
+      ["Accept jobs", "1,000"],
+      ["Send invoices", "5,000"],
+      ["Receive payments"],
+      ["Buy", "300", "2,000"],
+    ]);
+    expect([may.thirty, may.above]).toEqual([true, "guardian_signature"]);
+    expect(mayWith({ acts: { ...acts, buy: { ...acts.buy, allowed: false } } })?.thirty).toBe(false);
   });
 
   test("a limit is on it once it is whole, and what holds for all once all are", () => {
-    expect(mayText(mayWith({ acts: { ...acts, buy: { ...acts.buy, above: "" } } }))).toBe(
-      "Provide its services up to 1,000, accept jobs up to 1,000, send invoices up to 5,000, " +
-        "receive payments, buy.",
-    );
+    const may = mayWith({ acts: { ...acts, buy: { ...acts.buy, above: "" } } })!;
+    const buy = may.rows.find(({ of }) => of === "buy")!;
+    expect(read(buy)).toEqual(["Buy"]);
+    // It takes an amount, so its place in the table is a blank and not a tick.
+    expect(buy.limited).toBe(true);
+    expect(may.above).toBeNull();
   });
 
-  test("the same limit for every act is said once", () => {
-    const line = { ...acts.buy, perAct: "500", per30Days: "2000" };
-    expect(
-      mayText(mayWith({ acts: { ...emptyPermissions().acts, provideServices: line, buy: line } })),
-    ).toBe(
-      "Provide its services, buy. " +
-        "Up to 500 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
-    );
-  });
-
-  test("says which acts may go above their limit, when only some may", () => {
+  test("marks the acts that may go above their limit, when only some may", () => {
     const closed = (act: "buy" | "issueInvoice") => ({ ...acts[act], above: "not_allowed" as const });
-    expect(mayWith({ acts: { ...acts, buy: closed("buy"), issueInvoice: closed("issueInvoice") } })?.terms).toEqual([
-      "In US dollars, per act.",
-      "Above that, with your signature: provide its services, accept jobs. Nothing above the others.",
+    const some = mayWith({ acts: { ...acts, buy: closed("buy"), issueInvoice: closed("issueInvoice") } })!;
+    expect(some.above).toBe("some");
+    expect(some.rows.filter(({ signed }) => signed).map(({ of }) => of)).toEqual([
+      "provideServices",
+      "acceptEngagement",
     ]);
+    const none = mayWith({ acts: { ...emptyPermissions().acts, buy: closed("buy") } })!;
+    expect(none.above).toBe("not_allowed");
   });
 
-  test("says what the founder changed in the rest, line by line", () => {
-    expect(
-      mayWith({
-        heavyActs: {
-          ...permissions.heavyActs,
-          employ: { mode: "guardian_signature", perAct: "" },
-          borrow: { mode: "alone", perAct: "1,000" },
-        },
-        counterparties: "active_legal_body",
-        ends: "date",
-        endsOn: "2999-6-30",
-      })?.terms.slice(2),
-    ).toEqual([
-      "Borrow, up to 1,000 US dollars per act.",
-      "Only with your signature: employ.",
-      "Only with a party whose own legal body is active.",
-      "Until 30 June 2999.",
+  const changed: Partial<Permissions> = {
+    heavyActs: {
+      ...permissions.heavyActs,
+      employ: { mode: "guardian_signature", perAct: "" },
+      borrow: { mode: "alone", perAct: "1,000" },
+    },
+    counterparties: "active_legal_body",
+    ends: "date",
+    endsOn: "2999-6-30",
+  };
+
+  test("says what the founder changed in the three more settings, a line each", () => {
+    expect(mayWith(changed)?.rows.slice(5).map(read)).toEqual([
+      ["Employ", CARD.withSignature],
+      ["Borrow", "1,000"],
+      [CARD.dealsWith, CARD.onlyLegalBodies],
+      [CARD.until, "30 June 2999"],
     ]);
+    // Borrowing on its own stops at its amount, so not every line goes above with a signature.
+    expect(mayWith(changed)?.above).toBe("some");
+    expect(mayInShort({ ...permissions, ...changed })).toContain("7 things");
     expect(dayInWords("2027-01-05")).toBe("5 January 2027");
+  });
+
+  test("an end date that is over, or that is no day, is not on it", () => {
+    for (const endsOn of ["2020-12-31", "2027-6-", ""])
+      expect(mayWith({ ends: "date", endsOn })?.rows.map(({ of }) => of), endsOn).not.toContain("ends");
+  });
+
+  test("the same lines are sentences in a text", () => {
+    expect(mayWith(changed)?.rows.map(mayLine)).toEqual([
+      "Provide its services: up to 1,000 US dollars per act. Above that, with your signature.",
+      "Accept jobs: up to 1,000 US dollars per act. Above that, with your signature.",
+      "Send invoices: up to 5,000 US dollars per act. Above that, with your signature.",
+      "Receive payments",
+      "Buy: up to 300 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
+      "Employ: With your signature",
+      "Borrow: up to 1,000 US dollars per act. Nothing above that.",
+      "Deals with: Active legal bodies",
+      "Until: 30 June 2999",
+    ]);
   });
 
   test("the company goes from its first name to its filed name and number", () => {

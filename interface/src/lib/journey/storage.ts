@@ -18,6 +18,7 @@ import {
   FILING_STAGES,
   PAY_METHODS,
   SCREENS,
+  TAX_NUMBER,
   newJourney,
   type CheckState,
   type JourneyState,
@@ -25,7 +26,7 @@ import {
 import { landing } from "./steps";
 
 export const STORAGE_NAME = "novi-journey-preview";
-const VERSION = 4;
+const VERSION = 5;
 
 export const KEPT = [
   "screen",
@@ -39,6 +40,7 @@ export const KEPT = [
   "companyPurpose",
   "companyIndustry",
   "checks",
+  "taxNumber",
   "kitKept",
   "charterReadOf",
   "payMethod",
@@ -47,10 +49,12 @@ export const KEPT = [
   "filedName",
   "filingNumber",
   "agentWallet",
+  "identityOwner",
   "walletWritten",
   "finalCharterRead",
   "presenceConfirmed",
   "live",
+  "paidTo",
 ] as const satisfies readonly (keyof JourneyState)[];
 
 export function toKept(state: JourneyState): string {
@@ -134,6 +138,7 @@ export function fromKept(saved: string | null): JourneyState | null {
     !names.every(isText) ||
     !isText(k.companyPurpose) ||
     !isText(k.companyIndustry) ||
+    !oneOf(TAX_NUMBER, k.taxNumber) ||
     !isFlag(k.kitKept) ||
     !isTextOrNull(k.charterReadOf) ||
     (k.payMethod !== null && !oneOf(PAY_METHODS, k.payMethod)) ||
@@ -142,10 +147,12 @@ export function fromKept(saved: string | null): JourneyState | null {
     !isTextOrNull(k.filedName) ||
     !isTextOrNull(k.filingNumber) ||
     !isTextOrNull(k.agentWallet) ||
+    !isTextOrNull(k.identityOwner) ||
     !isFlag(k.walletWritten) ||
     !isFlag(k.finalCharterRead) ||
     !isFlag(k.presenceConfirmed) ||
-    !isFlag(k.live)
+    !isFlag(k.live) ||
+    !isTextOrNull(k.paidTo)
   )
     return null;
   return landing({
@@ -160,6 +167,7 @@ export function fromKept(saved: string | null): JourneyState | null {
     companyPurpose: k.companyPurpose,
     companyIndustry: k.companyIndustry,
     checks,
+    taxNumber: k.taxNumber,
     kitKept: k.kitKept,
     charterReadOf: k.charterReadOf,
     payMethod: k.payMethod,
@@ -168,10 +176,12 @@ export function fromKept(saved: string | null): JourneyState | null {
     filedName: k.filedName,
     filingNumber: k.filingNumber,
     agentWallet: k.agentWallet,
+    identityOwner: k.identityOwner,
     walletWritten: k.walletWritten,
     finalCharterRead: k.finalCharterRead,
     presenceConfirmed: k.presenceConfirmed,
     live: k.live,
+    paidTo: k.paidTo,
   });
 }
 

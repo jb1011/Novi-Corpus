@@ -2,14 +2,15 @@
  *  What each screen says in each of its states, what it locks and why, without a browser. */
 import { describe, expect, test } from "vitest";
 import {
+  NO_ANSWER,
   codeDigits,
-  contactSent,
   emailIsWhole,
   emptyContact,
+  inUnitedStates,
   phoneNumber,
+  socialSecurityProblem,
   socialSecurityTyped,
   stopProblem,
-  stopsOf,
   type Contact,
 } from "@/lib/journey/contact";
 import { KIT_WORDS, kitMail, kitPdf, kitText, placesAsked, wordsMatch } from "@/lib/journey/kit";
@@ -32,15 +33,14 @@ import {
   RECEIPT,
   RESIDENCE,
   REVIEW,
+  TAX_NUMBER,
 } from "@/lib/journey/words";
 import { RESIDENCE_COUNTRIES } from "@/lib/legalBody/residence";
-import { count, drawn, locked } from "./journeyDrawn";
+import { button, count, drawn, locked } from "./journeyDrawn";
 
 const checked = (check: CheckKey, result: "passed" | "failed"): Partial<JourneyState> => ({
   checks: { ...journeyAt(check).checks, [check]: result },
 });
-/** What the main button says. */
-const button = (html: string): string => /class="j-go"[^>]*><span>([^<]*)</.exec(html)?.[1] ?? "";
 const PROBLEM = 'class="j-problem"';
 
 describe("the four checks", () => {
@@ -110,7 +110,6 @@ describe("where the founder can be reached", () => {
     ...whole,
     address: { ...whole.address, street: "1 Sample Street", city: "Sampletown", postalCode: "00000", ...more },
   });
-  const inTexas = at({ place: { country: "USA", region: "TX" } });
 
   test("an email and a phone need their code, and say first what is wrong with them", () => {
     const empty = emptyContact();
@@ -136,21 +135,10 @@ describe("where the founder can be reached", () => {
     expect(stopProblem(at({}), "address")).toBeNull();
   });
 
-  test("the Social Security number is asked of an address in the United States only", () => {
-    expect(stopsOf(at({}))).toEqual(["email", "phone", "address"]);
-    expect(stopsOf(inTexas)).toEqual(["email", "phone", "address", "taxNumber"]);
-    expect(stopProblem(inTexas, "taxNumber")?.problem).toBe("gives");
-    expect(stopProblem({ ...inTexas, gives: "no" }, "taxNumber")).toBeNull();
-    const gives = { ...inTexas, gives: "yes" as const };
-    expect(stopProblem({ ...gives, socialSecurity: "000-00" }, "taxNumber")?.problem).toBe("socialSecurity");
-    expect(stopProblem({ ...gives, socialSecurity: "000-00-0000" }, "taxNumber")).toBeNull();
-  });
-
-  test("the number is sent only when it is asked for and given", () => {
-    const typed = { gives: "yes" as const, socialSecurity: "000-00-0000" };
-    expect(contactSent({ ...inTexas, ...typed }).socialSecurity).toBe("000-00-0000");
-    expect(contactSent({ ...inTexas, ...typed, gives: "no" }).socialSecurity).toBeNull();
-    expect(contactSent({ ...at({}), ...typed }).socialSecurity).toBeNull();
+  test("asks for no Social Security number: that comes with the payment", () => {
+    expect(drawn("reach")).not.toContain("Social Security");
+    expect(inUnitedStates(at({ place: { country: "USA", region: "TX" } }).address)).toBe(true);
+    expect(inUnitedStates(at({}).address)).toBe(false);
   });
 
   test("what is typed is read the way people type it", () => {
@@ -278,6 +266,46 @@ describe("the review", () => {
     expect(lockOf(first)).toBe(LOCKS.charter);
   });
 
+  test("asks a founder in the United States for their Social Security number, between the Charter and the price", () => {
+    const asked = { ...read, taxNumber: "asked" as const };
+    const html = drawn("review", asked);
+    const places = [REVIEW.charter, TAX_NUMBER.title, REVIEW.price].map((says) => html.indexOf(says));
+    expect([...places].sort((a, b) => a - b)).toEqual(places);
+    expect(places[0]).toBeGreaterThan(0);
+    expect(html).toContain(LOCKS.number.gives);
+    expect(html).not.toContain('checked=""');
+    expect(locked(html)).toBe(true);
+    // Its own choice comes before the way to pay, and after the Charter.
+    expect(lockOf(asked)).toBe(LOCKS.number.gives);
+    expect(lockOf({ ...asked, charterReadOf: null })).toBe(LOCKS.charter);
+    expect(goNext({ ...asked, payMethod: "card" }).screen).toBe("review");
+  });
+
+  test("says what the founder answered about the number, without it, and lets them change it", () => {
+    for (const [taxNumber, says] of [
+      ["given", TAX_NUMBER.given],
+      ["declined", TAX_NUMBER.declined],
+    ] as const) {
+      const html = drawn("review", { ...read, taxNumber });
+      expect(html).toContain(says);
+      expect(html).toContain(`aria-label="${TAX_NUMBER.change}: ${TAX_NUMBER.title}"`);
+      expect(html).not.toContain('type="password"');
+      expect(lockOf({ ...read, taxNumber })).toBe(LOCKS.payMethod);
+    }
+  });
+
+  test("does not speak of it to a founder who lives elsewhere", () => {
+    for (const taxNumber of ["form", "unknown"] as const)
+      expect(drawn("review", { taxNumber })).not.toContain(TAX_NUMBER.title);
+  });
+
+  test("the number has nine digits, or the founder prefers not to give it", () => {
+    expect(socialSecurityProblem(NO_ANSWER)).toBe("gives");
+    expect(socialSecurityProblem({ gives: "no", number: "" })).toBeNull();
+    expect(socialSecurityProblem({ gives: "yes", number: "000-00" })).toBe("socialSecurity");
+    expect(socialSecurityProblem({ gives: "yes", number: "000-00-0000" })).toBeNull();
+  });
+
   test("an answer changed after the reading makes another Charter, and it is read again", () => {
     const changed = applyEvent(read, { type: "agentName", value: "Mercury" });
     expect(isDone(changed, "review")).toBe(false);
@@ -291,8 +319,11 @@ describe("the review", () => {
     const text = sampleCharter(draftOf(journeyAt("review")));
     expect(text.split("\n")[0]).toMatch(/^Sample text.*not the Charter.*binds nobody/);
     expect(text).toContain(`Its name: ${SAMPLE.agentName}`);
-    expect(text).toContain("- Send invoices up to 5,000\n");
-    expect(text).toContain("- Buy up to 300 (2,000 over thirty days)\n");
+    expect(text).toContain("- Send invoices: up to 5,000 US dollars per act. Above that, with your signature.\n");
+    expect(text).toContain("- Buy: up to 300 US dollars per act, 2,000 over thirty days.");
+    const final = sampleCharter(draftOf(journeyAt("sign")), { name: "X DAO LLC", number: "N-1" });
+    expect(final.split("\n")[0]).toBe(text.split("\n")[0]);
+    for (const says of ["Its filed name: X DAO LLC", "Its filing number: N-1"]) expect(final).toContain(says);
   });
 });
 

@@ -10,9 +10,10 @@ const quick = { wait: async () => {}, now: () => 0 };
 
 async function answer(
   state: JourneyState,
-  { server, controls }: ReturnType<typeof createSampleServer>,
+  { server, controls, approver }: ReturnType<typeof createSampleServer>,
 ): Promise<JourneyState> {
-  for await (const event of sampleWalk(state, server, controls)) state = advance(state, event);
+  for await (const event of sampleWalk(state, server, controls, approver))
+    state = advance(state, event);
   return state;
 }
 
@@ -69,6 +70,24 @@ describe("the sample walk", () => {
       expect(state.agentWallet).not.toBeNull();
       expect(isFiled(state)).toBe(true);
       expect(goNext(state).screen).toBe("sign");
+    }
+  });
+
+  test("an approval that is closed leaves everything where it was", async () => {
+    for (const screen of ["kit", "wait", "sign"] as const) {
+      const start = journeyAt(screen, newJourney());
+      const sample = createSampleServer(start, quick);
+      sample.controls.setNextApproval(false);
+      const closed = await answer(start, sample);
+      expect([closed.kitKept, closed.walletWritten, closed.live], screen).toEqual([
+        start.kitKept,
+        start.walletWritten,
+        false,
+      ]);
+      expect(goNext(closed).screen, screen).toBe(screen);
+      sample.controls.setNextApproval(true);
+      const given = await answer(closed, sample);
+      expect(goNext(given).screen, screen).not.toBe(screen);
     }
   });
 });

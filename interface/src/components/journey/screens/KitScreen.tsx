@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   KIT_FILE,
   kitMail,
@@ -21,6 +21,8 @@ import {
   ShieldIcon,
 } from "../icons";
 import { Question, type Act } from "../Question";
+import { saveFile } from "../saveFile";
+import { useApproval } from "../useApproval";
 import type { JourneyActions } from "../useJourney";
 
 /** One page that gets the account back. It is a document, not a warning. */
@@ -48,19 +50,12 @@ export function KitScreen({ journey }: { journey: JourneyActions }) {
   );
 }
 
-/** Hands the page to the browser as a file. It is written in this browser and goes nowhere else. */
-function download(kit: Kit) {
-  const address = URL.createObjectURL(new Blob([kitPdf(kit)], { type: "application/pdf" }));
-  const link = document.createElement("a");
-  link.href = address;
-  link.download = KIT_FILE;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(address), 10_000);
-}
+const download = (kit: Kit) =>
+  saveFile(new Blob([kitPdf(kit)], { type: "application/pdf" }), KIT_FILE);
 
 /**
- * The page with its words, then two of them asked back. While they are asked the page is turned
- * over, so that they are read from what the founder kept.
+ * The page with its words, then two of them asked back, then the founder's approval. While the words
+ * are asked the page is turned over, so that they are read from what the founder kept.
  *
  * The words are in the memory of this part, and gone with it.
  */
@@ -70,8 +65,10 @@ function KitMaking({ journey, onKept }: { journey: JourneyActions; onKept: () =>
   const [places, setPlaces] = useState<readonly number[] | null>(null);
   const [given, setGiven] = useState<readonly string[]>(["", ""]);
   const [wrong, setWrong] = useState(false);
+  const [right, setRight] = useState(false);
   const [busy, setBusy] = useState(false);
   const [word, focusWord] = useFocusNext<HTMLInputElement>();
+  const approval = useApproval(journey);
 
   function ask() {
     setPlaces(placesAsked());
@@ -86,19 +83,38 @@ function KitMaking({ journey, onKept }: { journey: JourneyActions; onKept: () =>
       focusWord();
       return;
     }
-    setBusy(true);
-    void journey.after(server.keepKitAddresses(kit.addresses), () => {
-      journey.send({ type: "kitKept" });
-      onKept();
+    setRight(true);
+  }
+
+  function keep() {
+    approval.approve("kit", (signature) => {
+      setBusy(true);
+      void journey.after(server.keepKitAddresses(kit.addresses, signature), () => {
+        journey.send({ type: "kitKept" });
+        onKept();
+      });
     });
   }
+
+  if (right)
+    return (
+      <Question
+        journey={journey}
+        act={{
+          label: busy ? KIT.checking : approval.label,
+          busy: busy || approval.asking,
+          run: keep,
+        }}
+      >
+        <KitApproval journey={journey} closed={approval.closed} />
+      </Question>
+    );
 
   const act: Act =
     places === null
       ? { label: KIT.kept, run: ask }
       : {
-          label: busy ? KIT.checking : KIT.check,
-          busy,
+          label: KIT.check,
           lock: given.some((typed) => typed.trim() === "") ? LOCKS.kitWords : null,
           run: () => check(places),
         };
@@ -143,7 +159,6 @@ function KitMaking({ journey, onKept }: { journey: JourneyActions; onKept: () =>
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}
-                  readOnly={busy}
                   aria-invalid={wrong || undefined}
                   onChange={(event) => {
                     setGiven(given.map((typed, at) => (at === i ? event.target.value : typed)));
@@ -157,7 +172,6 @@ function KitMaking({ journey, onKept }: { journey: JourneyActions; onKept: () =>
           <button
             type="button"
             className="j-quiet"
-            disabled={busy}
             onClick={() => setPlaces(null)}
           >
             {KIT.show}
@@ -165,6 +179,32 @@ function KitMaking({ journey, onKept }: { journey: JourneyActions; onKept: () =>
         </div>
       )}
     </Question>
+  );
+}
+
+/** What the founder approves, word for word, before the prompt opens. */
+function KitApproval({ journey, closed }: { journey: JourneyActions; closed: boolean }) {
+  const { server } = journey;
+  const [statement, setStatement] = useState("");
+  useEffect(() => {
+    let reading = true;
+    void server.readKitStatement().then((text) => reading && setStatement(text));
+    return () => {
+      reading = false;
+    };
+  }, [server]);
+  return (
+    <div className="j-kit-ask j-appear">
+      <h2 data-first tabIndex={-1}>
+        {KIT.approveLead}
+      </h2>
+      <p className="j-hint">{KIT.approveNote}</p>
+      <figure className="j-statement">
+        <figcaption className="j-label">{KIT.approveSays}</figcaption>
+        <blockquote>{statement}</blockquote>
+      </figure>
+      {closed && <Problem lead={KIT.closed} note={KIT.closedNote} />}
+    </div>
   );
 }
 

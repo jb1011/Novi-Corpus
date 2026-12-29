@@ -15,10 +15,11 @@ import { MAY } from "@/lib/journey/words";
 import { ABOVE_VALUES, type ActKey, type ActLineState } from "@/lib/legalBody/grantForm";
 import { LineProblem } from "../LineProblem";
 import { ActSwitch, Amount, Reveal } from "../fields";
-import { LockIcon, NarrowIcon, PenIcon, RecordIcon, TickIcon } from "../icons";
+import { LockIcon, NarrowIcon, RecordIcon, TickIcon } from "../icons";
 import { Question } from "../Question";
 import type { JourneyActions } from "../useJourney";
-import { TheRest } from "./TheRest";
+import { MoreSettings } from "./MoreSettings";
+import { WhatItSigns } from "./WhatItSigns";
 
 /** What the agent may do: each act, and under it, once it is on, its own limit. */
 export function MayScreen({ journey }: { journey: JourneyActions }) {
@@ -82,16 +83,8 @@ export function MayScreen({ journey }: { journey: JourneyActions }) {
           </section>
         ))}
 
-        <div className="j-signs">
-          <PenIcon />
-          <p>
-            <span className="j-act-name">{MAY.signs.title}</span>
-            <span className="j-act-note">{MAY.signs.line(agentName)}</span>
-          </p>
-          <span className="j-tag">{MAY.signs.tag}</span>
-        </div>
-
-        <TheRest permissions={permissions} onChange={change} />
+        <WhatItSigns agent={agentName} permissions={permissions} />
+        <MoreSettings permissions={permissions} onChange={change} />
         <FinePrint agent={agentName} />
       </div>
     </Question>

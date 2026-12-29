@@ -42,13 +42,26 @@ describe("what the agent may do", () => {
   const permissions = samplePermissions();
   const { acts } = permissions;
 
+  /** What each of the three more settings says it is, and whether the founder changed it. */
+  const settings = (html: string) =>
+    [...html.matchAll(/class="j-setting-now j-word" data-changed="(\w+)">([^<]*)</g)].map(
+      ([, changed, now]) => [now, changed],
+    );
+
   test("nothing is chosen for the founder", () => {
     const html = drawn("may");
     expect(count(html, /role="switch"/g)).toBe(7);
     expect(html).not.toContain('aria-checked="true"');
-    // What is chosen at the start is in "Everything else", closed, and said in words above it.
-    expect(html).toContain(MAY.restLeft);
-    expect(html.slice(0, html.indexOf('class="j-rest"'))).not.toContain('checked=""');
+    // What is chosen at the start is in the three more settings, closed, and each says what it is.
+    const more = html.indexOf('class="j-more"');
+    expect(more).toBeGreaterThan(0);
+    expect(html.slice(0, more)).not.toContain('checked=""');
+    expect(settings(html)).toEqual([
+      [MAY.modes.not_allowed, "false"],
+      [MAY.counterparties.anyone, "false"],
+      [MAY.more.noEnd, "false"],
+    ]);
+    expect(count(html, /class="j-setting" data-open="true"/g)).toBe(0);
     expect(html).not.toMatch(/placeholder="amount" value="[^"]/);
   });
 
@@ -80,7 +93,28 @@ describe("what the agent may do", () => {
     expect(drawn("may", { permissions })).not.toContain("Use the same limit");
   });
 
-  test("says that signing comes with each act, and the three things that never change", () => {
+  test("says what the agent's signature is worth, on the founder's own amounts", () => {
+    const { signs } = MAY;
+    const lines = (html: string) =>
+      [...html.matchAll(/<li data-kind="(\w+)">.*?j-word">([^<]*)<.*?j-word">([^<]*)</g)].map(
+        ([, kind, what, says]) => [kind, what, says],
+      );
+    expect(lines(drawn("may"))).toEqual([
+      ["counts", signs.within, signs.counts],
+      ["beside", signs.beyond, signs.asChosen],
+      ["not", signs.other, signs.countsNot],
+    ]);
+    expect(lines(drawn("may", { permissions }))).toEqual([
+      ["counts", "An invoice up to 5,000", signs.counts],
+      ["beside", "An invoice above 5,000", signs.countsBeside],
+      ["not", "A loan", signs.notOn],
+    ]);
+    const issueInvoice = { ...acts.issueInvoice, above: "not_allowed" as const };
+    const closed = drawn("may", { permissions: { ...permissions, acts: { ...acts, issueInvoice } } });
+    expect(lines(closed)[1]).toEqual(["not", "An invoice above 5,000", signs.countsNot]);
+  });
+
+  test("says the three things that never change", () => {
     const html = drawn("may", { permissions });
     expect(html).toContain(MAY.signs.line(SAMPLE.agentName));
     for (const says of [MAY.onlyYou(SAMPLE.agentName), MAY.narrow, MAY.declared])
@@ -97,11 +131,13 @@ describe("what the agent may do", () => {
       expect(drawn("may", { permissions: wrong })).toContain(`<p class="j-problem">${problem}</p>`);
   });
 
-  test("what the founder changed in the rest stays in sight, with a way back", () => {
+  test("a setting says what the founder changed it to, and stays open while something is missing", () => {
     const html = drawn("may", { permissions: { ...permissions, counterparties: "active_legal_body" } });
-    expect(html).toContain(MAY.restBack);
-    expect(html).not.toContain(MAY.restLeft);
+    expect(settings(html)[1]).toEqual([MAY.counterparties.active_legal_body, "true"]);
     expect(html).toContain(MAY.counterpartiesNote);
+    const noDay = drawn("may", { permissions: { ...permissions, ends: "date", endsOn: "" } });
+    expect(settings(noDay)[2]).toEqual([MAY.more.noDay, "true"]);
+    expect(count(noDay, /class="j-setting" data-open="true"/g)).toBe(1);
   });
 });
 

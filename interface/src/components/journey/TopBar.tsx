@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
-import { SCREENS, type Screen } from "@/lib/journey/state";
+import { SCREENS, isFiled, type Screen } from "@/lib/journey/state";
 import {
   PAYMENTS,
   SIGN_INS,
@@ -85,7 +85,7 @@ function Choice<T extends string | boolean>({
   onChoose: (value: T) => void;
 }) {
   return (
-    <div className="j-preview-row">
+    <div className="j-preview-row" role="group" aria-label={label}>
       <span>{label}</span>
       {options.map(([option, says]) => (
         <button
@@ -109,7 +109,24 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
   const [checkPasses, setCheckPasses] = useState(true);
   const [payment, setPayment] = useState<SamplePayment>("works");
   const [addresses, setAddresses] = useState(true);
+  const [approval, setApproval] = useState(true);
   const paid = state.paymentReference !== null && !state.live;
+  const waitsForAgent = paid && state.agentWallet === null;
+  const world = [
+    { says: PREVIEW.agentAnswers, open: waitsForAgent, run: () => controls.agentAnswers() },
+    { says: PREVIEW.agentBrings, open: waitsForAgent, run: () => controls.agentAnswers("own") },
+    {
+      says: PREVIEW.proofRunsOut,
+      open: paid && state.agentWallet !== null && !state.walletWritten,
+      run: controls.proofRunsOut,
+    },
+    { says: PREVIEW.wyomingFiles, open: paid && !isFiled(state), run: controls.wyomingFiles },
+    {
+      says: PREVIEW.documentsAreIn,
+      open: paid && state.filing === "filed",
+      run: controls.documentsAreIn,
+    },
+  ];
   return (
     <section id="j-preview" popover="auto" className="j-preview" aria-label={PREVIEW.heading}>
       <h2>{PREVIEW.heading}</h2>
@@ -178,24 +195,25 @@ function PreviewControls({ journey }: { journey: JourneyActions }) {
           controls.setNextPayment(how);
         }}
       />
+      <Choice
+        label={PREVIEW.approval}
+        options={[
+          [true, PREVIEW.approvals.works],
+          [false, PREVIEW.approvals.closed],
+        ]}
+        value={approval}
+        onChoose={(goesThrough) => {
+          setApproval(goesThrough);
+          controls.setNextApproval(goesThrough);
+        }}
+      />
       <div className="j-preview-row">
         <span>{PREVIEW.world}</span>
-        <button
-          type="button"
-          className="j-chip"
-          disabled={!paid || state.agentWallet !== null}
-          onClick={controls.agentAnswers}
-        >
-          {PREVIEW.agentAnswers}
-        </button>
-        <button
-          type="button"
-          className="j-chip"
-          disabled={!paid || state.filedName !== null}
-          onClick={controls.wyomingFiles}
-        >
-          {PREVIEW.wyomingFiles}
-        </button>
+        {world.map(({ says, open, run }) => (
+          <button key={says} type="button" className="j-chip" disabled={!open} onClick={run}>
+            {says}
+          </button>
+        ))}
       </div>
       <button type="button" className="j-ghost" onClick={journey.startOver}>
         {PREVIEW.startOver}

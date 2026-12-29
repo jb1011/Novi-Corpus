@@ -9,17 +9,18 @@ function sentencesOf(value: unknown): string[] {
   if (typeof value === "object" && value !== null) return Object.values(value).flatMap(sentencesOf);
   return [];
 }
-function called(value: unknown): unknown {
-  if (typeof value === "function") return null;
-  if (Array.isArray(value)) return value.map(called);
+/** The same value with its functions called with `agent`, or left out. */
+function called(value: unknown, agent: string | null = null): unknown {
+  if (typeof value === "function") return agent === null ? null : value(agent);
+  if (Array.isArray(value)) return value.map((each) => called(each, agent));
   if (typeof value === "object" && value !== null)
-    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, called(v)]));
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, called(v, agent)]));
   return value;
 }
 
 const names = { agent: "Atlas", company: "Atlas Freight DAO LLC" };
 const { BUILT, CARD, COMPANY, DIRECTORY, DOES, IDENTITY, KIT, LOCKS, MAY, PATH, PREVIEW } = words;
-const { QUESTIONS, REACH, RECEIPT, RESIDENCE, REVIEW, SAVE } = words;
+const { LIVE, QUESTIONS, REACH, RECEIPT, RESIDENCE, REVIEW, SAVE, SIGN, WAIT } = words;
 /** Said by the design, word for word: it says that nothing holds the agent to its limits. */
 const DECLARED = MAY.declared;
 const FROM_FUNCTIONS = [
@@ -30,19 +31,14 @@ const FROM_FUNCTIONS = [
     line?.({ ...names, agent: "" }) ?? "",
   ]),
   CARD.change("Company"),
-  CARD.act("buy", 0) + CARD.actLimit("500", "2,000"),
-  CARD.act("engageContractor", 1) + CARD.actLimit("500", null),
-  CARD.aboveSome(["buy", "issueInvoice"]),
-  CARD.heavyAlone("borrow", "500"),
-  CARD.heavySigned(["employ", "transferProperty"]),
-  CARD.until("30 June 2027"),
   DOES.left(3),
   MAY.limitOf("Buy"),
   MAY.repeat(1),
   MAY.repeat(3),
   ...["", "Atlas"].flatMap((agent) => [
     MAY.onlyYou(agent),
-    MAY.signs.line(agent),
+    // Everything that is said of the agent takes its name, and nothing else.
+    ...sentencesOf(called({ signs: MAY.signs, WAIT, SIGN, LIVE }, agent)),
     SAVE.laterNote(agent),
     SAVE.notInvited.faceId.rest(agent),
     SAVE.notInvited.wallet.rest(agent),
@@ -69,8 +65,8 @@ const FROM_FUNCTIONS = [
   BUILT.backups("Atlas Desk", "North"),
   BUILT.change("A name"),
   LOCKS.onLine("Buy", LOCKS.may.perAct),
-  CARD.limits("500", "2,000", true),
-  CARD.limits("500", null, false),
+  CARD.limit("500", "2,000", true),
+  CARD.limit("500", null, false),
   ...[0, 2, 4].map((passed) => CARD.guardian(passed, 4)),
   CARD.checkPassed("A real person"),
   CARD.checkTodo("A real person"),
@@ -79,8 +75,10 @@ const FROM_FUNCTIONS = [
   PATH.folded(1, 3, "Build it"),
   PATH.place(1, 4),
   ...Object.values(LOCKS.companyName).flatMap((say) => [say(0), say(1), say(2)]),
-  LOCKS.agent(""),
-  LOCKS.agent("Atlas"),
+  MAY.signs.upTo(MAY.signs.one.buy, "500"),
+  MAY.signs.over(MAY.signs.one.issueInvoice, "500"),
+  SIGN.prompt(2, 3),
+  ...["", "Atlas"].flatMap((agent) => [LOCKS.agent(agent), LOCKS.agentAgain(agent)]),
   PREVIEW.codeIs("246810"),
 ];
 const ALL = [...sentencesOf(called({ ...words })), ...FROM_FUNCTIONS].filter(Boolean);
@@ -89,6 +87,13 @@ describe("the words of the journey", () => {
   test("are all read", () => {
     expect(ALL.length).toBeGreaterThan(150);
     expect(ALL).toContain("Give your agent a legal body.");
+  });
+
+  test("speak of an agent with no name yet as your agent", () => {
+    const { prompt: _counts, ...sign } = SIGN;
+    const said = sentencesOf(called({ WAIT, sign, LIVE }, ""));
+    expect(said).toContain("Connect your agent");
+    expect(said.filter((sentence) => /undefined|null| {2}| [.,]/.test(sentence))).toEqual([]);
   });
 
   test.each([

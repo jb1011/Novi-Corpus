@@ -3,15 +3,17 @@
  * event at a time. The preview's "Give a sample answer" button runs it; a screen that is drawn does
  * the same with what the founder really typed.
  */
+import { promptsOf, runApproval, type Approver } from "./approval";
 import { sampleAnswer, SAMPLE } from "./samples";
 import type { SampleControls } from "./sampleServer";
-import type { JourneyServer } from "./server";
+import { agentSays, draftOf, type JourneyServer } from "./server";
 import { isFiled, type JourneyEvent, type JourneyState } from "./state";
 
 export async function* sampleWalk(
   state: JourneyState,
   server: JourneyServer,
   controls: SampleControls,
+  approver: Approver,
 ): AsyncGenerator<JourneyEvent> {
   const screen = state.screen;
   switch (screen) {
@@ -42,15 +44,28 @@ export async function* sampleWalk(
       }
       const { place } = await server.readFounder();
       await server.keepContact({
-        address: { street: "1 Sample Street", more: "", city: "Sampletown", area: "", postalCode: "00000", place },
-        socialSecurity: null,
+        street: "1 Sample Street",
+        more: "",
+        city: "Sampletown",
+        area: "",
+        postalCode: "00000",
+        place,
       });
       yield { type: "check", check: screen, result: "passed" };
+      yield { type: "taxNumber", value: place?.country === "USA" ? "asked" : "form" };
       return;
     }
-    case "kit":
-      await server.keepKitAddresses(SAMPLE.kit.addresses);
+    case "kit": {
+      const approval = await approver.approve({ of: "kit", by: "you" });
+      if (approval === null) return;
+      await server.keepKitAddresses(SAMPLE.kit.addresses, approval);
       yield { type: "kitKept" };
+      return;
+    }
+    case "review":
+      // The sample founder prefers not to give a number.
+      if (state.taxNumber === "asked") yield { type: "taxNumber", value: "declined" };
+      for (const answer of sampleAnswer(screen)) yield answer;
       return;
     case "checkout": {
       const { checkout } = await server.openCheckout("card");
@@ -63,10 +78,12 @@ export async function* sampleWalk(
       if (state.agentWallet === null) {
         controls.agentAnswers();
         const answer = await server.readAgentAnswer();
-        if (answer) yield { type: "agentAnswered", wallet: answer.wallet };
+        if (answer) yield { type: "agentAnswered", ...agentSays(answer) };
       }
       if (!state.walletWritten) {
-        await server.writeAgentWallet();
+        const approval = await approver.approve({ of: "agentWallet", by: "you" });
+        if (approval === null) return;
+        await server.writeAgentWallet(approval);
         yield { type: "walletWritten" };
       }
       if (!isFiled(state)) {
@@ -76,13 +93,14 @@ export async function* sampleWalk(
       return;
     }
     case "sign": {
-      await server.freezeCharter();
+      await server.freezeCharter(draftOf(state));
       yield { type: "finalCharterRead" };
-      await server.confirmPresence();
+      await server.askPresence();
+      controls.checkAnswers("presence");
+      if ((await server.readCheck("presence")) !== "passed") return;
       yield { type: "presenceConfirmed" };
-      await server.startApproval();
-      while ((await server.readApproval()) !== "live");
-      yield { type: "live" };
+      for await (const move of runApproval(promptsOf(state), server, approver))
+        if (move.kind === "stage" && move.stage === "live") yield { type: "live" };
       return;
     }
     default:

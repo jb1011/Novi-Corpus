@@ -10,6 +10,8 @@ export const MOTION = {
   weave: 380,
   /** A large move: the card going to its place. */
   move: 400,
+  /** Before the card goes to the map: its seal closes first, where it stands. */
+  hold: 400,
 } as const;
 
 /** Ease-out, for anything arriving. */

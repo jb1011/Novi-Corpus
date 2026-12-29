@@ -3,13 +3,12 @@
 import { useState, type HTMLInputAutoCompleteAttribute, type RefObject } from "react";
 import {
   CODE_LENGTH,
+  CONTACT_STOPS,
   codeDigits,
-  contactSent,
   emptyContact,
   inUnitedStates,
   phoneNumber,
   stopProblem,
-  stopsOf,
   type CodeWay,
   type Contact,
   type ContactField,
@@ -26,7 +25,6 @@ import { BigStamp, Facts, PlacePicker } from "../checks";
 import { useFocusNext } from "../fields";
 import { TickIcon } from "../icons";
 import { Question, type Act } from "../Question";
-import { SocialSecurity } from "../SocialSecurity";
 import { useFounder } from "../useAnswer";
 import type { JourneyActions } from "../useJourney";
 
@@ -61,8 +59,8 @@ const NO_CODE: Code = { sentTo: null, typed: "", wrong: false, again: false };
 const isCodeWay = (stop: ContactStop): stop is CodeWay => stop === "email" || stop === "phone";
 
 /**
- * Email, phone, address, and for an address in the United States the Social Security number: one
- * stop open at a time, and the button under them always does the next thing.
+ * Email, phone, address: one stop open at a time, and the button under them always does the next
+ * thing.
  *
  * Everything typed here is in the memory of this part and nowhere else. It is gone when the founder
  * leaves the screen.
@@ -91,7 +89,7 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
 
   /** On to the first stop that still misses something. */
   function goOn(from: Contact) {
-    open(stopsOf(from).find((stop) => stopProblem(from, stop) !== null) ?? "address");
+    open(CONTACT_STOPS.find((stop) => stopProblem(from, stop) !== null) ?? "address");
   }
 
   function send(way: CodeWay, again: boolean) {
@@ -124,9 +122,14 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
 
   function keep() {
     setBusy("keeping");
-    void journey.after(server.keepContact(contactSent(contact)), () => {
+    void journey.after(server.keepContact(contact.address), () => {
       setBusy(null);
       journey.send({ type: "check", check: "reach", result: "passed" });
+      // The review asks a founder in the United States for their Social Security number. Everyone
+      // else signs a form for the company's tax number while Wyoming files.
+      const answered = ["given", "declined"].includes(journey.state.taxNumber);
+      if (!inUnitedStates(contact.address)) journey.send({ type: "taxNumber", value: "form" });
+      else if (!answered) journey.send({ type: "taxNumber", value: "asked" });
       onKept();
     });
   }
@@ -149,9 +152,7 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
       const ready = problem?.problem === "emailCode" || problem?.problem === "phoneCode";
       return { label: REACH.send, lock: ready ? null : lock, run: () => send(at, false) };
     }
-    return at === "address" && inUnitedStates(contact)
-      ? { label: REACH.go, lock, run: () => open("taxNumber") }
-      : { label: REACH.confirm, lock, run: keep };
+    return { label: REACH.confirm, lock, run: keep };
   }
 
   /** Two changes in one click both count. */
@@ -166,7 +167,7 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
     <Question journey={journey} act={actOn()}>
       <Facts check="reach" />
       <ol className="j-stops">
-        {stopsOf(contact).map((stop, i) => {
+        {CONTACT_STOPS.map((stop, i) => {
           const kind =
             stop === at ? "open" : stopProblem(contact, stop) === null ? "done" : "next";
           return (
@@ -235,18 +236,6 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
                         focusField={focusField}
                       />
                     )}
-                    {stop === "taxNumber" && (
-                      <SocialSecurity
-                        gives={contact.gives}
-                        number={contact.socialSecurity}
-                        first={isFirst("gives")}
-                        field={field}
-                        onGives={(gives) =>
-                          setContact({ ...contact, gives, socialSecurity: gives === "no" ? "" : contact.socialSecurity })
-                        }
-                        onNumber={(socialSecurity) => setContact({ ...contact, socialSecurity })}
-                      />
-                    )}
                   </div>
                 )}
               </div>
@@ -262,7 +251,6 @@ const REACH_TITLE: Record<ContactStop, string> = {
   email: REACH.stops.email.title,
   phone: REACH.stops.phone.title,
   address: REACH.address.title,
-  taxNumber: REACH.taxNumber.title,
 };
 
 function summary(contact: Contact, stop: ContactStop): string {
@@ -276,8 +264,6 @@ function summary(contact: Contact, stop: ContactStop): string {
       return [street.trim(), city.trim(), place && placeInWords(place.country, place.region)]
         .filter(Boolean)
         .join(", ");
-    case "taxNumber":
-      return REACH.taxNumber.options[contact.gives === "yes" ? "yes" : "no"];
   }
 }
 

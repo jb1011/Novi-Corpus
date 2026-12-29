@@ -1,13 +1,13 @@
 "use client";
 
 import { useState, type PointerEvent, type ReactNode } from "react";
-import { LINE_OPENS, cardOf, type Card, type CardLine } from "@/lib/journey/card";
+import { LINE_OPENS, cardOf, type Card, type CardLine, type CardMay } from "@/lib/journey/card";
 import { initialOf } from "@/lib/journey/mark";
 import type { JourneyState, Screen } from "@/lib/journey/state";
 import { canOpen } from "@/lib/journey/steps";
 import { CARD } from "@/lib/journey/words";
 import { Engraving, Seal, SmallMark } from "./Engraving";
-import { CheckIcon, Courthouse, ShieldIcon } from "./icons";
+import { CheckIcon, Courthouse, PenIcon, ShieldIcon, TickIcon } from "./icons";
 
 /** The mark on the arrival, before there is a name: any weave, with no letter in it. */
 const UNNAMED = "legal body";
@@ -59,25 +59,31 @@ export function BodyCard({
   const engraved = card.name ?? (state.screen === "arrive" ? UNNAMED : "");
   const line = (key: CardLine, filled: boolean, children: ReactNode, className = "") => {
     const screen = LINE_OPENS[key];
-    const props = {
-      className: `j-line ${className}`,
-      "data-of": key,
-      "data-writing": card.writing === key,
-      "data-filled": filled,
-    };
-    const body = (
-      // A line lands on the card when it is first filled, not at every letter typed.
-      <span key={filled ? "filled" : "blank"} className="j-line-in">
-        {children}
-      </span>
-    );
-    return filled && state.screen !== "arrive" && card.writing !== key && canOpen(state, screen) ? (
-      <button type="button" data-goes {...props} onClick={() => onOpen(screen)}>
-        {body}
-        <span className="j-sr">{CARD.change(CARD.lines[key])}</span>
-      </button>
-    ) : (
-      <div {...props}>{body}</div>
+    const goes =
+      filled && state.screen !== "arrive" && card.writing !== key && canOpen(state, screen);
+    // The line is the same element whether it can be opened or not: made anew, it would land again.
+    // The button is under its words, and a press on them is a press on the line.
+    return (
+      <div
+        className={`j-line ${className}`}
+        data-of={key}
+        data-writing={card.writing === key}
+        data-filled={filled}
+        data-goes={goes || undefined}
+        onClick={goes ? () => onOpen(screen) : undefined}
+      >
+        {goes && (
+          <button
+            type="button"
+            className="j-line-open"
+            aria-label={CARD.change(CARD.lines[key])}
+          />
+        )}
+        {/* It lands on the card when it is first filled, not at every letter typed. */}
+        <span key={filled ? "filled" : "blank"} className="j-line-in">
+          {children}
+        </span>
+      </div>
     );
   };
 
@@ -120,30 +126,14 @@ export function BodyCard({
           {line(
             "may",
             card.may !== null,
-            <>
-              <span className="j-label">{CARD.lines.may}</span>
-              <span className="j-value">
-                {card.may === null
-                  ? CARD.blank.may
-                  : card.may.acts.map(({ act, says, limit }, i, acts) => (
-                      // Each act lands by itself as it is switched on, and its limit when it is whole.
-                      <span key={act} className="j-word">
-                        {says}
-                        {limit && (
-                          <span key={limit} className="j-word">
-                            {limit}
-                          </span>
-                        )}
-                        {i === acts.length - 1 ? ". " : ", "}
-                      </span>
-                    ))}
-                {card.may?.terms.map((term) => (
-                  <span key={term} className="j-word">
-                    {term}{" "}
-                  </span>
-                ))}
-              </span>
-            </>,
+            card.may === null ? (
+              <>
+                <span className="j-label">{CARD.lines.may}</span>
+                <span className="j-value">{CARD.blank.may}</span>
+              </>
+            ) : (
+              <MayTable may={card.may} />
+            ),
           )}
           {line(
             "company",
@@ -190,6 +180,57 @@ export function BodyCard({
         </footer>
       </div>
     </article>
+  );
+}
+
+/** What the agent may do, as a table: one line an act, its amounts in columns. Each line lands as it
+ *  is turned on, and its amounts when its whole limit is given. It is made of spans, because the
+ *  line of the card around it is a button. */
+function MayTable({ may }: { may: CardMay }) {
+  const limited = may.rows.some((row) => row.limited);
+  return (
+    <span className="j-may-table" data-thirty={may.thirty}>
+      <span className="j-may-row j-may-head">
+        <span className="j-label">{CARD.lines.may}</span>
+        {limited && <span className="j-label">{CARD.perAct}</span>}
+        {limited && may.thirty && <span className="j-label">{CARD.per30Days}</span>}
+      </span>
+      {may.rows.map(({ of, says, limited: takes, perAct, per30Days, words, signed }) => (
+        <span key={of} className="j-may-row j-word">
+          <span className="j-may-says">
+            {says}
+            {may.above === "some" && signed && <PenIcon size={13} />}
+          </span>
+          {words !== null ? (
+            <span key={words} className="j-may-words j-word">
+              {words}
+            </span>
+          ) : takes ? (
+            <>
+              <span key={perAct} className="j-may-amount j-word" data-blank={perAct === null}>
+                {perAct}
+              </span>
+              {per30Days !== null && (
+                <span key={`${per30Days} over`} className="j-may-amount j-word">
+                  {per30Days}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="j-may-amount">
+              <TickIcon size={14} />
+              <span className="j-sr">{CARD.allowed}</span>
+            </span>
+          )}
+        </span>
+      ))}
+      {may.above !== null && (
+        <span key={may.above} className="j-may-foot j-word">
+          {may.above === "some" && <PenIcon size={13} />}
+          {CARD.unit} {CARD.above[may.above]}
+        </span>
+      )}
+    </span>
   );
 }
 

@@ -45,7 +45,8 @@ export function lockOf(state: JourneyState, screen: Screen = state.screen): stri
       return LOCKS.kit;
     case "review":
       if (state.charterReadOf === null) return LOCKS.charter;
-      return charterIsRead(state) ? LOCKS.payMethod : LOCKS.charterChanged;
+      if (!charterIsRead(state)) return LOCKS.charterChanged;
+      return state.taxNumber === "asked" ? LOCKS.number.gives : LOCKS.payMethod;
     case "checkout":
       return LOCKS.checkout;
     case "wait":

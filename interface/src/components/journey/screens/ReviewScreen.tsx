@@ -1,15 +1,18 @@
 "use client";
 
+import { useState } from "react";
 import { mayInShort } from "@/lib/journey/card";
 import { filedNameOf } from "@/lib/journey/company";
+import { NO_ANSWER, socialSecurityProblem } from "@/lib/journey/contact";
 import { draftOf } from "@/lib/journey/server";
 import { PAY_METHODS, type Screen } from "@/lib/journey/state";
 import { charterIsRead } from "@/lib/journey/steps";
-import { ARRIVE, BUILT, PRICE, REVIEW } from "@/lib/journey/words";
+import { ARRIVE, BUILT, LOCKS, NAV, PRICE, REVIEW, TAX_NUMBER } from "@/lib/journey/words";
 import { placeInWords } from "@/lib/legalBody/residence";
 import { BankCardIcon, RecordIcon, TickIcon, WalletIcon } from "../icons";
-import { Question } from "../Question";
+import { Question, type Act } from "../Question";
 import { Reader } from "../Reader";
+import { SocialSecurity } from "../SocialSecurity";
 import { useFounder } from "../useAnswer";
 import type { JourneyActions } from "../useJourney";
 
@@ -21,6 +24,39 @@ export function ReviewScreen({ journey }: { journey: JourneyActions }) {
   const founder = useFounder(server);
   const [first, second, third] = state.companyNames.map((name) => filedNameOf(name));
   const read = charterIsRead(state);
+  /** The number is here and nowhere else, until the button sends it. */
+  const [number, setNumber] = useState(NO_ANSWER);
+  const [sending, setSending] = useState(false);
+  const asked = state.taxNumber === "asked";
+  const missing = asked ? socialSecurityProblem(number) : null;
+
+  /** Sends the number, or the founder's word that they prefer not to give it, and goes on. */
+  function goOn() {
+    if (number.gives === "no") {
+      journey.send({ type: "taxNumber", value: "declined" });
+      journey.next();
+      return;
+    }
+    setSending(true);
+    void journey.after(server.keepSocialSecurity(number.number), () => {
+      journey.send({ type: "taxNumber", value: "given" });
+      journey.next();
+    });
+  }
+  const act: Act | undefined =
+    !asked || !read
+      ? undefined
+      : {
+          label: sending ? TAX_NUMBER.sending : NAV.nextOn.review!,
+          busy: sending,
+          lock:
+            missing !== null
+              ? LOCKS.number[missing]
+              : state.payMethod === null
+                ? LOCKS.payMethod
+                : null,
+          run: goOn,
+        };
   const lines: { line: keyof typeof REVIEW.lines; says: string; more: string[]; opens: Screen }[] = [
     {
       line: "agent",
@@ -47,7 +83,7 @@ export function ReviewScreen({ journey }: { journey: JourneyActions }) {
   ];
 
   return (
-    <Question journey={journey}>
+    <Question journey={journey} act={act}>
       <ul className="j-recap">
         {lines.map(({ line, says, more, opens }) => (
           <li key={line}>
@@ -97,6 +133,33 @@ export function ReviewScreen({ journey }: { journey: JourneyActions }) {
         </div>
       </section>
 
+      {(asked || state.taxNumber === "given" || state.taxNumber === "declined") && (
+        <section className="j-tax" aria-label={TAX_NUMBER.title}>
+          <h2>{TAX_NUMBER.title}</h2>
+          <p>{TAX_NUMBER.note}</p>
+          {asked ? (
+            <SocialSecurity
+              answer={number}
+              first={read && missing !== null}
+              busy={sending}
+              onChange={setNumber}
+            />
+          ) : (
+            <p className="j-chosen">
+              <strong>{state.taxNumber === "given" ? TAX_NUMBER.given : TAX_NUMBER.declined}</strong>
+              <button
+                type="button"
+                className="j-quiet"
+                aria-label={`${TAX_NUMBER.change}: ${TAX_NUMBER.title}`}
+                onClick={() => journey.send({ type: "taxNumber", value: "asked" })}
+              >
+                {TAX_NUMBER.change}
+              </button>
+            </p>
+          )}
+        </section>
+      )}
+
       <section className="j-price">
         <h2>{REVIEW.price}</h2>
         <p className="j-price-number">{PRICE}</p>
@@ -115,7 +178,7 @@ export function ReviewScreen({ journey }: { journey: JourneyActions }) {
                 <input
                   type="radio"
                   name="j-pay-method"
-                  data-first={(read && i === 0) || undefined}
+                  data-first={(read && missing === null && i === 0) || undefined}
                   checked={chosen}
                   onChange={() => journey.send({ type: "payMethod", value: method })}
                 />

@@ -7,12 +7,14 @@ import {
   SCREENS,
   applyEvent,
   newJourney,
+  type FilingStage,
   type JourneyState,
   type Screen,
 } from "@/lib/journey/state";
 import {
   canOpen,
   chapterOf,
+  filingOf,
   goNext,
   goTo,
   isDone,
@@ -147,6 +149,9 @@ describe("the Charter", () => {
   });
 });
 
+const answer = (wallet: string, identityOwner: string | null = null) =>
+  ({ type: "agentAnswered", wallet, identityOwner, written: identityOwner !== null }) as const;
+
 describe("the payment", () => {
   test("closes everything before it", () => {
     const paid = after(journeyAt("checkout"), "checkout");
@@ -160,7 +165,7 @@ describe("the payment", () => {
     const state = journeyAt("review");
     const filed = applyEvent(state, { type: "filing", stage: "filed", name: "X", number: "1" });
     expect(filed).toBe(state);
-    expect(applyEvent(state, { type: "agentAnswered", wallet: "0x1" })).toBe(state);
+    expect(applyEvent(state, answer("0x1"))).toBe(state);
   });
 
   test("a failed payment leaves the founder on the payment", () => {
@@ -172,7 +177,7 @@ describe("the payment", () => {
 
 describe("the wait", () => {
   const waiting = journeyAt("wait");
-  const answered = applyEvent(waiting, { type: "agentAnswered", wallet: "0x1" });
+  const answered = applyEvent(waiting, answer("0x1"));
   const written = applyEvent(answered, { type: "walletWritten" });
   const filed = applyEvent(written, { type: "filing", stage: "filed", name: "X", number: "1" });
 
@@ -193,12 +198,39 @@ describe("the wait", () => {
   test("a stage never goes back, and the same reading twice changes nothing", () => {
     const back = applyEvent(filed, { type: "filing", stage: "inProgress", name: null, number: null });
     expect(back).toBe(filed);
-    expect(applyEvent(answered, { type: "agentAnswered", wallet: "0x1" })).toBe(answered);
+    expect(applyEvent(answered, answer("0x1"))).toBe(answered);
   });
 
   test("another wallet from the agent asks for another approval", () => {
-    const again = applyEvent(written, { type: "agentAnswered", wallet: "0x2" });
+    const again = applyEvent(written, answer("0x2"));
     expect(again.walletWritten).toBe(false);
+  });
+});
+
+describe("the filing as it is drawn", () => {
+  const kinds = (filing: FilingStage) =>
+    filingOf({ ...journeyAt("wait"), filing }).map(({ stage, kind }) => `${stage} ${kind}`);
+
+  test("shows the server's four stages, and one of them at work at most", () => {
+    expect(kinds("paid")).toEqual(["paid done", "inProgress next", "filed next", "complete next"]);
+    expect(kinds("inProgress")).toEqual(["paid done", "inProgress now", "filed next", "complete next"]);
+    expect(kinds("filed")).toEqual(["paid done", "inProgress done", "filed done", "complete next"]);
+    expect(kinds("complete").every((stage) => stage.endsWith("done"))).toBe(true);
+  });
+});
+
+describe("the end", () => {
+  test("an identity the agent brings needs no approval of its wallet", () => {
+    const brought = applyEvent(journeyAt("wait"), answer("0x1", "0x9"));
+    expect([brought.identityOwner, brought.walletWritten]).toEqual(["0x9", true]);
+    const own = applyEvent(brought, answer("0x1"));
+    expect([own.identityOwner, own.walletWritten]).toEqual([null, false]);
+  });
+
+  test("the wallet that is paid is declared once the legal body is live", () => {
+    const sign = journeyAt("sign");
+    expect(applyEvent(sign, { type: "paidTo", wallet: "0x3" })).toBe(sign);
+    expect(applyEvent(journeyAt("live"), { type: "paidTo", wallet: "0x3" }).paidTo).toBe("0x3");
   });
 });
 

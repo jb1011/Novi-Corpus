@@ -7,8 +7,8 @@
  */
 import type { ResidencePlace } from "@/lib/legalBody/residence";
 
-/** The stops of the screen, in order. The last one is for an address in the United States only. */
-export const CONTACT_STOPS = ["email", "phone", "address", "taxNumber"] as const;
+/** The stops of the screen, in order. */
+export const CONTACT_STOPS = ["email", "phone", "address"] as const;
 export type ContactStop = (typeof CONTACT_STOPS)[number];
 /** The two that are confirmed with a code. */
 export type CodeWay = Extract<ContactStop, "email" | "phone">;
@@ -34,9 +34,6 @@ export type Contact = {
   phone: string;
   confirmed: Record<CodeWay, boolean>;
   address: PostalAddress;
-  /** Whether the founder gives their Social Security number. */
-  gives: "" | "yes" | "no";
-  socialSecurity: string;
 };
 
 export const emptyContact = (place: ResidencePlace | null = null): Contact => ({
@@ -44,8 +41,6 @@ export const emptyContact = (place: ResidencePlace | null = null): Contact => ({
   phone: "",
   confirmed: { email: false, phone: false },
   address: { street: "", more: "", city: "", area: "", postalCode: "", place },
-  gives: "",
-  socialSecurity: "",
 });
 
 export const CODE_LENGTH = 6;
@@ -69,21 +64,22 @@ export function socialSecurityTyped(typed: string): string {
 }
 const SOCIAL_SECURITY = /^\d{3}-\d{2}-\d{4}$/;
 
-export const inUnitedStates = (contact: Contact): boolean =>
-  contact.address.place?.country === "USA";
+/** Whether the founder gives their Social Security number, and the number. The review asks for it,
+ *  and it lives in the memory of that screen as the rest of this file does in its own. */
+export type SocialSecurityAnswer = { gives: "" | "yes" | "no"; number: string };
+export const NO_ANSWER: SocialSecurityAnswer = { gives: "", number: "" };
+export type SocialSecurityProblem = "gives" | "socialSecurity";
+export function socialSecurityProblem({
+  gives,
+  number,
+}: SocialSecurityAnswer): SocialSecurityProblem | null {
+  if (gives === "") return "gives";
+  return gives === "yes" && !SOCIAL_SECURITY.test(number) ? "socialSecurity" : null;
+}
 
-export const stopsOf = (contact: Contact): readonly ContactStop[] =>
-  inUnitedStates(contact) ? CONTACT_STOPS : CONTACT_STOPS.filter((stop) => stop !== "taxNumber");
+export const inUnitedStates = (address: PostalAddress): boolean => address.place?.country === "USA";
 
-export type ContactField =
-  | "email"
-  | "phone"
-  | "street"
-  | "city"
-  | "postalCode"
-  | "place"
-  | "gives"
-  | "socialSecurity";
+export type ContactField = "email" | "phone" | "street" | "city" | "postalCode" | "place";
 export type ContactProblem =
   | "email"
   | "emailWrong"
@@ -94,9 +90,7 @@ export type ContactProblem =
   | "street"
   | "city"
   | "postalCode"
-  | "place"
-  | "gives"
-  | "socialSecurity";
+  | "place";
 
 /** The first thing that is missing in one stop, with the field it is about. */
 export function stopProblem(
@@ -124,17 +118,5 @@ export function stopProblem(
       );
       return empty === undefined ? null : { problem: empty, field: empty };
     }
-    case "taxNumber":
-      if (contact.gives === "") return { problem: "gives", field: "gives" };
-      return contact.gives === "yes" && !SOCIAL_SECURITY.test(contact.socialSecurity)
-        ? { problem: "socialSecurity", field: "socialSecurity" }
-        : null;
   }
 }
-
-/** What is sent: the number only when it is asked for and given. */
-export type ContactSent = { address: PostalAddress; socialSecurity: string | null };
-export const contactSent = (contact: Contact): ContactSent => ({
-  address: contact.address,
-  socialSecurity: inUnitedStates(contact) && contact.gives === "yes" ? contact.socialSecurity : null,
-});

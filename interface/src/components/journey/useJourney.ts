@@ -4,7 +4,12 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { journeyAt, typedBefore } from "@/lib/journey/samples";
 import { createSampleServer } from "@/lib/journey/sampleServer";
 import { sampleWalk } from "@/lib/journey/sampleWalk";
-import { draftOf, type SignInRequest, type SignInResult } from "@/lib/journey/server";
+import {
+  agentSays,
+  draftOf,
+  type SignInRequest,
+  type SignInResult,
+} from "@/lib/journey/server";
 import {
   newJourney,
   type JourneyEvent,
@@ -41,7 +46,7 @@ const SAVE_AFTER = 400;
 
 export function useJourney(initial: JourneyState) {
   const [state, act] = useReducer(reduce, initial);
-  const [{ server, wallets, kits, controls }] = useState(() => createSampleServer(initial));
+  const [{ server, wallets, approver, kits, controls }] = useState(() => createSampleServer(initial));
   const [busy, setBusy] = useState(false);
   /** An answer that arrives after the founder went somewhere else is dropped. */
   const turn = useRef(0);
@@ -64,7 +69,7 @@ export function useJourney(initial: JourneyState) {
       const [filing, answer] = await Promise.all([server.readFiling(), server.readAgentAnswer()]);
       if (!asking) return;
       act({ do: "event", event: { type: "filing", ...filing } });
-      if (answer) act({ do: "event", event: { type: "agentAnswered", wallet: answer.wallet } });
+      if (answer) act({ do: "event", event: { type: "agentAnswered", ...agentSays(answer) } });
     }, ASK_EVERY);
     return () => {
       asking = false;
@@ -75,10 +80,9 @@ export function useJourney(initial: JourneyState) {
   async function giveSample() {
     const mine = ++turn.current;
     setBusy(true);
-    for await (const event of sampleWalk(state, server, controls)) {
-      if (turn.current !== mine) return;
-      act({ do: "event", event });
-    }
+    await follow(sampleWalk(state, server, controls, approver), (event) =>
+      act({ do: "event", event }),
+    );
     if (turn.current === mine) setBusy(false);
   }
 
@@ -104,6 +108,15 @@ export function useJourney(initial: JourneyState) {
     if (turn.current === mine) then(given);
   }
 
+  /** The same for answers that come one after another: it stops where the founder left. */
+  async function follow<T>(answers: AsyncIterable<T>, each: (answer: T) => void) {
+    const mine = turn.current;
+    for await (const answer of answers) {
+      if (turn.current !== mine) return;
+      each(answer);
+    }
+  }
+
   function open(next: JourneyState) {
     leaveTurn();
     controls.match(next);
@@ -115,9 +128,11 @@ export function useJourney(initial: JourneyState) {
     busy,
     server,
     wallets,
+    approver,
     kits,
     controls,
     after,
+    follow,
     signIn,
     send: (event: JourneyEvent) => act({ do: "event", event }),
     go: (screen: Screen) => {

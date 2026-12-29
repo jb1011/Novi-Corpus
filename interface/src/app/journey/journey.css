@@ -880,8 +880,7 @@ html[data-theme="dark"] .journey .j-brand img {
   display: grid;
   gap: 26px;
 }
-.journey .j-acts h2,
-.journey .j-lines h2 {
+.journey .j-acts h2 {
   margin-bottom: 8px;
 }
 .journey .j-act {
@@ -1027,27 +1026,116 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-limit-above svg {
   flex: none;
 }
-/* Signing comes with the acts: a line of the list with nothing to switch. */
+/* What its signature is worth: nothing to switch, three lines to read. */
 .journey .j-signs {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 16px;
-  padding: 14px 18px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  padding: 22px 24px 10px;
+  border-radius: 18px;
   background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
-.journey .j-signs svg {
+.journey .j-signs h2,
+.journey .j-more h2 {
+  margin-bottom: 4px;
+}
+.journey .j-signs > .j-hint,
+.journey .j-more > .j-hint {
+  max-width: 62ch;
+}
+.journey .j-signs ul {
+  margin-top: 12px;
+}
+.journey .j-signs li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 48px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 15.5px;
+  line-height: 1.35;
+}
+.journey .j-signs-mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--panel);
+}
+.journey .j-signs [data-kind="beside"] .j-signs-mark {
+  background: color-mix(in srgb, var(--gold) 20%, transparent);
+  color: var(--amber-ink);
+}
+.journey .j-signs [data-kind="not"] .j-signs-mark {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--muted);
+}
+.journey .j-signs-says {
+  font-size: 14.5px;
+  font-weight: 600;
+  text-align: right;
+}
+.journey .j-signs [data-kind="beside"] .j-signs-says {
+  color: var(--amber-ink);
+}
+.journey .j-signs [data-kind="not"] .j-signs-says {
+  font-weight: 400;
+  color: var(--muted);
+}
+/* Three settings that are already made. */
+.journey .j-setting {
+  border-top: 1px solid var(--line);
+}
+.journey .j-more > .j-hint {
+  margin-bottom: 12px;
+}
+.journey .j-setting > button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) 16px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 0;
+  text-align: left;
+}
+.journey .j-setting > button:focus-visible {
+  border-radius: 10px;
+}
+.journey .j-setting-now {
+  max-width: 22ch;
+  padding: 5px 13px;
+  border-radius: 14px;
+  background: var(--panel-3);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+}
+.journey .j-setting > button:hover .j-setting-now {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.journey .j-setting-now[data-changed="true"] {
+  background: var(--wash);
   color: var(--blue);
 }
-.journey .j-tag {
-  padding: 4px 11px;
-  border-radius: 999px;
-  background: var(--wash);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
+.journey .j-setting > button svg {
+  color: var(--muted);
+}
+.journey .j-setting[data-open="true"] > button svg {
+  transform: rotate(180deg);
+}
+.journey .j-setting .j-reveal-in {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 20px;
+}
+.journey .j-setting .j-heavy .j-reveal-in {
+  gap: 8px;
+  padding-bottom: 0;
 }
 .journey .j-fine {
   display: grid;
@@ -1068,25 +1156,6 @@ html[data-theme="dark"] .journey .j-brand img {
 }
 .journey .j-fine strong {
   font-weight: 600;
-}
-.journey .j-rest-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0 20px;
-}
-.journey .j-rest > .j-hint {
-  max-width: 62ch;
-}
-.journey .j-rest .j-lines:first-child {
-  margin-top: 20px;
-}
-.journey .j-lines {
-  margin-bottom: 18px;
-}
-.journey .j-lines > .j-hint {
-  margin-bottom: 12px;
 }
 .journey .j-heavy .j-sentence {
   font-size: 17px;
@@ -2239,28 +2308,622 @@ html[data-theme="dark"] .journey .j-brand img {
   color: var(--muted);
 }
 
-/* A screen that is not drawn yet */
-.journey .j-empty {
+/* What the founder approves about the kit, word for word */
+.journey .j-statement {
+  display: grid;
+  gap: 8px;
+  max-width: 560px;
+  margin: 8px 0 4px;
+  padding: 20px 24px;
+  border-radius: 18px;
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.journey .j-statement blockquote {
+  min-height: 3em;
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+}
+
+/* The Social Security number, on the review */
+.journey .j-tax {
+  display: grid;
+  gap: 6px;
+  padding-block: 24px 26px;
+  border-block: 1px solid var(--line);
+}
+.journey .j-tax-in {
+  display: grid;
+  gap: 16px;
+  margin-top: 10px;
+}
+
+/* The wait: the filing, stage after stage */
+.journey .j-filing {
+  display: grid;
+  gap: 18px;
+}
+.journey .j-track {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.journey .j-track-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 26px;
+}
+.journey .j-track-node {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 1.5px solid var(--dim);
+  border-radius: 50%;
+}
+.journey .j-track [data-kind="done"] .j-track-node {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--panel);
+}
+.journey .j-track [data-kind="now"] .j-track-node {
+  border-color: var(--gold);
+  background: radial-gradient(circle, var(--gold) 0 5px, transparent 5.6px);
+}
+.journey .j-track li:not(:last-child, [data-kind="now"]) .j-track-line::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 2px;
+  background: var(--line-2);
+}
+.journey .j-track li[data-kind="done"]:not(:last-child) .j-track-line::after {
+  background: var(--ink);
+}
+.journey .j-track .j-cord {
+  margin: 0 8px;
+}
+.journey .j-track .j-cord g {
+  stroke: var(--gold);
+}
+.journey .j-track-says {
   display: grid;
   justify-items: start;
-  gap: 10px;
-  max-width: 560px;
-  padding: 24px;
-  border: 1px dashed var(--dim);
-  border-radius: 20px;
-  background: var(--panel-2);
+  gap: 2px;
+  margin-top: 12px;
+  padding-right: 14px;
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--muted);
 }
-.journey .j-empty .j-ghost {
+.journey .j-track-says > span {
+  overflow-wrap: anywhere;
+}
+.journey .j-track strong {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.journey .j-track [data-kind="next"] strong {
+  font-weight: 500;
+  color: var(--muted);
+}
+.journey .j-track .j-status {
   margin-top: 6px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+  color: var(--amber-ink);
 }
-.journey .j-empty-done {
+
+/* The one form */
+.journey .j-form {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: start;
+  padding: 20px;
+  border: 1px solid var(--line-2);
+  border-radius: 20px;
+}
+.journey .j-form-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+  color: var(--amber-ink);
+}
+.journey .j-form[data-signed="true"] .j-form-icon {
+  background: var(--ink);
+  color: var(--panel);
+}
+.journey .j-form h2 {
+  font-size: 18px;
+  letter-spacing: -0.015em;
+}
+.journey .j-form .j-sample {
+  margin-top: 12px;
+}
+.journey .j-form:not([data-signed="true"]) .j-status {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+  color: var(--amber-ink);
+}
+
+/* The agent connects */
+.journey .j-connect {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  padding: 26px;
+  border-radius: 22px;
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.journey .j-connect h2 {
+  font-size: 24px;
+  letter-spacing: -0.025em;
+}
+.journey .j-connect > p {
+  max-width: 60ch;
+}
+.journey .j-connect > :is(.j-segments, .j-carry, .j-heard, .j-reading) {
+  justify-self: stretch;
+}
+.journey .j-connect .j-reading {
+  padding: 0;
+  border: 0;
+}
+/* Something to carry elsewhere: it is ink, like the button, because it is the thing to take. */
+.journey .j-carry {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  max-width: 620px;
+  padding: 8px 8px 8px 20px;
+  border-radius: 16px;
+  background: var(--ink);
+  color: var(--panel);
+}
+.journey .j-carry code {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 15.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.journey .j-carry button {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--panel) 16%, transparent);
+  font-size: 15px;
+  font-weight: 500;
+}
+.journey .j-carry button:hover {
+  background: color-mix(in srgb, var(--panel) 26%, transparent);
+}
+.journey .j-heard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 28px;
+}
+.journey .j-heard > p:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.journey .j-heard .j-code {
+  padding: 4px 13px;
+  font-size: 21px;
+}
+.journey .j-clock {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 46px;
-  margin-top: 6px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.journey .j-clock strong {
+  min-width: 3.2em;
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.journey .j-listens {
+  display: grid;
+  gap: 4px;
+}
+.journey .j-listens .j-waits {
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.journey .j-answered {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+.journey .j-answered > div {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+}
+.journey .j-answered .j-small-mark {
+  flex: none;
+  width: 104px;
+  height: 104px;
+}
+.journey .j-answered .j-small-mark .j-letter {
+  font-size: 46px;
+}
+.journey .j-wallet-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+  margin: 0;
+}
+.journey .j-wallet-lines > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.journey .j-wallet-lines dt {
+  font-size: 15px;
+  color: var(--muted);
+}
+.journey .j-wallet-lines dd {
+  margin: 0;
+}
+.journey .j-connect .j-chosen .j-quiet {
+  margin-left: 0;
+}
+.journey .j-long-field {
+  max-width: 620px;
+}
+.journey .j-long-field input {
+  font-size: 16px;
+  letter-spacing: 0;
+}
+
+/* The last approval */
+.journey :is(.j-approves, .j-before, .j-run) :is(ol, ul) {
+  display: grid;
+}
+.journey .j-approves {
+  counter-reset: part;
+}
+.journey .j-approves ol {
+  margin: 14px 0 16px;
+  border-block: 1px solid var(--line-2);
+}
+.journey .j-approves li {
+  counter-increment: part;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 14px 0;
+  font-size: 18px;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+}
+.journey .j-approves li::before {
+  content: counter(part);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.journey .j-approves li + li {
+  border-top: 1px solid var(--line);
+}
+.journey .j-before > ul {
+  gap: 18px;
+  margin-top: 18px;
+}
+.journey .j-before > ul > li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 16px;
+}
+.journey :is(.j-before, .j-run, .j-chain) .j-dot {
+  width: 26px;
+  height: 26px;
+}
+.journey :is(.j-before, .j-chain) li[data-done="false"] > .j-dot,
+.journey .j-run li:not([data-kind="done"]) .j-dot {
+  border: 1.5px solid var(--dim);
+  background: none;
+}
+.journey .j-before > ul > li > div {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.journey .j-before > ul > li > div > p:first-child {
+  font-size: 17px;
+  line-height: 26px;
+}
+.journey .j-before > ul > li[data-done="true"] > div > p:first-child {
   font-weight: 500;
 }
+.journey .j-before .j-check {
+  margin: 4px 0 8px;
+}
+.journey .j-before + .j-note {
+  margin-top: 22px;
+}
+.journey .j-changed {
+  display: grid;
+  gap: 4px;
+  padding-left: 16px;
+  border-left: 2px solid var(--line-2);
+  font-size: 15px;
+}
+.journey .j-run {
+  display: grid;
+  gap: 18px;
+}
+.journey .j-run ol {
+  border-block: 1px solid var(--line-2);
+}
+.journey .j-run li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  min-height: 64px;
+  font-size: 18px;
+  letter-spacing: -0.012em;
+}
+.journey .j-run li + li {
+  border-top: 1px solid var(--line);
+}
+.journey .j-run li[data-kind="next"] {
+  color: var(--muted);
+}
+.journey .j-run li[data-kind="now"] {
+  font-weight: 600;
+}
+.journey .j-run li[data-kind="now"] .j-dot {
+  border-color: var(--blue);
+  background: radial-gradient(circle, var(--blue) 0 5px, transparent 5.6px);
+}
+
+/* The landing: the card on the map */
+.journey[data-layout="live"] .j-room {
+  grid-template-columns: minmax(0, 1fr) 612px;
+  gap: 64px;
+  max-width: 1320px;
+  padding-top: 52px;
+}
+.journey .j-live {
+  display: grid;
+  gap: 34px;
+}
+.journey .j-live h1 {
+  max-width: 13ch;
+  font-size: clamp(38px, 4.4vw, 62px);
+  line-height: 1;
+  letter-spacing: -0.04em;
+  overflow-wrap: anywhere;
+}
+.journey .j-live-more {
+  display: grid;
+  gap: 18px;
+}
+.journey .j-live-part {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--panel);
+}
+.journey .j-live-part h2 {
+  font-size: 21px;
+  letter-spacing: -0.022em;
+}
+.journey .j-live-part > .j-ink {
+  margin-top: 6px;
+}
+.journey .j-live-part form {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+}
+.journey .j-live-part form > p:empty {
+  display: none;
+}
+.journey .j-live-part .j-check-ways {
+  margin-top: 6px;
+}
+.journey .j-paid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 4px;
+}
+.journey .j-live-part .j-place-head {
+  width: 100%;
+  gap: 16px;
+}
+.journey .j-live-part .j-place-head .j-quiet {
+  white-space: nowrap;
+}
+.journey .j-chain {
+  display: grid;
+  gap: 12px;
+}
+.journey .j-chain li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 14px;
+}
+.journey .j-chain .j-hint {
+  display: block;
+}
+.journey .j-chain[aria-busy="true"] {
+  color: var(--muted);
+}
+.journey .j-live-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 24px;
+}
+/* The map: the founder above, a woven cord down to the ground of the company, and on it the card,
+   which keeps its size. */
+.journey[data-layout="live"] .j-side {
+  position: relative;
+  top: 0;
+  display: grid;
+  grid-template-columns: 26px 344px minmax(0, 1fr) 26px;
+}
+.journey[data-layout="live"] .j-backdrop {
+  top: 480px;
+}
+.journey .j-map-you {
+  grid-area: 1 / 2 / auto / -2;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.journey .j-map-face {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow:
+    inset 0 0 0 4px var(--ink),
+    inset 0 0 0 5.2px color-mix(in srgb, var(--panel) 45%, transparent);
+  color: var(--panel);
+}
+.journey .j-map-you strong {
+  display: block;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.018em;
+}
+.journey .j-map-cord {
+  position: relative;
+  grid-area: 2 / 2;
+  width: 62px;
+  height: 46px;
+}
+.journey .j-map-cord .j-cord {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 46px;
+  height: 16px;
+  margin: 0;
+  background: none;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+.journey .j-map-cord .j-cord g {
+  display: inline;
+  stroke: var(--engrave-strong);
+}
+.journey .j-plot {
+  grid-area: 3 / 1 / 6 / -1;
+  border: 1px solid var(--line-2);
+  border-radius: 34px;
+  background: color-mix(in srgb, var(--panel-3) 74%, transparent);
+  backdrop-filter: blur(3px);
+}
+.journey .j-plot-head {
+  z-index: 1;
+  grid-area: 3 / 2 / auto / -2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 20px;
+  padding: 24px 0 20px;
+}
+.journey .j-plot-head .j-label {
+  grid-column: 1 / -1;
+}
+.journey .j-plot-head h2 {
+  font-size: 25px;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.journey[data-layout="live"] .j-side-in {
+  z-index: 1;
+  grid-area: 4 / 2;
+  margin-bottom: 26px;
+}
+.journey .j-plot-more {
+  z-index: 1;
+  grid-area: 4 / 3;
+  display: grid;
+  align-content: space-between;
+  gap: 18px;
+  margin: 0 0 26px 20px;
+}
+/* A place that is still empty. */
+.journey .j-plot-more .j-not-yet {
+  display: grid;
+  gap: 10px;
+  max-width: none;
+}
+.journey .j-plot-more .j-not-yet button {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 236px;
+  padding: 16px;
+  border: 1.5px dashed var(--dim);
+  border-radius: 24px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+}
+.journey .j-plot-more .j-not-yet button::before {
+  content: "";
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background:
+    linear-gradient(currentColor 0 0) center / 14px 1.8px no-repeat,
+    linear-gradient(currentColor 0 0) center / 1.8px 14px no-repeat;
+  box-shadow: inset 0 0 0 1.5px var(--dim);
+}
+.journey .j-plot-more .j-not-yet button:hover {
+  border-color: var(--ink);
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+}
+/* What goes wrong, and what waits */
 .journey .j-problem {
   font-size: 15px;
   color: var(--red);
@@ -2494,10 +3157,19 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-line[data-writing="true"] {
   background: var(--wash);
 }
-.journey button.j-line:hover {
+.journey .j-line[data-goes] {
+  cursor: pointer;
+}
+.journey .j-line[data-goes]:hover {
   background: var(--panel-3);
 }
+.journey .j-line-open {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
 .journey .j-line-in {
+  position: relative;
   display: block;
   padding: 7px 10px;
 }
@@ -2548,6 +3220,82 @@ html[data-theme="dark"] .journey .j-brand img {
   border-bottom: 1px dotted var(--dim);
   font-weight: 400;
   color: var(--muted);
+}
+/* What the agent may do: a small table, each name led to its amount by dots. */
+.journey .j-may-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  font-size: 14.5px;
+  line-height: 1.35;
+}
+.journey .j-may-table[data-thirty="true"] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.journey .j-may-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: last baseline;
+}
+.journey .j-may-row > :not(:first-child) {
+  text-align: right;
+}
+.journey .j-may-row:not(.j-may-head) {
+  padding-top: 5px;
+}
+.journey .j-may-says {
+  display: flex;
+  align-items: last baseline;
+  gap: 6px;
+}
+.journey .j-may-says::after {
+  content: "";
+  flex: 1;
+  min-width: 10px;
+  border-bottom: 1px dotted var(--dim);
+}
+.journey .j-may-table svg {
+  flex: none;
+  align-self: center;
+  color: var(--amber-ink);
+}
+.journey .j-may-amount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.journey .j-may-amount svg {
+  display: inline;
+  vertical-align: -2px;
+  color: var(--ink);
+}
+.journey .j-may-amount[data-blank="true"] {
+  align-self: stretch;
+  min-width: 38px;
+  border-bottom: 1px dotted var(--dim);
+}
+/* Words are wider than amounts: such a line keeps its own two parts. */
+.journey .j-may-row:has(.j-may-words) {
+  display: flex;
+  gap: 12px;
+}
+.journey .j-may-row:has(.j-may-words) .j-may-says {
+  flex: 1;
+}
+.journey .j-may-words {
+  font-weight: 500;
+}
+.journey .j-may-foot {
+  display: block;
+  grid-column: 1 / -1;
+  padding-top: 7px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.journey .j-may-foot svg {
+  display: inline;
+  margin-right: 5px;
+  vertical-align: -2px;
 }
 .journey .j-line-guardian .j-line-in,
 .journey .j-line-kit .j-line-in {
@@ -2789,6 +3537,22 @@ html[data-theme="dark"] .journey .j-brand img {
   .journey .j-folded-bars span[data-current="true"]::after {
     background: var(--blue);
   }
+  .journey[data-layout="live"] .j-room {
+    grid-template-columns: minmax(0, 1fr) 396px;
+    gap: 32px;
+  }
+  .journey .j-plot-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .journey .j-plot-more {
+    grid-area: 5 / 2 / auto / -2;
+    margin: 0 0 26px;
+  }
+  .journey .j-plot-more .j-not-yet button {
+    grid-template-columns: 40px auto;
+    justify-content: center;
+    min-height: 84px;
+  }
 }
 
 /* A phone: one column, and the card is a strip at the bottom that opens. */
@@ -2925,11 +3689,21 @@ html[data-theme="dark"] .journey .j-brand img {
     border-radius: 4px 12px 12px 4px;
   }
   .journey .j-signs {
-    grid-template-columns: auto minmax(0, 1fr);
+    padding: 18px 16px 6px;
   }
-  .journey .j-signs .j-tag {
+  .journey .j-signs li {
+    grid-template-columns: 26px minmax(0, 1fr);
+  }
+  .journey .j-signs-says {
+    text-wrap: balance;
     grid-column: 2;
-    justify-self: start;
+    text-align: left;
+  }
+  .journey .j-setting > button {
+    gap: 10px;
+  }
+  .journey .j-setting-now {
+    max-width: 15ch;
   }
   .journey .j-heavy .j-reveal:not([data-open="true"]) {
     margin-top: -10px;
@@ -2995,6 +3769,115 @@ html[data-theme="dark"] .journey .j-brand img {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
     padding: 20px;
+  }
+  /* The wait: the stages stand under each other. */
+  .journey .j-track {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .journey .j-track li {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 16px;
+  }
+  .journey .j-track-line {
+    flex-direction: column;
+    align-items: center;
+    height: auto;
+  }
+  .journey .j-track li:not(:last-child) .j-track-line::after,
+  .journey .j-track li[data-kind="now"]:not(:last-child) .j-track-line::after {
+    content: "";
+    flex: 1;
+    width: 2px;
+    height: auto;
+    margin: 6px 0;
+    background: var(--line-2);
+  }
+  .journey .j-track li[data-kind="done"]:not(:last-child) .j-track-line::after {
+    background: var(--ink);
+  }
+  .journey .j-track .j-cord {
+    display: none;
+  }
+  .journey .j-track-says {
+    margin-top: 0;
+    padding: 1px 0 18px;
+    font-size: 14.5px;
+  }
+  .journey .j-track li:last-child .j-track-says {
+    padding-bottom: 0;
+  }
+  .journey .j-form {
+    grid-template-columns: 44px minmax(0, 1fr);
+    padding: 18px;
+  }
+  .journey .j-form > .j-status {
+    grid-area: 1 / 2;
+    align-self: center;
+    justify-self: end;
+  }
+  .journey .j-form > div {
+    grid-column: 1 / -1;
+  }
+  .journey .j-connect {
+    padding: 22px 18px;
+  }
+  .journey .j-carry {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 10px;
+  }
+  .journey .j-carry code {
+    padding: 8px 10px;
+  }
+  .journey .j-carry button {
+    align-self: stretch;
+    justify-content: center;
+  }
+  .journey .j-answered {
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .journey .j-answered .j-small-mark {
+    width: 72px;
+    height: 72px;
+  }
+  /* The landing: the words, the map, then what comes first. */
+  .journey[data-layout="live"] .j-room {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 26px;
+    padding: 30px 16px 48px;
+  }
+  .journey[data-layout="live"] :is(.j-stage, .j-question, .j-live) {
+    display: contents;
+  }
+  .journey[data-layout="live"] .j-gone {
+    display: none;
+  }
+  .journey .j-live > * {
+    z-index: 1;
+  }
+  .journey .j-live-more {
+    order: 1;
+  }
+  .journey[data-layout="live"] .j-side {
+    grid-template-columns: 12px minmax(0, 1fr) 12px;
+    width: 100%;
+    max-width: 420px;
+    margin: 0 auto;
+  }
+  .journey :is(.j-map-you, .j-plot-head, .j-plot-more) {
+    padding-inline: 8px;
+  }
+  .journey[data-layout="live"] .j-side-in {
+    margin-bottom: 14px;
+  }
+  .journey .j-plot-more {
+    margin-bottom: 20px;
+  }
+  .journey .j-live-part {
+    padding: 22px 20px;
   }
   .journey .j-reader header {
     padding-left: 22px;
@@ -3163,6 +4046,9 @@ html[data-theme="dark"] .journey .j-brand img {
     transition:
       grid-template-rows 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
       opacity 200ms ease-out;
+  }
+  .journey .j-setting > button svg {
+    transition: transform 200ms ease-out;
   }
   .journey .j-segments::before {
     transition:
@@ -3381,6 +4267,25 @@ html[data-theme="dark"] .journey .j-brand img {
     animation: j-wave 620ms ease-out 340ms;
   }
 
+  /* The card is on the map: its seal closes, then it moves, then the map is drawn around it. */
+  .journey .j-map-part {
+    animation: j-map 300ms ease-out 640ms backwards;
+  }
+  .journey .j-live-more {
+    animation: j-rise 280ms ease-out 60ms backwards;
+  }
+  .journey .j-track-node {
+    transition:
+      background-color 240ms ease-out,
+      border-color 240ms ease-out;
+  }
+  .journey .j-track [data-kind="now"] .j-track-node {
+    animation: j-ring 600ms ease-out;
+  }
+  .journey .j-track .j-cord {
+    animation: j-cord 400ms ease-out 200ms backwards;
+  }
+
   .journey .j-sheet[open][data-side="bottom"] {
     animation: j-up 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
@@ -3391,14 +4296,17 @@ html[data-theme="dark"] .journey .j-brand img {
     animation: j-fade 200ms ease-out;
   }
 
-  /* Nothing moves on the review, the payment and the signature, whatever the rules above say. The
-     large engraving is paused where it is instead: without its movement it would jump. */
+  /* Nothing moves on the review, the payment and the signature, whatever the rules above say. A
+     movement takes no time there instead of being taken away: given back on the next screen, it
+     would play again on everything that was there already. The large engraving is paused where it
+     is. */
   .journey[data-still="true"],
   .journey[data-still="true"] :not(.j-backdrop svg),
   .journey[data-still="true"] ::before,
   .journey[data-still="true"] ::after,
   .journey[data-still="true"] ::backdrop {
-    animation: none !important;
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
     transition: none !important;
   }
 }
@@ -3505,6 +4413,11 @@ html[data-theme="dark"] .journey .j-brand img {
 @keyframes j-down {
   from {
     transform: translateY(-100%);
+  }
+}
+@keyframes j-map {
+  from {
+    opacity: 0;
   }
 }
 @keyframes j-fade {

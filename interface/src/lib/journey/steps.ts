@@ -4,11 +4,13 @@
  */
 import {
   DOES_MAX,
+  FILING_STAGES,
   SCREENS,
   applyEvent,
   charterKey,
   isFiled,
   prefilled,
+  type FilingStage,
   type JourneyEvent,
   type JourneyState,
   type Screen,
@@ -83,7 +85,7 @@ export function isDone(state: JourneyState, screen: Screen): boolean {
     case "kit":
       return state.kitKept;
     case "review":
-      return charterIsRead(state) && state.payMethod !== null;
+      return charterIsRead(state) && state.taxNumber !== "asked" && state.payMethod !== null;
     case "checkout":
     case "receipt":
       return state.paymentReference !== null;
@@ -138,6 +140,27 @@ export function advance(state: JourneyState, event: JourneyEvent): JourneyState 
   if (event.type === "paid") return { ...next, screen: "receipt" };
   if (event.type === "live") return { ...next, screen: "live" };
   return next;
+}
+
+export type FilingStop = {
+  stage: Exclude<FilingStage, "none">;
+  kind: "done" | "now" | "next";
+};
+/** The filing as it is drawn: the server's own stages, and no other. Only the state's own work goes
+ *  on for a while; every other stage is reached or it is not. */
+export function filingOf(state: JourneyState): FilingStop[] {
+  const reached = FILING_STAGES.indexOf(state.filing);
+  return FILING_STAGES.flatMap((stage, i) =>
+    stage === "none"
+      ? []
+      : [
+          {
+            stage,
+            kind:
+              i > reached ? "next" : i === reached && stage === "inProgress" ? "now" : "done",
+          },
+        ],
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

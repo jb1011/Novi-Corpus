@@ -22,9 +22,10 @@ const end = (() => {
 const moving = css.slice(start, end);
 const rest = css.slice(0, start) + css.slice(end);
 
-/** The three moments that may take up to a second, the ring around the step one is on, and the
- *  wheel that turns while something is waited for. */
-const LONGER = /j-(stamp|draw|seal|wave|ring|spin)\b/;
+/** The three moments that may take up to a second (the last one ends with the map drawn around the
+ *  card), the ring around the step one is on, and the wheel that turns while something is waited
+ *  for. */
+const LONGER = /j-(stamp|draw|seal|wave|map|ring|spin)\b/;
 
 /** The large engraving behind the page turns by itself, all the time: far too slowly to pull the
  *  eye, and it stands wherever nothing may move. */
@@ -46,6 +47,9 @@ describe("the movement in journey.css", () => {
       );
       const most = LONGER.test(declaration) ? 1000 : 400;
       for (const time of times) expect(time, declaration).toBeLessThanOrEqual(most);
+      // With what comes before it starts, a longer one is still over within its second.
+      if (most === 1000)
+        expect(times.reduce((all, time) => all + time, 0), declaration).toBeLessThanOrEqual(1000);
     }
   });
 
@@ -58,7 +62,16 @@ describe("the movement in journey.css", () => {
     expect(paused).toContain(".journey:has(dialog[open]) .j-backdrop svg");
   });
 
+  test("a screen where nothing moves takes no movement away: it would play again after it", () => {
+    const still = /\.journey\[data-still="true"\] ::backdrop \{([^}]*)\}/.exec(moving)?.[1] ?? "";
+    expect(still).toContain("animation-duration: 0s !important");
+    expect(still).toContain("animation-delay: 0s !important");
+    expect(still).not.toMatch(/animation(-name)?: none/);
+  });
+
   test("the same limit holds for what the code moves itself", () => {
     for (const time of Object.values(MOTION)) expect(time).toBeLessThanOrEqual(400);
+    // The seal closes, then the card goes to the map: one moment, within its second.
+    expect(MOTION.hold + MOTION.move).toBeLessThanOrEqual(1000);
   });
 });

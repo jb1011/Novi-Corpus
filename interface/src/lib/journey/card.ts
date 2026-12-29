@@ -8,17 +8,19 @@ import {
   type JourneyState,
   type Screen,
 } from "./state";
-import { HEAVY_ACTS, type ActKey } from "@/lib/legalBody/grantForm";
+import { HEAVY_ACTS, type Above } from "@/lib/legalBody/grantForm";
 import {
   actsOn,
   calendarDay,
+  heavierOn,
   limitIsWhole,
-  permissionsProblem,
   sharedLimits,
   takesAmount,
   takesThirtyDays,
+  utcToday,
   wholeDollars,
   type Permissions,
+  type PermissionsLine,
 } from "./permissions";
 import { isStill } from "./steps";
 import { BUILT, CARD } from "./words";
@@ -26,12 +28,34 @@ import { BUILT, CARD } from "./words";
 export type CardLine = "name" | "does" | "may" | "company" | "guardian" | "kit";
 export type CardStatus = "draft" | "filing" | "filed" | "live";
 
+/** One thing the agent may do, as a line of a table: its name, then its amounts or what stands in
+ *  their place. */
+export type MayRow = {
+  of: PermissionsLine;
+  says: string;
+  /** Whether the line takes an amount. The amounts are null until its whole limit is given: half a
+   *  limit is no limit. */
+  limited: boolean;
+  perAct: string | null;
+  per30Days: string | null;
+  /** In the place of the amounts: "With your signature", a day. Null for an act that is only on. */
+  words: string | null;
+  /** Above its limit, with the founder's signature. */
+  signed: boolean;
+};
+export type CardMay = {
+  rows: MayRow[];
+  /** Some of the acts have an amount over thirty days: the table takes a third column. */
+  thirty: boolean;
+  /** What holds above the amounts, once all of them are given. "some": the lines are marked. */
+  above: Above | "some" | null;
+};
+
 export type Card = {
   /** The name typed, or null while there is none. */
   name: string | null;
   does: string | null;
-  /** The acts that are on, each with its own limit when they differ, and the sentences about them. */
-  may: { acts: { act: ActKey; says: string; limit: string }[]; terms: string[] } | null;
+  may: CardMay | null;
   company: { name: string; number: string | null } | null;
   checks: { check: CheckKey; passed: boolean }[];
   guardian: string;
@@ -97,82 +121,80 @@ export function dayInWords(day: string): string {
 
 const amount = (typed: string): string => groupDigits(wholeDollars(typed)!);
 
-/** The limit after an act, once it is whole: half a limit is no limit. */
-function limitOf(permissions: Permissions, act: ActKey): string {
-  if (!limitIsWhole(permissions, act)) return "";
-  const { perAct, per30Days } = permissions.acts[act];
-  return CARD.actLimit(amount(perAct), takesThirtyDays(act) ? amount(per30Days) : null);
+export function mayOf(permissions: Permissions): CardMay | null {
+  const row = (of: PermissionsLine, says: string, more: Partial<MayRow> = {}): MayRow => ({
+    of,
+    says,
+    limited: false,
+    perAct: null,
+    per30Days: null,
+    words: null,
+    signed: false,
+    ...more,
+  });
+  const acts = actsOn(permissions).map((act) => {
+    if (!takesAmount(act)) return row(act, CARD.acts[act]);
+    if (!limitIsWhole(permissions, act)) return row(act, CARD.acts[act], { limited: true });
+    const { perAct, per30Days, above } = permissions.acts[act];
+    return row(act, CARD.acts[act], {
+      limited: true,
+      perAct: amount(perAct),
+      per30Days: takesThirtyDays(act) ? amount(per30Days) : null,
+      signed: above === "guardian_signature",
+    });
+  });
+  const heavier = HEAVY_ACTS.flatMap((act) => {
+    const { mode, perAct } = permissions.heavyActs[act];
+    if (mode === "guardian_signature") return row(act, CARD.acts[act], { words: CARD.withSignature });
+    if (mode !== "alone") return [];
+    const whole = wholeDollars(perAct);
+    return row(act, CARD.acts[act], {
+      limited: true,
+      perAct: whole === null ? null : groupDigits(whole),
+    });
+  });
+  const rows = [...acts, ...heavier];
+  if (permissions.counterparties === "active_legal_body")
+    rows.push(row("counterparties", CARD.dealsWith, { words: CARD.onlyLegalBodies }));
+  const lastDay = permissions.ends === "date" ? calendarDay(permissions.endsOn) : null;
+  if (lastDay !== null && lastDay > utcToday())
+    rows.push(row("ends", CARD.until, { words: dayInWords(lastDay) }));
+  if (rows.length === 0) return null;
+
+  const limited = rows.filter((each) => each.limited);
+  const signed = limited.filter((each) => each.signed).length;
+  return {
+    rows,
+    thirty: rows.some((each) => each.per30Days !== null),
+    above:
+      limited.length === 0 || limited.some((each) => each.perAct === null)
+        ? null
+        : signed === limited.length
+          ? "guardian_signature"
+          : signed === 0
+            ? "not_allowed"
+            : "some",
+  };
 }
 
-/** The sentences under the acts: what holds for all of them, and what the founder changed in the
- *  rest. While anything is missing or wrong there are none. */
-function termsOf(permissions: Permissions): string[] {
-  if (permissionsProblem(permissions) !== null) return [];
-  const terms: string[] = [];
-  const limited = actsOn(permissions).filter(takesAmount);
-  const shared = sharedLimits(permissions);
-  if (shared !== null)
-    terms.push(
-      CARD.limits(
-        groupDigits(shared.perAct),
-        shared.per30Days === null ? null : groupDigits(shared.per30Days),
-        shared.above === "guardian_signature",
-      ),
-    );
-  else if (limited.length > 0) {
-    const signed = limited.filter((act) => permissions.acts[act].above === "guardian_signature");
-    terms.push(
-      CARD.unit,
-      signed.length === limited.length
-        ? CARD.aboveAll.guardian_signature
-        : signed.length === 0
-          ? CARD.aboveAll.not_allowed
-          : CARD.aboveSome(signed),
-    );
-  }
-  for (const act of HEAVY_ACTS)
-    if (permissions.heavyActs[act].mode === "alone")
-      terms.push(CARD.heavyAlone(act, amount(permissions.heavyActs[act].perAct)));
-  const beside = HEAVY_ACTS.filter((act) => permissions.heavyActs[act].mode === "guardian_signature");
-  if (beside.length > 0) terms.push(CARD.heavySigned(beside));
-  if (permissions.counterparties === "active_legal_body") terms.push(CARD.onlyLegalBodies);
-  if (permissions.ends === "date")
-    terms.push(CARD.until(dayInWords(calendarDay(permissions.endsOn)!)));
-  return terms;
-}
-
-export function mayOf(permissions: Permissions): Card["may"] {
-  const oneForAll = sharedLimits(permissions) !== null;
-  const acts = actsOn(permissions).map((act, i) => ({
-    act,
-    says: CARD.act(act, i),
-    limit: oneForAll ? "" : limitOf(permissions, act),
-  }));
-  const terms = termsOf(permissions);
-  return acts.length === 0 && terms.length === 0 ? null : { acts, terms };
+/** The same line as a sentence, for a text. */
+export function mayLine({ says, perAct, per30Days, limited, words, signed }: MayRow): string {
+  if (words !== null) return `${says}: ${words}`;
+  if (!limited || perAct === null) return says;
+  return `${says}: ${CARD.limit(perAct, per30Days, signed)}`;
 }
 
 /** What the agent may do, in one line: "5 things allowed, each with its own limit". */
 export function mayInShort(permissions: Permissions): string {
   const acts = actsOn(permissions);
-  const heavy = HEAVY_ACTS.filter((act) => permissions.heavyActs[act].mode !== "not_allowed");
   const shared = sharedLimits(permissions);
   const limits = !acts.some(takesAmount)
     ? ""
     : shared === null
       ? BUILT.mayOwn
       : BUILT.mayUpTo(groupDigits(shared.perAct));
-  return `${BUILT.mayCount(acts.length + heavy.length)}${limits}`;
+  return `${BUILT.mayCount(acts.length + heavierOn(permissions).length)}${limits}`;
 }
-
-/** The same as one text. */
-export const mayText = (may: Card["may"]): string =>
-  may === null
-    ? ""
-    : [
-        ...may.acts.map(({ says, limit }, i) => says + limit + (i === may.acts.length - 1 ? "." : ",")),
-        ...may.terms,
-      ].join(" ");
 
 export function cardOf(state: JourneyState): Card {
   const passed = CHECKS.filter((check) => state.checks[check] === "passed").length;

@@ -3,13 +3,22 @@
  * reaches nothing. `controls` are the preview's: what Stripe, Wyoming and the agent do on their own
  * in the product, somebody has to do by hand here.
  */
+import { APPROVAL_STAGES, type Approver } from "./approval";
 import { filedNameOf } from "./company";
 import { CODE_LENGTH } from "./contact";
 import type { KitMaker } from "./kit";
 import { sampleAddresses } from "./sampleAddresses";
 import { sampleCharter } from "./sampleCharter";
 import { SAMPLE, SAMPLE_INDUSTRIES, SAMPLE_SERVED, SAMPLE_WALLETS } from "./samples";
-import type { ApprovalStage, CheckReading, Founder, JourneyServer, OutsideCheck, PaymentReading } from "./server";
+import type {
+  AgentAnswer,
+  ApprovalStage,
+  CheckReading,
+  Founder,
+  JourneyServer,
+  OutsideCheck,
+  PaymentReading,
+} from "./server";
 import type { FounderWallets } from "./wallets";
 import type { FilingStage, JourneyState, PayMethod } from "./state";
 
@@ -18,12 +27,15 @@ type World = {
   filing: FilingStage;
   firstName: string;
   founder: Founder;
-  agentAnswered: boolean;
-  approval: number;
+  answer: AgentAnswer | null;
+  /** The last approval: the part it is at, and the parts that are signed. */
+  approval: { at: number; signed: ReadonlySet<ApprovalStage> };
+  formSigned: boolean;
 };
 
-const APPROVAL: readonly ApprovalStage[] = ["adopting", "linking", "creating", "pointing", "live"];
 const CODE_MINUTES = 15;
+/** The registry takes an agent's proof for 300 seconds. The page asks for a little less. */
+const PROOF_SECONDS = 270;
 
 /** How the next sign-in goes. `oneDevice` is a sign-in that is kept on this device only. */
 export const SIGN_INS = ["works", "oneDevice", "notInvited", "cancelled"] as const;
@@ -32,6 +44,10 @@ export type SampleSignIn = (typeof SIGN_INS)[number];
 /** How the next payment goes. */
 export const PAYMENTS = ["works", "refused", "closed", "late"] as const;
 export type SamplePayment = (typeof PAYMENTS)[number];
+
+/** Whose identity the agent answers with. `own`: one it brings, that another wallet owns. */
+export const AGENT_ANSWERS = ["new", "own"] as const;
+export type SampleAgent = (typeof AGENT_ANSWERS)[number];
 
 export type SampleControls = {
   setNextSignIn(how: SampleSignIn): void;
@@ -43,8 +59,15 @@ export type SampleControls = {
   checkAnswers(check: OutsideCheck): void;
   /** Stripe's payment page is finished, or closed. */
   cardPays(pays: boolean): void;
-  agentAnswers(): void;
+  /** Whether the founder goes through with the next approval, or closes it. */
+  setNextApproval(goesThrough: boolean): void;
+  agentAnswers(how?: SampleAgent): void;
+  /** The agent's proof runs out now. */
+  proofRunsOut(): void;
   wyomingFiles(): void;
+  /** The last filing documents are in. */
+  documentsAreIn(): void;
+  formIsSigned(): void;
   /** Puts the world where a journey says it is: after a reload or a jump. */
   match(state: JourneyState): void;
 };
@@ -55,24 +78,42 @@ export function createSampleServer(
     wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
     now = () => Date.now(),
   } = {},
-): { server: JourneyServer; wallets: FounderWallets; kits: KitMaker; controls: SampleControls } {
+): {
+  server: JourneyServer;
+  wallets: FounderWallets;
+  approver: Approver;
+  kits: KitMaker;
+  controls: SampleControls;
+} {
   /** What the founder typed is gone after a reload: the browser keeps none of it. Their name was
    *  never typed, so it is still known. */
   const worldOf = (from: JourneyState, founder?: Founder): World => ({
-    filing: from.filing,
+    // Paid, the filing is on its way.
+    filing: from.filing === "paid" ? "inProgress" : from.filing,
     firstName: from.companyNames[0],
     founder: {
       name: from.checks.identity === "passed" ? SAMPLE.founder.name : null,
       place: from.checks.residence === "passed" ? (founder?.place ?? null) : null,
       email: from.checks.reach === "passed" ? (founder?.email ?? null) : null,
     },
-    agentAnswered: from.agentWallet !== null,
-    approval: 0,
+    // After a reload the proof of an agent that had answered is gone: the page asks for a new one.
+    answer:
+      from.agentWallet === null
+        ? null
+        : {
+            wallet: from.agentWallet,
+            identityOwner: from.identityOwner,
+            written: from.walletWritten,
+            expiresAt: 0,
+          },
+    approval: { at: 0, signed: new Set() },
+    formSigned: from.taxNumber === "signed",
   });
   let world = worldOf(state);
   let nextSignIn: SampleSignIn = "works";
   let nextCheckPasses = true;
   let nextPayment: SamplePayment = "works";
+  let approvalGoesThrough = true;
   let addressesAnswer = true;
   let suggested: ReturnType<typeof sampleAddresses> = [];
   const checks = new Map<OutsideCheck, CheckReading>();
@@ -87,6 +128,11 @@ export function createSampleServer(
     return { kind: "failed", why };
   };
   let opened = 0;
+  const proofEnds = () => now() + PROOF_SECONDS * 1000;
+  const holds = (answer: AgentAnswer | null): answer is AgentAnswer =>
+    answer !== null && (answer.written || answer.expiresAt > now());
+  const isFiled = () => world.filing === "filed" || world.filing === "complete";
+  const filedName = () => filedNameOf(world.firstName || SAMPLE.companyNames[0]);
 
   const server: JourneyServer = {
     async signIn(request) {
@@ -158,6 +204,10 @@ export function createSampleServer(
     async readFounder() {
       return world.founder;
     },
+    async readKitStatement() {
+      await wait(150);
+      return "I keep this recovery kit for my account with Novi Corpus. It can bring my account back if I lose my sign-in.";
+    },
     async keepKitAddresses() {
       await wait(400);
     },
@@ -168,6 +218,9 @@ export function createSampleServer(
         text: sampleCharter(draft),
         changed: [],
       };
+    },
+    async keepSocialSecurity() {
+      await wait(500);
     },
     async openCheckout(method) {
       await wait(400);
@@ -183,12 +236,14 @@ export function createSampleServer(
       return reading;
     },
     async readFiling() {
-      const filed = world.filing === "filed" || world.filing === "complete";
       return {
         stage: world.filing,
-        name: filed ? filedNameOf(world.firstName || SAMPLE.companyNames[0]) : null,
-        number: filed ? SAMPLE.filingNumber : null,
+        name: isFiled() ? filedName() : null,
+        number: isFiled() ? SAMPLE.filingNumber : null,
       };
+    },
+    async readTaxForm() {
+      return world.formSigned ? "signed" : "notYet";
     },
     async issueAgentCode() {
       await wait(200);
@@ -199,35 +254,72 @@ export function createSampleServer(
       };
     },
     async readAgentAnswer() {
-      return world.agentAnswered ? { wallet: SAMPLE.wallet } : null;
+      return holds(world.answer) ? world.answer : null;
     },
-    async writeAgentWallet() {
-      await wait(900);
+    async askAgentAgain() {
+      await wait(1800);
+      const { answer } = world;
+      if (answer !== null) world = { ...world, answer: { ...answer, expiresAt: proofEnds() } };
     },
-    async freezeCharter() {
-      await wait(300);
+    async readHandMessage(wallet) {
+      await wait(250);
       return {
-        title: "The Charter, final text",
-        text: "Sample text for this preview. It is not the Charter, and it binds nobody.",
-        changed: ["The company's name and filing number"],
+        text: `Sample message for this preview. It proves nothing.\nWallet: ${wallet}\nCode: SAMP-LEXX`,
+        expiresAt: proofEnds(),
       };
     },
-    async confirmPresence() {
+    async answerByHand(wallet, signature) {
+      await wait(500);
+      if (signature.trim() !== SAMPLE.signature) return null;
+      const answer = {
+        wallet: wallet.trim(),
+        identityOwner: null,
+        written: false,
+        expiresAt: proofEnds(),
+      };
+      world = { ...world, answer };
+      return answer;
+    },
+    async writeAgentWallet() {
       await wait(700);
+      if (world.answer) world = { ...world, answer: { ...world.answer, written: true } };
+    },
+    async freezeCharter(draft) {
+      await wait(500);
+      return {
+        title: "The Charter of the legal body, final text",
+        text: sampleCharter(draft, { name: filedName(), number: SAMPLE.filingNumber }),
+        changed: [`The company's filed name: ${filedName()}`, `Its filing number: ${SAMPLE.filingNumber}`],
+        noticeSent: true,
+      };
+    },
+    async askPresence() {
+      await wait(500);
+      checks.set("presence", "running");
+      return { link: "Sample. This code opens nothing.", code: "SAMP-LE77" };
     },
     async startApproval() {
-      world = { ...world, approval: 0 };
-      await wait(300);
+      await wait(250);
+    },
+    async giveApproval(stages) {
+      await wait(150);
+      const { at, signed } = world.approval;
+      world = { ...world, approval: { at, signed: new Set([...signed, ...stages]) } };
     },
     async readApproval() {
-      await wait(450);
-      const stage = APPROVAL[Math.min(world.approval, APPROVAL.length - 1)];
-      world = { ...world, approval: world.approval + 1 };
+      await wait(500);
+      const { at, signed } = world.approval;
+      const stage = APPROVAL_STAGES[at];
+      if (stage === "creating" || signed.has(stage))
+        world = { ...world, approval: { at: at + 1, signed } };
       return stage;
     },
     async readBack() {
-      await wait(300);
+      await wait(600);
       return { account: true, legalBody: true, identity: true };
+    },
+    async declarePaidTo() {
+      await wait(500);
     },
   };
 
@@ -242,6 +334,13 @@ export function createSampleServer(
       if (nextPayment === "closed") return false;
       payments.set(checkout, { method: "usdc", reading: ending("usdc") });
       return true;
+    },
+  };
+
+  const approver: Approver = {
+    async approve() {
+      await wait(1000);
+      return approvalGoesThrough ? SAMPLE.signature : null;
     },
   };
 
@@ -269,11 +368,32 @@ export function createSampleServer(
             reading: pays ? ending("card") : { kind: "failed", why: "closed" },
           });
     },
-    agentAnswers() {
-      world = { ...world, agentAnswered: true };
+    setNextApproval(goesThrough) {
+      approvalGoesThrough = goesThrough;
+    },
+    agentAnswers(how = "new") {
+      const brings = how === "own";
+      world = {
+        ...world,
+        answer: {
+          wallet: SAMPLE.wallet,
+          identityOwner: brings ? SAMPLE.identityOwner : null,
+          written: brings,
+          expiresAt: proofEnds(),
+        },
+      };
+    },
+    proofRunsOut() {
+      if (world.answer) world = { ...world, answer: { ...world.answer, expiresAt: 0 } };
     },
     wyomingFiles() {
       world = { ...world, filing: "filed" };
+    },
+    documentsAreIn() {
+      world = { ...world, filing: "complete" };
+    },
+    formIsSigned() {
+      world = { ...world, formSigned: true };
     },
     match(next) {
       world = worldOf(next, SAMPLE.founder);
@@ -281,5 +401,5 @@ export function createSampleServer(
       payments.clear();
     },
   };
-  return { server, wallets, kits: { make: () => SAMPLE.kit }, controls };
+  return { server, wallets, approver, kits: { make: () => SAMPLE.kit }, controls };
 }

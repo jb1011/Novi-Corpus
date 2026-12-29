@@ -43,12 +43,23 @@ describe("every screen", () => {
     expect(html).toContain("<h1");
     expect(html).toContain(CARD.title);
     expect(html).toContain(PREVIEW.pill);
-    expect(html).toContain(PRICE);
+    // At the end there is nothing left to pay.
+    expect(html.includes(PRICE)).toBe(screen !== "live");
   });
 
-  test("only the arrival has no path beside it", () => {
+  test("a line of the card is the same element whether it can be opened or not", () => {
+    const lines = (html: string) => html.match(/<(\w+) class="j-line [^>]*>/g) ?? [];
+    for (const screen of ["checkout", "receipt"] as const) {
+      const html = drawn(screen);
+      expect(lines(html).every((line) => line.startsWith("<div")), screen).toBe(true);
+      expect(html.includes('class="j-line-open"'), screen).toBe(screen === "checkout");
+    }
+  });
+
+  test("the path stands beside every screen but the arrival and the end", () => {
     for (const screen of SCREENS) {
-      expect(drawn(screen).includes("j-rail"), screen).toBe(screen !== "arrive");
+      const between = screen !== "arrive" && screen !== "live";
+      expect(drawn(screen).includes("j-rail"), screen).toBe(between);
     }
   });
 });

@@ -158,10 +158,10 @@ export class Stage extends Component<StageProps> {
   }
 }
 
-type PlaceProps = { at: string; className?: string; children: ReactNode };
+type PlaceProps = { at: string; hold?: boolean; className?: string; children: ReactNode };
 
 /** Something that keeps its identity while the page around it changes: when `at` changes it moves
- *  from where it was to where it is now. */
+ *  from where it was to where it is now. With `hold` it stays a moment where it was. */
 export class Mover extends Component<PlaceProps> {
   private readonly box = createRef<HTMLDivElement>();
 
@@ -182,7 +182,12 @@ export class Mover extends Component<PlaceProps> {
         },
         { transform: "none" },
       ],
-      { duration: MOTION.move, easing: EASE_OUT },
+      {
+        duration: MOTION.move,
+        delay: this.props.hold ? MOTION.hold : 0,
+        easing: EASE_OUT,
+        fill: "backwards",
+      },
     );
   }
 

@@ -39,6 +39,10 @@ export const SAMPLE = {
     addresses: ["0x0000000000000000000000000000000000005a3e"],
   },
   wallet: "0x0000000000000000000000000000000000005a4d",
+  /** The owner of an identity that the agent brings with it. */
+  identityOwner: "0x0000000000000000000000000000000000007f7e",
+  paidTo: "0x0000000000000000000000000000000000009b9e",
+  signature: `0x${"5a".repeat(65)}`,
   reference: "SAMPLE-0001",
   filingNumber: "SAMPLE-2026-000000",
 } as const satisfies {
@@ -155,11 +159,15 @@ const ANSWERS: Partial<Record<Screen, readonly JourneyEvent[]>> = {
   ...Object.fromEntries(
     CHECKS.map((check) => [check, [{ type: "check", check, result: "passed" }]]),
   ),
+  reach: [
+    { type: "check", check: "reach", result: "passed" },
+    { type: "taxNumber", value: "form" },
+  ],
   kit: [{ type: "kitKept" }],
   review: [{ type: "charterRead" }, { type: "payMethod", value: "card" }],
   checkout: [{ type: "paid", reference: SAMPLE.reference }],
   wait: [
-    { type: "agentAnswered", wallet: SAMPLE.wallet },
+    { type: "agentAnswered", wallet: SAMPLE.wallet, identityOwner: null, written: false },
     { type: "walletWritten" },
     {
       type: "filing",

@@ -13,13 +13,13 @@ import {
   calendarDay,
   emptyPermissions,
   grantJson,
-  leaveRest,
+  heavierOn,
   limitsToRepeat,
   permissionsProblem,
   permissionsProblems,
   repeatLimits,
-  restIsLeft,
   sharedLimits,
+  signingExamples,
   toggleAct,
   wholeDollars,
   type Permissions,
@@ -166,19 +166,50 @@ describe("the same limit for the other acts", () => {
   });
 });
 
-describe("everything else", () => {
+describe("the examples of what a signature is worth", () => {
+  const { notOn } = signingExamples(emptyPermissions());
+
+  test("carry no amount before a whole limit is given", () => {
+    expect(signingExamples(emptyPermissions()).on).toBeNull();
+    expect(notOn).not.toBeNull();
+    expect(signingExamples(giving(having("buy"), "buy", { perAct: "300" })).on).toBeNull();
+  });
+
+  test("take an act that is on with its own amount, and one that is not on", () => {
+    const sample = samplePermissions();
+    const { on, notOn: off } = signingExamples(sample);
+    expect(on).toEqual({ act: "issueInvoice", perAct: 5000, above: "guardian_signature" });
+    expect(sample.heavyActs[off as "borrow"].mode).toBe("not_allowed");
+  });
+
+  test("name nothing as not turned on once the founder turned everything on", () => {
+    const sample = samplePermissions();
+    const all: Permissions = {
+      ...sample,
+      acts: { ...sample.acts, pay: sample.acts.buy, engageContractor: sample.acts.buy },
+      heavyActs: {
+        employ: { mode: "guardian_signature", perAct: "" },
+        borrow: { mode: "guardian_signature", perAct: "" },
+        guarantee: { mode: "guardian_signature", perAct: "" },
+        transferProperty: { mode: "guardian_signature", perAct: "" },
+      },
+    };
+    expect(signingExamples(all).notOn).toBeNull();
+  });
+});
+
+describe("the three more settings", () => {
   const sample = samplePermissions();
   const problems = (more: Partial<GrantFormState>) =>
     permissionsProblems({ ...sample, ...more }, TODAY);
 
-  test("stands as the screen says it does, until the founder changes it", () => {
+  test("stand as the screen says they do, until the founder changes them", () => {
     const empty = emptyPermissions();
     expect([empty.counterparties, empty.ends]).toEqual(["anyone", "none"]);
     expect(Object.values(empty.heavyActs).every(({ mode }) => mode === "not_allowed")).toBe(true);
-    expect(restIsLeft(sample)).toBe(true);
-    const changed: Permissions = { ...sample, counterparties: "active_legal_body" };
-    expect(restIsLeft(changed)).toBe(false);
-    expect(leaveRest(changed)).toEqual(sample);
+    expect(heavierOn(sample)).toEqual([]);
+    const borrow = { mode: "guardian_signature" as const, perAct: "" };
+    expect(heavierOn({ ...sample, heavyActs: { ...sample.heavyActs, borrow } })).toEqual(["borrow"]);
   });
 
   test("says which line is wrong, one problem a line, in the order of the screen", () => {

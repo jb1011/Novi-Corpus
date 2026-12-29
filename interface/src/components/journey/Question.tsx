@@ -38,10 +38,13 @@ export type Act = {
 export function Question({
   journey,
   act,
+  says,
   children,
 }: {
   journey: JourneyActions;
   act?: Act;
+  /** The line under the title, where it follows what has happened since. */
+  says?: string;
   children: ReactNode;
 }) {
   const { state } = journey;
@@ -87,52 +90,50 @@ export function Question({
         <h1 id="j-question-title" data-part tabIndex={-1}>
           {title(names)}
         </h1>
-        {line && (
+        {(says !== undefined || line) && (
           <p className="j-lead" data-part>
-            {line(names)}
+            {says ?? line?.(names)}
           </p>
         )}
       </div>
       <div className="j-ask-body" data-part>
         {children}
       </div>
-      {state.screen !== "live" && (
-        <div className="j-nav">
-          {back !== null && (
-            <button
-              type="button"
-              className="j-back"
-              disabled={busy}
-              onClick={() => journey.go(back)}
-            >
-              {NAV.back}
-            </button>
-          )}
+      <div className="j-nav">
+        {back !== null && (
           <button
-            type="submit"
-            className="j-go"
-            data-locked={lock !== null}
-            aria-disabled={lock !== null || busy}
-            aria-busy={busy || undefined}
-            aria-describedby={lock === null ? undefined : "j-reason"}
+            type="button"
+            className="j-back"
+            disabled={busy}
+            onClick={() => journey.go(back)}
           >
-            <span>{act?.label ?? NAV.nextOn[state.screen] ?? NAV.next}</span>
-            {busy ? (
-              <span className="j-spin" aria-hidden="true" />
-            ) : (
-              <LockIcon open={lock === null} />
-            )}
+            {NAV.back}
           </button>
-          {/* Always in the page, so that a screen reader hears the reason change. */}
-          <p id="j-reason" className="j-reason" role="status">
-            {lock !== null && (
-              <span key={nudges} data-nudged={nudges > 0}>
-                {lock}
-              </span>
-            )}
-          </p>
-        </div>
-      )}
+        )}
+        <button
+          type="submit"
+          className="j-go"
+          data-locked={lock !== null}
+          aria-disabled={lock !== null || busy}
+          aria-busy={busy || undefined}
+          aria-describedby={lock === null ? undefined : "j-reason"}
+        >
+          <span>{act?.label ?? NAV.nextOn[state.screen] ?? NAV.next}</span>
+          {busy ? (
+            <span className="j-spin" aria-hidden="true" />
+          ) : (
+            <LockIcon open={lock === null} />
+          )}
+        </button>
+        {/* Always in the page, so that a screen reader hears the reason change. */}
+        <p id="j-reason" className="j-reason" role="status">
+          {lock !== null && (
+            <span key={nudges} data-nudged={nudges > 0}>
+              {lock}
+            </span>
+          )}
+        </p>
+      </div>
     </form>
   );
 }
