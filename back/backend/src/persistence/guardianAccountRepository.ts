@@ -65,8 +65,8 @@ export type NewGuardianAccount = Pick<
 export interface GuardianAccountRepository {
   /** A planned row in use, bound from the start when it names a company. Throws, by the table's own
    *  rules, for a company of another account, a second row in use for one company or a second
-   *  unbound one for one account, an owner wallet or a kit address that is taken, and a kit that is
-   *  not the account's current one. */
+   *  unbound one for one account, an owner that is not a wallet the account may give, an owner wallet
+   *  or a kit address that is taken, and a kit that is not the account's current one. */
   plan(i: NewGuardianAccount): GuardianAccountRow;
   /** Every row of the account, newest first. */
   list(accountId: AccountId): GuardianAccountRow[];

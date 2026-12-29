@@ -24,6 +24,8 @@ import { READ_LIMIT_MS, toldOf, withinLimit } from "./turnkeyLimits";
 const BURST = 10;
 /** How many recovery kits one account may post at once, and a minute. */
 const KIT_BURST = 6;
+/** How often one account may ask for its next guardian account, at once and a minute. */
+const PLAN_BURST = 6;
 
 export function founderDepsOf(
   db: Database.Database,
@@ -55,6 +57,7 @@ export function founderDepsOf(
     challengeBucket: bucketsByKey(BURST, BURST / 60),
     signInBucket: bucketsByKey(BURST, BURST / 60),
     kitBucket: bucketsByKey(KIT_BURST, KIT_BURST / 60),
+    planBucket: bucketsByKey(PLAN_BURST, PLAN_BURST / 60),
     now,
   };
 }

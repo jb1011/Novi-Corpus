@@ -20,14 +20,25 @@ import {
 } from "../../src/guardianAccount/safeAccount";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { type FounderHarness, deferred, founderHarness, newKey } from "../helpers/founderFakes";
-import { KIT_CHAIN, type TestFounder, founderKits, kit } from "../helpers/founderKits";
+import {
+  KIT_CHAIN,
+  type TestFounder,
+  doorFailed,
+  founderKits,
+  kit,
+  ruleOfTables,
+} from "../helpers/founderKits";
 import { clearScreening } from "../helpers/screeningFixtures";
 
 let h: FounderHarness;
 let k: ReturnType<typeof founderKits>;
+/** The accounts' own bucket, which runs on the machine's clock: only its own test spends it. */
+let bucket: FounderHarness["founder"]["planBucket"];
 function start(p: Parameters<typeof founderHarness>[0] = {}) {
   h = founderHarness({ invitationRequired: false, ...p });
   k = founderKits(h);
+  bucket = h.founder.planBucket;
+  h.founder.planBucket = () => ({ take: () => true });
 }
 beforeEach(() => start());
 afterEach(() => h.close());
@@ -141,6 +152,7 @@ describe("whose wallet owns the next account", () => {
     for (const row of k.rows("guardian_accounts")) k.created(row.guardian_account_id as string);
     const before = k.rows("guardian_accounts");
     expect(await k.plan(who)).toEqual(refused("owner_wallet_needed", 409));
+    expect(h.linesOf("founder_door_failed")).toEqual([]);
     expect(refusalOf(() => ownerToPlan(h.founder, who.caller))).toEqual(
       coded("owner_wallet_needed"),
     );
@@ -262,7 +274,23 @@ describe("the account that is planned", () => {
     k.bind(k.rows("guardian_accounts")[0]?.guardian_account_id as string, k.company(who.accountId));
     h.founder.chainId = 1;
     expect((await k.plan(who)).status).toBe(500);
+    expect(h.linesOf("founder_door_failed")).toEqual([doorFailed("founder_accounts_plan")]);
     expect(h.count("guardian_accounts")).toBe(1);
+  });
+
+  test("a rule of the tables that refuses it is a critical line, and the page hears nothing of it", async () => {
+    const who = await k.ownWallet();
+    await withKit(who);
+    k.bind(k.rows("guardian_accounts")[0]?.guardian_account_id as string, k.company(who.accountId));
+    h.db.exec(
+      `CREATE TRIGGER stop BEFORE INSERT ON guardian_accounts
+       BEGIN SELECT RAISE(ABORT, 'stop'); END`,
+    );
+    expect(await k.plan(who)).toEqual({
+      status: 500,
+      body: { error: { code: "internal_error", message: "internal error" } },
+    });
+    expect(h.linesOf("founder_door_failed")).toEqual([ruleOfTables("founder_accounts_plan")]);
   });
 
   test("a kit with no number left throws, with one critical line that names the kit only", async () => {
@@ -278,6 +306,59 @@ describe("the account that is planned", () => {
         kitId: k.rows("recovery_kits")[0]?.kit_id,
       }),
     ]);
+    // The door's own line is one more, and not a second critical one.
+    expect(h.linesOf("founder_door_failed")).toEqual([doorFailed("founder_accounts_plan")]);
+  });
+
+  /** Whether the row was put away and another one, of the same owner, stands in its place. */
+  async function plannedAgain(who: TestFounder, stale: Record<string, unknown>) {
+    h.clock.ms += 1_000;
+    const { status, body } = await k.plan(who);
+    expect(status).toBe(200);
+    expect(body.id).not.toBe(stale.guardian_account_id);
+    expect(k.account(stale.guardian_account_id as string).out_of_use_at).toBe(h.clock.ms);
+    const now = k.account(body.id);
+    expect(now).toMatchObject({ owner: stale.owner, owner_kind: stale.owner_kind });
+    expect((await k.plan(who)).body).toEqual(body);
+    return now;
+  }
+
+  test.each(["ownWallet", "faceId"] as const)(
+    "for another chain is not answered: it goes out of use, and one is planned for ours (%s)",
+    async (founder) => {
+      const who = await k[founder]();
+      const { id } = await withKit(who);
+      k.putAway(id);
+      const stale: Record<string, unknown> = {
+        ...k.account(id),
+        guardian_account_id: `ga_${"a".repeat(32)}`,
+        chain_id: KIT_CHAIN + 1,
+        address: newKey().address,
+        out_of_use_at: null,
+      };
+      const columns = Object.keys(stale);
+      h.db
+        .prepare(
+          `INSERT INTO guardian_accounts (${columns.join(", ")})
+           VALUES (${columns.map((c) => `@${c}`).join(", ")})`,
+        )
+        .run(stale);
+      expect(await plannedAgain(who, stale)).toMatchObject({ chain_id: KIT_CHAIN });
+    },
+  );
+
+  test("under a kit that was replaced is not answered: it goes out of use, and one is planned with the current kit", async () => {
+    const who = await k.ownWallet();
+    const stale = k.account((await withKit(who)).id);
+    const { kits } = h.founder;
+    kits.replace(stale.kit_id as string, h.clock.ms);
+    const { accountId } = who;
+    const { addresses, hash } = kit(1);
+    const { kitId } = kits.keep({ accountId, addresses, addressesHash: hash, at: h.clock.ms });
+    expect(await plannedAgain(who, stale)).toMatchObject({
+      kit_id: kitId,
+      kit_address: addresses[0],
+    });
   });
 });
 
@@ -390,7 +471,82 @@ test("two writes that name the same accounts in another order both finish", asyn
   ]);
 }, 5_000);
 
+describe("what changes while a door checks the owners", () => {
+  const seen: string[] = [];
+  beforeEach(() => {
+    seen.length = 0;
+  });
+  /** Two reads at each start: another row at each of the first `changes`. */
+  const movingRows = (who: TestFounder, changes: number) => {
+    let reads = 0;
+    return writeForOwners(h.founder, who.caller, {
+      owners: () => [],
+      rows: () => {
+        const id = `row ${Math.min(reads, changes)}`;
+        reads += 1;
+        seen.push(id);
+        return [id];
+      },
+      write: () => "written",
+    });
+  };
+  const gaveUp = () => h.linesOf("founder_write_gave_up");
+
+  test("makes it start over, five times at most", async () => {
+    const who = await k.ownWallet();
+    expect(await movingRows(who, 8)).toBe("written");
+    expect(seen).toHaveLength(10);
+    expect(gaveUp()).toEqual([]);
+  });
+
+  test("and then it writes nothing, with one warning line that names nobody", async () => {
+    const who = await k.ownWallet();
+    await expect(movingRows(who, 9)).rejects.toMatchObject({
+      code: "guardian_accounts_closed",
+      status: 503,
+    });
+    expect(seen).toHaveLength(10);
+    const line = {
+      opslog: "founder_write_gave_up",
+      at: expect.any(String),
+      level: "warn",
+      starts: 5,
+    };
+    expect(gaveUp()).toEqual([line]);
+  });
+
+  test("an owner that is another one each time ends the same way", async () => {
+    const who = await k.ownWallet();
+    let written = false;
+    const writing = writeForOwners(h.founder, who.caller, {
+      owners: () => [newKey().address],
+      write: () => {
+        written = true;
+      },
+    });
+    await expect(writing).rejects.toMatchObject({ code: "guardian_accounts_closed" });
+    expect([written, gaveUp().length]).toEqual([false, 1]);
+  });
+});
+
 describe("the plan door", () => {
+  test("six asked a minute for an account, before anything is read or written; its kit has its own count", async () => {
+    h.founder.planBucket = bucket;
+    const who = await k.ownWallet();
+    const other = await k.ownWallet();
+    for (let i = 0; i < 6; i += 1)
+      expect(await k.plan(who), `${i}`).toEqual(refused("recovery_kit_required", 409));
+    expect(await k.plan(who)).toEqual(refused("rate_limited", 429));
+    await withKit(who);
+    k.bind(k.rows("guardian_accounts")[0]?.guardian_account_id as string, k.company(who.accountId));
+    const before = k.rows("guardian_accounts");
+    expect(await k.plan(who)).toEqual(refused("rate_limited", 429));
+    expect(k.rows("guardian_accounts")).toEqual(before);
+    // Another account has its own, and the server itself takes none.
+    expect((await k.plan(other)).status).toBe(409);
+    expect(plan(who.caller)).toMatchObject({ companyId: null });
+  });
+
   test("checks the owner's wallet before anything is planned", async () => {
     h.close();
     const asked: string[] = [];
@@ -450,6 +606,7 @@ describe("the plan door", () => {
     answer.resolve();
     expect((await planning).status).toBe(401);
     expect(h.count("guardian_accounts")).toBe(1);
+    expect(h.linesOf("founder_door_failed")).toEqual([]);
   });
 
   test("the account it would answer was bound while the door waited: the next one is planned, for a wallet that was checked", async () => {

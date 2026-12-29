@@ -142,8 +142,8 @@ export function planWith(
 
 /**
  * The account's one planned row that no company has yet: the one there is while its owner is one
- * this caller can have, else a new one in its place. First, what an abandoned company held is free
- * again. In one transaction, or within the caller's.
+ * this caller can have, its kit the current one and its chain ours, else a new one in its place.
+ * First, what an abandoned company held is free again. In one transaction, or within the caller's.
  * Refuses as `ownerToPlan` does. The owner is not screened here: that is the door's.
  */
 export function planGuardianAccount(
@@ -161,7 +161,13 @@ export function planGuardianAccount(
       const next = nextOwner(deps, caller);
       if (next === undefined) throw refusal("owner_wallet_needed", 409);
       const planned = repo.unbound(accountId);
-      if (planned?.ownerKind === next.ownerKind && same(planned.owner, next.owner)) return planned;
+      if (
+        planned?.ownerKind === next.ownerKind &&
+        same(planned.owner, next.owner) &&
+        planned.kitId === kit.kitId &&
+        planned.chainId === deps.chainId
+      )
+        return planned;
       if (planned !== undefined) repo.putOutOfUse(planned.guardianAccountId, nowMs);
       return planWith(deps, { ...next, kit, companyId: null, nowMs });
     })
@@ -191,11 +197,15 @@ function withRows<T>(ids: readonly string[], run: () => Promise<T>): Promise<T> 
     )();
 }
 
+/** How often a door starts over before it gives up. One start is enough unless something of the same
+ *  founder is written at the same moment. */
+const WRITE_STARTS = 5;
+
 /**
  * What a door writes for an account: `write`, in one immediate transaction, once the wallets
  * `owners` names were checked and while the rows `rows` names are held. Both, and that the session's
  * wallet is still one of the account's, are read again inside it: with another wallet or another row
- * it starts over.
+ * it starts over, `WRITE_STARTS` times at most, then `guardian_accounts_closed` and one warning line.
  */
 export async function writeForOwners<T>(
   deps: FounderDeps,
@@ -206,7 +216,7 @@ export async function writeForOwners<T>(
   const { screening } = deps;
   const rowsNow = p.rows ?? (() => []);
   const checked = new Set<string>();
-  for (;;) {
+  for (let start = 0; start < WRITE_STARTS; start += 1) {
     const owners = p.owners();
     const subjects = owners.map((address) => ({ kind: "wallet" as const, address }));
     await screenAtDoor(screening, screening.environment, accountId, subjects);
@@ -228,13 +238,17 @@ export async function writeForOwners<T>(
     );
     if (done !== undefined) return done.value;
   }
+  opsLog("founder_write_gave_up", { level: "warn", starts: WRITE_STARTS });
+  throw refusal("guardian_accounts_closed", 503);
 }
 
-/** The plan door: the owner is checked, then the row is answered or planned. */
+/** The plan door: `rate_limited` first of all, then the owner is checked, and the row is answered or
+ *  planned. */
 export async function planForCaller(
   deps: FounderDeps,
   caller: Caller,
 ): Promise<GuardianAccountView> {
+  if (!deps.planBucket(caller.accountId).take()) throw refusal("rate_limited", 429);
   const row = await writeForOwners(deps, caller, {
     owners: () => [ownerToPlan(deps, caller)],
     write: () => planGuardianAccount(deps, caller, deps.now()),

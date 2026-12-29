@@ -6,18 +6,21 @@ import { callerOf } from "../../accounts/caller";
 import { type AuthVars, requireAuth, sessionAuthOf } from "../../auth/middleware";
 import { openSession } from "../../auth/session";
 import { founderConfig, giveChallenge, registerPasskey } from "../../founder/faceIdDoors";
-import type { FounderDeps } from "../../founder/finishSignIn";
+import { type FounderDeps, isRuleOfTables, sqliteCodeOf } from "../../founder/finishSignIn";
 import {
   assertAccountsOpen,
   guardianAccountsOf,
   planForCaller,
 } from "../../founder/guardianAccounts";
 import { currentKit, keepKit, kitMessage } from "../../founder/recoveryKit";
+import { nameOf } from "../../founder/turnkeyLimits";
+import { opsLog } from "../../observability/opsLog";
 import { KEPT_ON } from "../../persistence/founderSignInRepository";
 import type { ApiDeps } from "../app";
 import { ApiError, readJson, readOptionalJson } from "../errors";
 import { noteFirstSignIn } from "../firstSignIn";
 import { requireListed } from "../requireListed";
+import { door } from "./legalBodyOrders";
 import { GuardianPasskeySchema } from "./passkey";
 
 /** A passkey with its attestation is a few KiB; a recovery kit, a hundred addresses with a signature
@@ -50,6 +53,27 @@ export interface FounderDoorDeps {
    *  doors that read do not depend on it. */
   guardianAccountsOffered: () => boolean;
 }
+
+/**
+ * The one line of a door of the kit or of the accounts that failed for a reason it did not choose:
+ * the door, and the error's name with the database's code. Never its words, which may hold a
+ * column's value. A rule of the tables that refuses a write is critical: our code is wrong, and the
+ * founder is refused at each try. The line carries nobody's id, so the channel has one alert an hour
+ * for each of the database's codes, however many founders try.
+ */
+function founderDoorFailed(name: string, err: unknown): ApiError {
+  const code = sqliteCodeOf(err);
+  opsLog("founder_door_failed", {
+    level: "error",
+    door: name,
+    errorName: nameOf(err),
+    ...(code === undefined ? {} : { code }),
+    ...(isRuleOfTables(err) ? { severity: "CRITICAL" } : {}),
+  });
+  return new ApiError("internal_error", 500, "internal error");
+}
+const founderDoor = <T>(name: string, run: () => T | Promise<T>): Promise<T> =>
+  door(name, run, founderDoorFailed);
 
 /**
  * The founder doors. Those of the sign-up with Face ID are open: whoever calls has no session yet
@@ -108,24 +132,34 @@ export function mountFounderRoutes(
     await next();
   };
 
-  app.get("/founder/kit", ...session, (c) => c.json(currentKit(founder, callerOf(c).accountId)));
+  app.get("/founder/kit", ...session, (c) =>
+    founderDoor("founder_kit_read", () => c.json(currentKit(founder, callerOf(c).accountId))),
+  );
 
-  app.post("/founder/kit/message", ...session, open, limited, async (c) => {
-    const { addressesHash } = KitMessageBody.parse(await readJson(c));
-    return c.json(kitMessage(founder, callerOf(c), addressesHash));
-  });
+  app.post("/founder/kit/message", ...session, open, limited, (c) =>
+    founderDoor("founder_kit_message", async () => {
+      const { addressesHash } = KitMessageBody.parse(await readJson(c));
+      return c.json(kitMessage(founder, callerOf(c), addressesHash));
+    }),
+  );
 
-  app.post("/founder/kit", ...session, open, limited, async (c) => {
-    const body = KitBody.parse(await readJson(c));
-    const { again, ...kept } = await keepKit(founder, callerOf(c), body);
-    return c.json(kept, again ? 200 : 201);
-  });
+  app.post("/founder/kit", ...session, open, limited, (c) =>
+    founderDoor("founder_kit_keep", async () => {
+      const body = KitBody.parse(await readJson(c));
+      const { again, ...kept } = await keepKit(founder, callerOf(c), body);
+      return c.json(kept, again ? 200 : 201);
+    }),
+  );
 
-  app.post("/founder/guardian-accounts/plan", ...session, open, async (c) =>
-    c.json(await planForCaller(founder, callerOf(c))),
+  app.post("/founder/guardian-accounts/plan", ...session, open, (c) =>
+    founderDoor("founder_accounts_plan", async () =>
+      c.json(await planForCaller(founder, callerOf(c))),
+    ),
   );
 
   app.get("/founder/guardian-accounts", ...session, (c) =>
-    c.json({ accounts: guardianAccountsOf(founder, callerOf(c).accountId) }),
+    founderDoor("founder_accounts_read", () =>
+      c.json({ accounts: guardianAccountsOf(founder, callerOf(c).accountId) }),
+    ),
   );
 }

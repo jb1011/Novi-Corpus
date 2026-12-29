@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, concat, hashTypedData, keccak256 } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
+import { expect } from "vitest";
 import type { AccountId } from "../../src/accounts/accountId";
 import type { Caller } from "../../src/accounts/caller";
 import { kitApprovalTypedData } from "../../src/founder/recoveryKit";
@@ -73,6 +74,25 @@ const asFounder = (body: { token: string; address: Address; accountId: AccountId
   caller: { accountId: body.accountId, wallet: body.address },
 });
 export const bearer = (who: { token: string }) => ({ authorization: `Bearer ${who.token}` });
+
+/** The whole line of a door that failed for a reason of its own, and nothing else in it. */
+export const doorFailed = (
+  door: string,
+  more: Record<string, unknown> = { errorName: "Error" },
+) => ({
+  opslog: "founder_door_failed",
+  at: expect.any(String),
+  level: "error",
+  door,
+  ...more,
+});
+/** That of a write a trigger refused: critical, since it is refused at each try. */
+export const ruleOfTables = (door: string) =>
+  doorFailed(door, {
+    errorName: "SqliteError",
+    code: "SQLITE_CONSTRAINT_TRIGGER",
+    severity: "CRITICAL",
+  });
 
 export function founderKits(h: FounderHarness) {
   const nowSec = () => Math.floor(h.clock.ms / 1000);

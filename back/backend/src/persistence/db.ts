@@ -3901,10 +3901,15 @@ const FOUNDER_SIGN_INS_DDL = `
  *    looks. A row COUNTS while it is in use (`out_of_use_at` null) or `created`: one that counts
  *    holds its kit address, and its owner where that is an `owner_wallet`, so a planned row that is
  *    put away frees both and one on chain never does. A company has one row in use, and an account
- *    one that no company has yet.
- *  - `guardian_account_sends`: one row per signed creation, stored before it is sent. While its
- *    `dead_at` is null it can still land: its account is then in use, and nothing else is signed for
- *    it. It is written for a planned account in use, of a company that is not abandoned.
+ *    one that no company has yet. An `owner_wallet` is one kept for the row's account; a
+ *    `sign_in_wallet` is a wallet the account holds or held, neither one kept for a founder nor the
+ *    one that signs in with Face ID. A company that had that wallet as its owner before the wallet
+ *    became one of Face ID keeps it, under another kit too.
+ *  - `guardian_account_sends`: one row per signed creation, stored before it is sent, so born with
+ *    no time of a broadcast or of its end. It is written for a planned account in use, of a company
+ *    that is not abandoned. While its `dead_at` is null it can still land: nothing else is signed for
+ *    the account, which stays in use while it is planned. One that is `created` waits for nothing,
+ *    and may be put away.
  *
  * Addresses are stored checksummed and compared in lower case; no two of an account's own, its
  * owner's and its kit's are one. No insert or update lands on a stored row, a REPLACE included, as
@@ -4075,6 +4080,25 @@ const GUARDIAN_ACCOUNTS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: an address has another role');
   END;
+  -- Only a ready sign-in names a wallet. An unbound row has no company, so no exception.
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_owner
+  BEFORE INSERT ON guardian_accounts FOR EACH ROW
+  WHEN (NEW.owner_kind = 'owner_wallet'
+      AND NOT EXISTS (SELECT 1 FROM reserved_owner_wallets
+                       WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id))
+    OR (NEW.owner_kind = 'sign_in_wallet'
+      AND (NOT EXISTS (SELECT 1 FROM account_wallets
+                        WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id)
+        OR EXISTS (SELECT 1 FROM reserved_owner_wallets WHERE lower(wallet) = lower(NEW.owner))
+        OR (EXISTS (SELECT 1 FROM founder_sign_ins
+                     WHERE lower(sign_in_wallet) = lower(NEW.owner))
+          AND NOT EXISTS (SELECT 1 FROM guardian_accounts
+                           WHERE company_id = NEW.company_id AND account_id = NEW.account_id
+                             AND owner_kind = 'sign_in_wallet'
+                             AND lower(owner) = lower(NEW.owner)))))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: the owner is not one its account may give');
+  END;
   CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_no_replace
   BEFORE INSERT ON guardian_accounts FOR EACH ROW
   WHEN EXISTS (SELECT 1 FROM guardian_accounts
@@ -4163,6 +4187,12 @@ const GUARDIAN_ACCOUNTS_DDL = `
                 WHERE guardian_account_id = NEW.guardian_account_id AND dead_at IS NULL)
   BEGIN
     SELECT RAISE(ABORT, 'guardian_account_sends: an account is planned, in use, of a company that goes on, and nothing sent for it can still land');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_account_sends_born_unsent
+  BEFORE INSERT ON guardian_account_sends FOR EACH ROW
+  WHEN NEW.last_broadcast_at IS NOT NULL OR NEW.dead_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_account_sends: a row is born before it is sent');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_guardian_account_sends_no_replace
   BEFORE INSERT ON guardian_account_sends FOR EACH ROW

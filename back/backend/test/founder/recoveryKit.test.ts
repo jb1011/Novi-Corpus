@@ -5,7 +5,7 @@
  */
 import { type Address, concat, keccak256, zeroAddress } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   KIT_APPROVAL_MAX_AGE_SECONDS,
   KIT_SIZE,
@@ -16,7 +16,13 @@ import {
 } from "../../src/founder/recoveryKit";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { withKeyedLock } from "../../src/payments/keyedMutex";
-import { type FounderHarness, deferred, founderHarness, newKey } from "../helpers/founderFakes";
+import {
+  type FounderHarness,
+  deferred,
+  founderHarness,
+  newKey,
+  passkeyFor,
+} from "../helpers/founderFakes";
 import {
   type TestFounder,
   type TestKit,
@@ -24,6 +30,7 @@ import {
   founderKits,
   kit,
   kitOf,
+  ruleOfTables,
 } from "../helpers/founderKits";
 import { clearScreening } from "../helpers/screeningFixtures";
 
@@ -186,6 +193,7 @@ describe("the first kit", () => {
     );
     const reply = await k.keep(who, kit(0));
     expect([reply.status, reply.body.error.code]).toEqual([500, "internal_error"]);
+    expect(h.linesOf("founder_door_failed")).toEqual([ruleOfTables("founder_kit_keep")]);
     expect(stored()).toEqual([[], [], []]);
     h.db.exec("DROP TRIGGER stop");
     expect((await k.keep(who, kit(0))).status).toBe(201);
@@ -606,7 +614,48 @@ describe("another list while a kit is current", () => {
        BEGIN SELECT RAISE(ABORT, 'stop'); END`,
     );
     expect((await k.keep(who, kit(1))).status).toBe(500);
+    expect(h.linesOf("founder_door_failed")).toEqual([ruleOfTables("founder_kit_keep")]);
     expect(stored()).toEqual(before);
+  });
+
+  test("a founder whose first wallet was taken for one of their own: their company keeps that owner once the sign-up is finished", async () => {
+    // Turnkey made the account, and our last step failed.
+    vi.spyOn(h.founder.reserved, "reserve").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    expect((await h.register(passkeyFor(await h.challenge()))).status).toBe(503);
+    expect(h.sign_ins()).toEqual([expect.objectContaining({ state: "noted" })]);
+    const org = [...h.turnkey.orgs.values()].at(-1);
+    const [first, second, third] = org?.keys ?? [];
+    if (!org || !first || !second || !third) throw new Error("no account was made");
+    // Turnkey's filter misses the wallet and the page sends no id: anybody's own wallet.
+    h.turnkey.blind();
+    const who = await k.ownWallet(first);
+    const own = { owner: first.address, ownerIs: "sign_in_wallet" };
+    const { planned } = (await k.keep(who, kit(0))).body;
+    expect(planned).toMatchObject(own);
+    const companyId = k.company(who.accountId);
+    k.bind(planned.id, companyId);
+    // With the id, the sign-up is finished on that account.
+    const signedIn = await h.signIn(first, { subOrganizationId: org.id });
+    expect([signedIn.status, signedIn.body.accountId]).toEqual([200, who.accountId]);
+    expect(h.sign_ins()).toEqual([expect.objectContaining({ state: "ready" })]);
+
+    // The kit is lost with nothing on chain. And the next one too.
+    for (const n of [1, 2]) {
+      const { status, body } = await k.keep({ ...who, token: signedIn.body.token }, kit(n));
+      expect(status, `kit ${n}`).toBe(201);
+      expect(body.rebound).toEqual([expect.objectContaining({ ...own, companyId, inUse: true })]);
+      expect(k.account(body.rebound[0].id).kit_address).toBe(kit(n).addresses[0]);
+      // The founder's next company is given a wallet kept for it.
+      expect(body.planned).toMatchObject({ owner: second.address, ownerIs: "owner_wallet" });
+    }
+    const next = h.founder.guardianAccounts.unbound(who.accountId);
+    k.bind(next?.guardianAccountId as string, k.company(who.accountId));
+    expect((await k.plan({ token: signedIn.body.token })).body).toMatchObject({
+      owner: third.address,
+      ownerIs: "owner_wallet",
+    });
   });
 });
 

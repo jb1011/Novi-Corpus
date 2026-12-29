@@ -111,6 +111,14 @@ const drop = (...triggers: string[]) => {
 };
 /** An owner wallet of a Face ID sign-in of `accountId`, reserved. */
 function reserve(accountId: AccountId, n: number): void {
+  signedUp(accountId, at(900_000 + n));
+  db.prepare(
+    `INSERT INTO reserved_owner_wallets (sub_organization_id, key_index, account_id, wallet, reserved_at)
+     VALUES ('org', 1, ?, ?, ?)`,
+  ).run(accountId, at(n), T0);
+}
+/** A ready Face ID sign-in of `accountId`, whose first wallet is `wallet`. */
+function signedUp(accountId: AccountId, wallet: string): void {
   db.prepare(
     `INSERT INTO founder_sign_ins (credential_id, state, challenge, rp_id, kept_on, noted_at)
      VALUES ('cred', 'noted', 'c', 'r', 'this_device', ?)`,
@@ -118,12 +126,18 @@ function reserve(accountId: AccountId, n: number): void {
   db.prepare(
     `UPDATE founder_sign_ins SET state = 'ready', account_id = ?, sub_organization_id = 'org',
        user_id = 'u', wallet_id = 'w', sign_in_wallet = ?, ready_at = ?`,
-  ).run(accountId, at(900_000 + n), T0);
-  db.prepare(
-    `INSERT INTO reserved_owner_wallets (sub_organization_id, key_index, account_id, wallet, reserved_at)
-     VALUES ('org', 1, ?, ?, ?)`,
-  ).run(accountId, at(n), T0);
+  ).run(accountId, wallet, T0);
 }
+/** One more wallet on the account's list. */
+const addWallet = (accountId: AccountId, n: number) =>
+  db
+    .prepare(
+      `INSERT INTO account_wallets (account_id, wallet, proven_by, started_at)
+       VALUES (?, ?, 'statement', ?)`,
+    )
+    .run(accountId, at(n), T0);
+const endWallet = (accountId: AccountId, n: number) =>
+  new SqliteAccountRepository(db).endWallet(accountId, at(n), "screening", T0 + 5);
 
 describe("recovery_kits", () => {
   test("a kit is kept current with its hundred addresses, and reads back", () => {
@@ -278,15 +292,10 @@ describe("recovery_kit_addresses", () => {
 
   test("is no wallet of an account, held now or once, no owner wallet and no guardian account", () => {
     const account = at(501);
+    addWallet(me, 502);
     planned(0, { address: account, owner: at(502) });
     reserve(other, 503);
-    open(504);
-    new SqliteAccountRepository(db).endWallet(
-      new SqliteAccountRepository(db).findByCurrentWallet(at(504))?.accountId as AccountId,
-      at(504),
-      "screening",
-      T0 + 5,
-    );
+    endWallet(open(504), 504);
     const taken: [string, Address][] = [
       ["a wallet held now", at(3)],
       ["a wallet held once", at(504)],
@@ -298,6 +307,11 @@ describe("recovery_kit_addresses", () => {
       for (const typed of [address, address.toLowerCase()])
         expect(put(one(typed)), why).toThrow(/has another role/);
     put(one(at(505)))();
+    // An owner by the account's row alone.
+    drop("trg_guardian_accounts_owner");
+    bound(1, { owner: at(506) });
+    for (const typed of [at(506), at(506).toLowerCase()])
+      expect(put(one(typed, { kit_index: 1 }))).toThrow(/has another role/);
   });
 });
 
@@ -377,7 +391,6 @@ describe("guardian_accounts", () => {
       { guardian_account_id: `kit_${"a".repeat(31)}` },
       { address: "0x12" },
       { address: `0x${"0".repeat(40)}` },
-      { owner: `0x${"0".repeat(40)}` },
       { owner_kind: "somebody" },
       { salt_nonce: "" },
       { salt_nonce: "0x1f" },
@@ -405,10 +418,15 @@ describe("guardian_accounts", () => {
     ])
       expect(() => change(id, wrong), wrong).toThrow(/CHECK/);
     expect(() => bound(2, { bound_at: T0 / 1000 })).toThrow(/CHECK/);
+    // Nobody's wallet is the zero address, so its own rule is seen without that of the owners.
+    drop("trg_guardian_accounts_owner");
+    expect(() => bound(2, { owner: `0x${"0".repeat(40)}` })).toThrow(/CHECK/);
   });
 
   test("the account, its owner and its kit address are three addresses", () => {
     const own = at(1).toLowerCase();
+    // An address of the kit that became a wallet of the account later.
+    addWallet(me, kitFrom(0));
     // The other rules on these addresses aside.
     drop("trg_guardian_accounts_one_role", "trg_guardian_accounts_kit");
     const pairs: [string, Record<string, unknown>][] = [
@@ -569,7 +587,12 @@ describe("guardian_accounts", () => {
     const first = planned(0);
     // Another account has its own.
     const theirs = keep(other, 1);
-    planned(0, { account_id: other, kit_id: theirs.kitId, kit_address: at(kitFrom(1)) });
+    planned(0, {
+      account_id: other,
+      owner: at(3),
+      kit_id: theirs.kitId,
+      kit_address: at(kitFrom(1)),
+    });
     for (const or of ["ABORT", "REPLACE"])
       expect(() => insert("guardian_accounts", row(1), or)).toThrow(/never written over/);
     drop("trg_guardian_accounts_no_replace");
@@ -664,6 +687,7 @@ describe("guardian_accounts", () => {
   });
 
   test("an owner wallet owns one account that counts, a wallet of the founder's own any number", () => {
+    reserve(me, 8);
     const owned = (i: number, owner = at(8)) => ({
       ...row(i, { company_id: s.company(me), bound_at: T0 + 10, owner }),
       owner_kind: "owner_wallet",
@@ -692,9 +716,105 @@ describe("guardian_accounts", () => {
     );
   });
 
+  describe("whose wallet the owner is", () => {
+    const REFUSED = /is not one its account may give/;
+    const owned = (n: number, change: Record<string, unknown> = {}) => ({
+      owner: at(n),
+      owner_kind: "owner_wallet",
+      ...change,
+    });
+    const lower = (n: number) => ({ owner: at(n).toLowerCase() });
+
+    test("an owner wallet: one kept for the row's own account, in any letter case", () => {
+      const theirs = keep(other, 1);
+      const forOther = (i: number, values: Record<string, unknown>) => ({
+        ...values,
+        account_id: other,
+        kit_id: theirs.kitId,
+        kit_index: i,
+        kit_address: at(kitFrom(1) + i),
+      });
+      reserve(other, 8);
+      // Kept for another account, a wallet of the account that nobody kept, and nobody's.
+      for (const n of [8, 1, 77])
+        for (const values of [owned(n), owned(n, lower(n))])
+          expect(() => planned(0, values), `${n}`).toThrow(REFUSED);
+      s.putAway(planned(0, forOther(0, owned(8))));
+      planned(0, forOther(0, owned(8, lower(8))));
+    });
+
+    test("a wallet of the founder's own: one of the row's own account, held now or once, in any letter case", () => {
+      addWallet(me, 11);
+      endWallet(me, 11);
+      for (const n of [3, 77])
+        for (const values of [{ owner: at(n) }, lower(n)])
+          expect(() => planned(0, values), `${n}`).toThrow(REFUSED);
+      for (const values of [{ owner: at(1) }, lower(1), { owner: at(11) }, lower(11)])
+        s.putAway(planned(0, values));
+    });
+
+    test("not one kept for a founder's company, though it joined the account's list", () => {
+      reserve(me, 8);
+      addWallet(me, 8);
+      for (const values of [{ owner: at(8) }, lower(8)])
+        expect(() => planned(0, values)).toThrow(REFUSED);
+      planned(0, owned(8));
+    });
+
+    test("not the wallet that signs in with Face ID, in any letter case", () => {
+      signedUp(me, at(1).toLowerCase());
+      for (const values of [{}, lower(1)]) {
+        expect(() => planned(0, values)).toThrow(REFUSED);
+        expect(() => bound(0, values)).toThrow(REFUSED);
+      }
+      // Another wallet of the same account owns as before.
+      addWallet(me, 11);
+      planned(0, { owner: at(11) });
+    });
+
+    test("unless its company has that owner already, from before the wallet was one of Face ID", () => {
+      const company_id = s.company(me);
+      const mine = { company_id, bound_at: T0 + 10 };
+      s.putAway(planned(0));
+      const first = planned(0, mine);
+      signedUp(me, at(1));
+      s.putAway(first);
+      // Neither the account's next one nor another company.
+      expect(() => planned(0)).toThrow(REFUSED);
+      expect(() => bound(0)).toThrow(REFUSED);
+      for (const values of [lower(1), {}]) s.putAway(planned(0, { ...mine, ...values }));
+    });
+
+    test.each([
+      ["another wallet", { owner: at(11) }],
+      ["the same as an owner wallet", { owner_kind: "owner_wallet" }],
+      ["the same for another account", { account_id: "other" }],
+    ])("a row of the company with %s is no such owner", (_, change) => {
+      const company_id = s.company(me);
+      const mine = { company_id, bound_at: T0 + 10 };
+      const theirs = keep(other, 1);
+      // A row the rules do not let in, to look at one of their conditions alone.
+      drop("trg_guardian_accounts_owner", "trg_guardian_accounts_company");
+      s.putAway(
+        planned(0, {
+          ...mine,
+          ...change,
+          ...("account_id" in change
+            ? { account_id: other, kit_id: theirs.kitId, kit_address: at(kitFrom(1)) }
+            : {}),
+        }),
+      );
+      migrate(db);
+      signedUp(me, at(1));
+      expect(() => planned(0, mine)).toThrow(REFUSED);
+    });
+  });
+
   test("no wallet is an account or a kit address, and no kit address owns one", () => {
     reserve(other, 503);
     const theirs = keep(other, 1);
+    // A wallet of the account, but an address of that kit first.
+    addWallet(me, kitFrom(1) + 9);
     const wrong: [string, Record<string, unknown>][] = [
       ["the account is a wallet of an account", { address: at(3).toLowerCase() }],
       ["the account is an owner wallet", { address: at(503).toLowerCase() }],
@@ -763,6 +883,13 @@ describe("guardian_account_sends", () => {
     put(values(bound(3)))();
   });
 
+  test("is born before it is sent out, and not dead", () => {
+    const id = bound(0);
+    for (const born of [{ last_broadcast_at: T0 + 21 }, { dead_at: T0 + 21 }])
+      expect(put(values(id, born)), JSON.stringify(born)).toThrow(/born before it is sent/);
+    put(values(id))();
+  });
+
   test("one at a time can still land", () => {
     const id = bound(0);
     put(values(id))();
@@ -814,9 +941,10 @@ describe("guardian_account_sends", () => {
       { raw_tx: "0x" },
       { gas: 0 },
       { signed_at: T0 / 1000 },
-      { last_broadcast_at: T0 / 1000 },
-      { dead_at: T0 / 1000 },
     ])
       expect(put(values(id, wrong)), JSON.stringify(wrong)).toThrow(/CHECK/);
+    put(values(id))();
+    for (const set of [`last_broadcast_at = ${T0 / 1000}`, `dead_at = ${T0 / 1000}`])
+      expect(edit(set), set).toThrow(/CHECK/);
   });
 });

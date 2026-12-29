@@ -321,7 +321,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   request_check_pending:
     "A check on this request could not be finished just now, and nothing was changed: try again in a few minutes.",
   // …and an account whose new subjects at the doors in the last 24 hours would go past the day's
-  // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
+  // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked. The kit door answers it too,
+  // for a fourth recovery kit in 24 hours (`founder/recoveryKit.ts`).
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
   // The gate on where the Guardian lives (`identity/residence.ts`), at the identity check's start

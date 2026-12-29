@@ -5,6 +5,7 @@ import { ZodError } from "zod";
 import { callerOf } from "../../accounts/caller";
 import { boundedLimiter } from "../../auth/boundedLimiter";
 import type { AuthVars } from "../../auth/middleware";
+import { AuthError } from "../../auth/siwe";
 import { adoptAgreement, adoptionMessage, orderGuardianNotice } from "../../legalBody/adoption";
 import { agreementNotice, readVerifiedAgreement } from "../../legalBody/agreement";
 import { type BindingView, checkBinding, readBinding } from "../../legalBody/binding";
@@ -276,19 +277,29 @@ export function bucketsByKey(
   return boundedLimiter(capacity, refillPerSecond, maxKeys);
 }
 
-/** The door's answer, or the 500 `internal_error` for anything it did not choose. The address's
- *  doors (`guardianEmail.ts`) answer through it too. */
-export async function door<T>(name: string, run: () => T | Promise<T>): Promise<T> {
+/** The one line of a legal body's door that failed for a reason it did not choose, and its answer. */
+function legalBodyDoorFailed(name: string, err: unknown): ApiError {
+  opsLog("legal_body_door_failed", {
+    level: "error",
+    door: name,
+    errorName: err instanceof Error ? err.name : "not_an_error",
+  });
+  return refusal("internal_error", 500);
+}
+
+/** The door's answer, or the 500 `internal_error` for anything it did not choose: `failed` writes
+ *  the line and gives that answer. The address's doors (`guardianEmail.ts`) answer through it too,
+ *  and the founder doors (`founder.ts`) with a line of their own. */
+export async function door<T>(
+  name: string,
+  run: () => T | Promise<T>,
+  failed: (name: string, err: unknown) => ApiError = legalBodyDoorFailed,
+): Promise<T> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof ApiError || err instanceof ZodError) throw err;
-    opsLog("legal_body_door_failed", {
-      level: "error",
-      door: name,
-      errorName: err instanceof Error ? err.name : "not_an_error",
-    });
-    throw refusal("internal_error", 500);
+    if (err instanceof ApiError || err instanceof ZodError || err instanceof AuthError) throw err;
+    throw failed(name, err);
   }
 }
 

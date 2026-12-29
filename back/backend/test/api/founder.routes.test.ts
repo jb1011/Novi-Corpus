@@ -3,8 +3,10 @@
  * may ask, and where the doors are not there at all. What the doors decide is `faceIdDoors.test.ts`,
  * `recoveryKit.test.ts` and `guardianAccounts.test.ts`.
  */
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { alertOf } from "../../src/observability/criticalAlerts";
 import {
   FOUNDER_ORIGIN,
   FOUNDER_PARENT,
@@ -13,7 +15,7 @@ import {
   founderHarness,
   passkeyFor,
 } from "../helpers/founderFakes";
-import { approval, founderKits, kit } from "../helpers/founderKits";
+import { approval, doorFailed, founderKits, kit } from "../helpers/founderKits";
 
 let h: FounderHarness;
 beforeEach(() => {
@@ -289,7 +291,84 @@ describe("the doors of the kit and the accounts", () => {
         "validation_error",
       ]);
     expect(h.count("recovery_kits")).toBe(0);
+    expect(h.linesOf("founder_door_failed")).toEqual([]);
     expect((await k.post(who, "/founder/kit", good)).status).toBe(201);
+  });
+
+  test("a failure of ours is one line with the door and what it was, never its words, and the page hears no more", async () => {
+    const k = open();
+    const who = await k.ownWallet();
+    const good = await approval(who, kit(0), k.nowSec());
+    const busy = new Database.SqliteError(`held by ${who.key.address}`, "SQLITE_BUSY");
+    const fail = () => {
+      throw busy;
+    };
+    const { founder } = h;
+    founder.now = fail;
+    founder.kits.current = fail;
+    founder.kitBucket = fail;
+    founder.planBucket = fail;
+    founder.guardianAccounts.list = fail;
+    const doors = {
+      founder_kit_read: () => h.get("/founder/kit", who.token),
+      founder_kit_message: () =>
+        k.post(who, "/founder/kit/message", { addressesHash: kit(0).hash }),
+      founder_kit_keep: () => k.post(who, "/founder/kit", good),
+      founder_accounts_plan: () => k.plan(who),
+      founder_accounts_read: () => h.get("/founder/guardian-accounts", who.token),
+    };
+    for (const [door, ask] of Object.entries(doors)) {
+      h.lines.length = 0;
+      expect(await ask(), door).toEqual({
+        status: 500,
+        body: { error: { code: "internal_error", message: "internal error" } },
+      });
+      // Another try may do: it is not critical.
+      expect(h.lines, door).toEqual([
+        doorFailed(door, { errorName: "SqliteError", code: "SQLITE_BUSY" }),
+      ]);
+    }
+  });
+
+  test("a code that is not the database's own stays out of the line", async () => {
+    const k = open();
+    const who = await k.ownWallet();
+    h.founder.planBucket = () => {
+      throw Object.assign(new TypeError("x"), { code: who.key.address, status: 418 });
+    };
+    expect((await k.plan(who)).status).toBe(500);
+    h.founder.planBucket = () => {
+      throw undefined;
+    };
+    expect((await k.plan(who)).status).toBe(500);
+    expect(h.linesOf("founder_door_failed")).toEqual([
+      doorFailed("founder_accounts_plan", { errorName: "TypeError" }),
+      doorFailed("founder_accounts_plan", { errorName: "unknown" }),
+    ]);
+  });
+
+  test("a rule of the tables that refuses every write is one alert, whoever tries and at whichever door", async () => {
+    const k = open();
+    const refuse = () =>
+      h.db.exec(
+        `CREATE TRIGGER stop BEFORE INSERT ON guardian_accounts
+         BEGIN SELECT RAISE(ABORT, 'stop'); END`,
+      );
+    const [one, two] = [await k.ownWallet(), await k.ownWallet()];
+    const { planned } = (await k.keep(one, kit(0))).body;
+    k.bind(planned.id, k.company(one.accountId));
+    refuse();
+    for (let i = 0; i < 3; i += 1) expect((await k.plan(one)).status).toBe(500);
+    expect((await k.keep(two, kit(1))).status).toBe(500);
+    const lines = h.linesOf("founder_door_failed");
+    expect(lines).toHaveLength(4);
+    const alerts = lines.map(({ opslog, at, ...fields }) => alertOf(opslog as string, fields));
+    for (const alert of alerts)
+      expect(alert).toEqual({
+        rule: "founder_door_failed",
+        key: "founder_door_failed|code=SQLITE_CONSTRAINT_TRIGGER",
+        detail: { code: "SQLITE_CONSTRAINT_TRIGGER" },
+      });
   });
 
   test("a body past 32 KiB is refused, and a whole kit is well under it", async () => {

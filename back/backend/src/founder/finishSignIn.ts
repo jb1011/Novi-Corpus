@@ -59,6 +59,8 @@ export interface FounderDeps {
   signInBucket: (caller: string) => Pick<TokenBucket, "take">;
   /** Asked for each recovery kit an account posts, before any signature of it is checked. */
   kitBucket: (accountId: string) => Pick<TokenBucket, "take">;
+  /** Asked each time an account has its next guardian account planned at the door. */
+  planBucket: (accountId: string) => Pick<TokenBucket, "take">;
   /** The checks of the wallets that will own an account. */
   screening: ScreeningDeps;
   /** Absent, Face ID is not offered, and a founder who signs in with it cannot be checked. */
@@ -117,9 +119,16 @@ export function finishSignIn(
   }
 }
 
+/** The database's own code of an error, such as `SQLITE_BUSY`; undefined for any other error, whose
+ *  code may be anything. */
+export function sqliteCodeOf(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && /^SQLITE_[A-Z0-9_]+$/.test(code) ? code : undefined;
+}
+
 /** A CHECK, a unique index or a trigger refused the write, and will again. */
-const isRuleOfTables = (err: unknown): boolean =>
-  String((err as { code?: unknown } | null)?.code).startsWith("SQLITE_CONSTRAINT");
+export const isRuleOfTables = (err: unknown): boolean =>
+  sqliteCodeOf(err)?.startsWith("SQLITE_CONSTRAINT") === true;
 
 /** Whether an operator took `wallet` off the access list, or its account: a wallet the account holds
  *  or held was taken off, and none is on it. Only an operator puts either back. */
