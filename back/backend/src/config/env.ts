@@ -12,6 +12,7 @@ import {
   parsePiiKey,
   toSecret,
 } from "../formation/pii";
+import { accountAddresses } from "../guardianAccount/safeAccount";
 import { usdToUnits } from "../policy/units";
 import type { Address, Hex } from "../types";
 
@@ -92,6 +93,11 @@ const LEGAL_BODY_AMENDMENT_DELAY_MAX_SECONDS = 2_592_000;
 
 /** The largest gas seed a deployment may set, in 6-decimal atomic USDC: 0.05 USDC. */
 const LEGAL_BODY_GAS_SEED_MAX_ATOMIC = 50_000n;
+
+/** The one site a founder's passkey belongs to on Arc mainnet, and its one origin: constants, so no
+ *  setting can point real founders' passkeys at another site. */
+export const FOUNDER_RP_ID_MAINNET = "app.novicorpus.com";
+const FOUNDER_ORIGIN_MAINNET = `https://${FOUNDER_RP_ID_MAINNET}`;
 
 /** A gas seed as LEGAL_BODY_GAS_SEED_USDC takes it: a plain decimal with at most 6 decimals, from 0
  *  to 0.05. */
@@ -925,6 +931,32 @@ const EnvSchema = z.object({
    *  deployment (`legalBody/guardianScope.ts`). true|false; unset or blank, off. Refused on a
    *  production deployment, where the steps always apply. Read as a boolean in loadConfig. */
   LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  /** The guardian accounts: "on" gives each new company its own guardian account. "off" (also unset
+   *  or blank) on every network. "on" is refused where no account could be created: without the
+   *  legal-body feature, on a chain with no table of the account's pieces (`accountAddresses`), or
+   *  on mainnet without the founders' Turnkey block below. Any other value refuses boot. */
+  LEGAL_BODY_GUARDIAN_ACCOUNTS: z.preprocess(blankAsUnset, z.enum(["on", "off"]).default("off")),
+  /** How many creations of guardian accounts the whole deployment may sign in 24 hours. */
+  GUARDIAN_ACCOUNT_MAX_CREATES_PER_DAY: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().positive().default(20),
+  ),
+
+  // --- FACE ID SIGN-IN: the Turnkey organization that holds the founders' accounts and nothing
+  // else, and the site their passkeys belong to. The three TURNKEY_FOUNDER_* are all set or all
+  // unset, and the site is required with them; unset, Face ID is not offered. Grouped as
+  // cfg.founderSignIn. ---
+  TURNKEY_FOUNDER_ORGANIZATION_ID: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  TURNKEY_FOUNDER_API_PUBLIC_KEY: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  /** A secret: masked by redact(). */
+  TURNKEY_FOUNDER_API_PRIVATE_KEY: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  /** How many keys a new founder's wallet is made with: the first signs in, each other one is the
+   *  owner wallet of one company. */
+  FOUNDER_KEY_SLOTS: z.preprocess(blankAsUnset, z.coerce.number().int().min(2).max(10).default(5)),
+  /** The host the passkeys belong to. Not PASSKEY_RP_ID, which is the full product's. */
+  FOUNDER_PASSKEY_RP_ID: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  /** The exact origins a passkey may be made and used from, comma-separated. */
+  FOUNDER_PASSKEY_ORIGINS: z.preprocess(blankAsUnset, z.string().trim().optional()),
 
   // --- THE FUNNEL (funnel:export, design 6.14). Both optional; parsed in loadConfig, whose
   // refusals never repeat a value. ---
@@ -1194,6 +1226,23 @@ export interface Config {
    *  Optional in the TYPE only, like `legalBodyFlow`: loadConfig always sets it, and absent reads as
    *  false. */
   legalBodyGuardianScopeOnSandbox?: boolean;
+  /** The guardian accounts: `on` (LEGAL_BODY_GUARDIAN_ACCOUNTS) and how many creations the whole
+   *  deployment may sign in 24 hours. Optional in the TYPE only, like `legalBodyFlow`: loadConfig
+   *  always sets it, and absent reads as off. */
+  guardianAccounts?: { on: boolean; maxCreatesPerDay: number };
+  /** Face ID sign-in: the founders' own Turnkey organization, its API key, and the site their
+   *  passkeys belong to. Absent = Face ID is not offered. */
+  founderSignIn?: {
+    organizationId: string;
+    apiPublicKey: string;
+    /** SECRET: wrapped, and read by the Turnkey client only. */
+    apiPrivateKey: Secret;
+    /** TURNKEY_BASE_URL, shared with `turnkey`. */
+    baseUrl: string;
+    keySlots: number;
+    rpId: string;
+    origins: string[];
+  };
   /**
    * The funnel (`funnel:export`, design 6.14). `excludeTenants`: the accounts it never counts,
    * checksummed (FUNNEL_EXCLUDE_TENANTS). `salt`: the salt of a statement read's caller hash, 64
@@ -1887,6 +1936,77 @@ function buildEmail(e: Env, env: Record<string, string | undefined>): Config["em
     : { ...common, provider: "console" };
 }
 
+/**
+ * Face ID sign-in, wired only when the founders' Turnkey organization is configured.
+ *
+ * Its organization and key are never the older product's: that organization's key acts on the
+ * agents' vaults, and this one must hold founders only. Compared with those settings as written,
+ * not with `cfg.turnkey`, which is absent when its own block is not complete. Each origin's host is
+ * exactly the RP id, as the check of a passkey's client data requires. Values are never echoed.
+ */
+function buildFounderSignIn(e: Env): Config["founderSignIn"] {
+  const organizationId = e.TURNKEY_FOUNDER_ORGANIZATION_ID;
+  const apiPublicKey = e.TURNKEY_FOUNDER_API_PUBLIC_KEY;
+  const apiPrivateKey = e.TURNKEY_FOUNDER_API_PRIVATE_KEY;
+  if (!organizationId && !apiPublicKey && !apiPrivateKey) return undefined;
+  const rpId = e.FOUNDER_PASSKEY_RP_ID;
+  const originList = e.FOUNDER_PASSKEY_ORIGINS;
+  if (!organizationId || !apiPublicKey || !apiPrivateKey) {
+    const missing = [
+      organizationId ? undefined : "TURNKEY_FOUNDER_ORGANIZATION_ID",
+      apiPublicKey ? undefined : "TURNKEY_FOUNDER_API_PUBLIC_KEY",
+      apiPrivateKey ? undefined : "TURNKEY_FOUNDER_API_PRIVATE_KEY",
+    ].filter((name) => name !== undefined);
+    throw new Error(
+      `Invalid config: the founders' Turnkey organization is set in part: missing ${missing.join(" and ")} (set all three TURNKEY_FOUNDER_* or none)`,
+    );
+  }
+  const shared = [
+    ["TURNKEY_FOUNDER_ORGANIZATION_ID", organizationId, "TURNKEY_ORGANIZATION_ID"],
+    ["TURNKEY_FOUNDER_API_PUBLIC_KEY", apiPublicKey, "TURNKEY_API_PUBLIC_KEY"],
+    ["TURNKEY_FOUNDER_API_PRIVATE_KEY", apiPrivateKey, "TURNKEY_API_PRIVATE_KEY"],
+  ] as const;
+  for (const [name, value, older] of shared)
+    if (value.toLowerCase() === e[older]?.trim().toLowerCase())
+      throw new Error(
+        `Invalid config: ${name} must not equal ${older}: the founders' accounts live in a Turnkey organization of their own, with its own key`,
+      );
+  if (!rpId || !originList) {
+    const missing = [
+      rpId ? undefined : "FOUNDER_PASSKEY_RP_ID",
+      originList ? undefined : "FOUNDER_PASSKEY_ORIGINS",
+    ].filter((name) => name !== undefined);
+    throw new Error(
+      `Invalid config: the founders' Turnkey organization is set, so Face ID sign-in needs the site its passkeys belong to: missing ${missing.join(" and ")}`,
+    );
+  }
+  const origins = originList.split(",").map((entry) => entry.trim());
+  for (const [i, origin] of origins.entries())
+    if (!isExplicitOrigin(origin) || new URL(origin).hostname !== rpId)
+      throw new Error(
+        `Invalid config: FOUNDER_PASSKEY_ORIGINS must be exact origins (a scheme, a host, a port if any), comma-separated, each on the very host FOUNDER_PASSKEY_RP_ID names and not one under it (entry ${i + 1} is not one)`,
+      );
+  if (e.ARC_NETWORK === "mainnet") {
+    if (rpId !== FOUNDER_RP_ID_MAINNET)
+      throw new Error(
+        `Invalid config: on a production deployment (ARC_NETWORK=mainnet) FOUNDER_PASSKEY_RP_ID must be ${FOUNDER_RP_ID_MAINNET}`,
+      );
+    if (origins.length !== 1 || origins[0] !== FOUNDER_ORIGIN_MAINNET)
+      throw new Error(
+        `Invalid config: on a production deployment (ARC_NETWORK=mainnet) FOUNDER_PASSKEY_ORIGINS must be ${FOUNDER_ORIGIN_MAINNET} and nothing else`,
+      );
+  }
+  return {
+    organizationId,
+    apiPublicKey,
+    apiPrivateKey: toSecret(apiPrivateKey),
+    baseUrl: e.TURNKEY_BASE_URL,
+    keySlots: e.FOUNDER_KEY_SLOTS,
+    rpId,
+    origins,
+  };
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
@@ -2039,6 +2159,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       false,
       "LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX",
     ),
+    guardianAccounts: {
+      on: e.LEGAL_BODY_GUARDIAN_ACCOUNTS === "on",
+      maxCreatesPerDay: e.GUARDIAN_ACCOUNT_MAX_CREATES_PER_DAY,
+    },
+    founderSignIn: buildFounderSignIn(e),
     funnel: {
       excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
       salt: parseFunnelSalt(e.FUNNEL_SALT),
@@ -2885,6 +3010,24 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(
       "Invalid config: LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX is set on a production deployment (ARC_NETWORK=mainnet): there the Guardian's notice and the check of where the Guardian lives always apply (unset it)",
     );
+  // The guardian accounts. The platform creates them for the companies of legal bodies, from pieces
+  // pinned for each chain, so the setting is refused where a creation could never succeed. On
+  // mainnet a founder must also be offered Face ID: a wallet of their own is the other choice
+  // there, never the only one. The chain is checked last: no setting mends it.
+  if (cfg.guardianAccounts.on) {
+    if (!cfg.legalBodyFactory)
+      throw new Error(
+        "Invalid config: LEGAL_BODY_GUARDIAN_ACCOUNTS is on, so this deployment needs the legal-body feature (LEGAL_BODY_FACTORY_ADDRESS, CONTROLLER_ADDRESS): a guardian account is created for a company's legal bodies",
+      );
+    if (legalBodyEnvironment(cfg) === "production" && !cfg.founderSignIn)
+      throw new Error(
+        "Invalid config: LEGAL_BODY_GUARDIAN_ACCOUNTS is on for a production deployment (ARC_NETWORK=mainnet), so it needs Face ID sign-in (TURNKEY_FOUNDER_ORGANIZATION_ID, TURNKEY_FOUNDER_API_PUBLIC_KEY, TURNKEY_FOUNDER_API_PRIVATE_KEY, FOUNDER_PASSKEY_RP_ID, FOUNDER_PASSKEY_ORIGINS)",
+      );
+    if (accountAddresses(cfg.chainId) === null)
+      throw new Error(
+        `Invalid config: LEGAL_BODY_GUARDIAN_ACCOUNTS is on with ARC_CHAIN_ID=${cfg.chainId}, a chain this build has no table of the account's pieces for`,
+      );
+  }
 
   // NoviController (design §5), the ENS half. With no explicit apex the gateway resolves the apex
   // to the platform SIGNING KEY — which, in controller mode, is exactly the address the design
@@ -3191,6 +3334,11 @@ export function redact(cfg: Config): Record<string, unknown> {
           apiPublicKey: "REDACTED",
           delegatedApiPrivateKey: cfg.turnkey.delegatedApiPrivateKey ? "REDACTED" : undefined,
         }
+      : undefined,
+    // Its own key, masked as the older block's. The organization's id, the RP id and the origins
+    // stay: the page is told them too.
+    founderSignIn: cfg.founderSignIn
+      ? { ...cfg.founderSignIn, apiPrivateKey: "REDACTED", apiPublicKey: "REDACTED" }
       : undefined,
   };
 }
