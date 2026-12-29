@@ -194,7 +194,6 @@ describe("before the click", () => {
     expect(page).toContain(L.title);
     expect(page).toContain(fillCopy(L.intro, { agentId: LIVE_AGENT }));
     expect(page).toContain(L.howItWorks);
-    expect(page).toContain(LEGAL_BODY_COPY.wallet.neverApprove);
     expect(hasButton(markup(kit()), L.sign)).toBe(true);
     expect(hasButton(markup(kit()), L.retry)).toBe(false);
   });

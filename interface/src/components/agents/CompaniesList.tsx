@@ -6,11 +6,9 @@ import type { CompanyView } from "@/lib/api/types";
 import { companyLabel } from "@/lib/formation/companyIntake";
 import { formatDate } from "@/lib/format";
 import { CompanyStatePill } from "@/components/agents/CompanyStatePill";
-import { LoadingState } from "@/components/agents/RequireAuth";
-import { Card } from "@/components/onboarding/primitives";
 
 /**
- * THE COMPANIES SECTION (design §7) — the legal bodies, as their own thing.
+ * THE COMPANIES SECTION (design §7): the legal bodies, as their own thing.
  *
  * Until A3 a company existed only as a block on an agent's dashboard, which was the wrong shape
  * in both directions: a company can be filed, have its documents fetched and its EIN issued
@@ -26,72 +24,64 @@ export function CompaniesList() {
 
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-baseline justify-between gap-3">
+      <div className="page-head">
         <div>
-          <h1 className="text-[22px] font-medium text-ink">Companies</h1>
-          <p className="mt-1 text-[13px] text-muted">
-            The Wyoming LLCs your agents are filed under. One company can carry several agents.
-          </p>
+          <h1>Companies</h1>
+          <p>The Wyoming LLCs your agents are filed under. One company can carry several agents.</p>
         </div>
       </div>
 
-      {isPending && !message ? (
-        <LoadingState label="Loading companies…" />
-      ) : message ? (
-        <p className="py-12 text-center text-[13px] text-[#ff8a84]">{message}</p>
-      ) : companies.length === 0 ? (
-        <Card className="p-10 text-center">
-          <h2 className="text-[18px] font-medium text-ink">No companies yet</h2>
-          <p className="mx-auto mt-2 max-w-md text-[13px] leading-[1.6] text-muted">
-            A company is created as part of onboarding an agent. The wizard&apos;s legal-body step
-            collects the responsible person and files the LLC. Agents you add afterwards can attach
-            to the same company.
-          </p>
-          <Link
-            href="/start"
-            className="mt-6 inline-flex rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-paper transition-colors hover:bg-ink-hover"
-          >
-            Create an agent
-          </Link>
-        </Card>
-      ) : (
-        <ul className="flex flex-col gap-3">
-          {companies.map((c) => (
-            <li key={c.companyId}>
-              <CompanyRow company={c} />
-            </li>
-          ))}
-        </ul>
-      )}
+      <div className="panel">
+        {isPending && !message ? (
+          <div className="note">Loading companies…</div>
+        ) : message ? (
+          <div className="note warn">{message}</div>
+        ) : companies.length === 0 ? (
+          <div className="note">
+            No companies yet. A company is created as part of onboarding an agent. Agents you add
+            afterwards can attach to the same company.{" "}
+            <Link className="btn sm primary" href="/start">
+              Create an agent
+            </Link>
+          </div>
+        ) : (
+          <div className="co-list">
+            {companies.map((company) => (
+              <CompanyRow key={company.companyId} company={company} />
+            ))}
+          </div>
+        )}
+
+        <Link className="new-co" href="/start?path=form">
+          <span className="plus">+</span>
+          <span className="nc-text">
+            <b>Form a new company</b>
+            <span>A filed entity, or one you already have. An agent gets its legal body from it.</span>
+          </span>
+          <span className="nc-go">→</span>
+        </Link>
+      </div>
     </>
   );
 }
 
 function CompanyRow({ company }: { company: CompanyView }) {
   return (
-    <Link
-      href={`/agents/companies/${encodeURIComponent(company.companyId)}`}
-      className="block rounded-xl border hairline bg-paper/40 px-5 py-4 transition-colors hover:bg-paper-2"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[14px] text-ink">{companyLabel(company)}</span>
-        <CompanyStatePill state={company.state} environment={company.environment} />
-      </div>
-      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-muted-2">
-        {/* The SHARING LABEL. The count is the TOTAL attached, named as what it is rather than
-            subtracted into "others" — an off-by-one in a label is an off-by-one everywhere. */}
+    <Link className="co-row" href={`/agents/companies/${encodeURIComponent(company.companyId)}`}>
+      <span className="acc-name">
+        <b>{companyLabel(company)}</b>
         <span>
           {company.agents === 0
             ? "No agents attached"
             : `${company.agents} agent${company.agents === 1 ? "" : "s"}`}
-        </span>
-        <span aria-hidden>·</span>
-        <span>{company.industryLabel}</span>
-        <span aria-hidden>·</span>
-        <span>
+          {" · "}
+          {company.industryLabel}
+          {" · "}
           {company.filedAt ? `Filed ${formatDate(company.filedAt * 1000)}` : "Not filed yet"}
         </span>
-      </div>
+      </span>
+      <CompanyStatePill state={company.state} environment={company.environment} look="dash" />
+      <span className="go">→</span>
     </Link>
   );
 }

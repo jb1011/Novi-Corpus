@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novi Corpus · Set up</title>
+<style>
+@font-face{font-family:'Archivo';src:url('mockup/assets/archivo-400.ttf');font-weight:400;font-display:swap}
+@font-face{font-family:'Archivo';src:url('mockup/assets/archivo-500.ttf');font-weight:500;font-display:swap}
+@font-face{font-family:'Archivo';src:url('mockup/assets/archivo-600.ttf');font-weight:600;font-display:swap}
+:root{
+  --bg:#F4F1E9; --panel:#FFFFFF; --panel-2:#FAF8F3; --panel-3:#F1EDE4;
+  --ink:#0B0B0C; --muted:rgba(11,11,12,.66); --dim:rgba(11,11,12,.42);
+  --line:rgba(11,11,12,.10); --line-2:rgba(11,11,12,.18);
+  --blue:#2F6BD8; --blue-hi:#3E7BE8; --mint:#1E9C72; --gold:#A97B22; --red:#C2453D;
+  --shadow:0 24px 60px rgba(20,20,20,.08); --radius:18px;
+}
+:root[data-theme="dark"]{
+  --bg:#090909; --panel:#0e1012; --panel-2:#131619; --panel-3:#171b1f;
+  --ink:#F2F0EA; --muted:rgba(242,240,234,.62); --dim:rgba(242,240,234,.38);
+  --line:rgba(242,240,234,.10); --line-2:rgba(242,240,234,.18);
+  --blue:#7FB0F5; --blue-hi:#9CC0F6; --mint:#6FD6B0; --gold:#E8C77A; --red:#FF8A84;
+  --shadow:0 30px 80px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:'Archivo',Helvetica,Arial,sans-serif;font-size:16px;line-height:1.55;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+img{display:block}
+a{color:inherit;text-decoration:none}
+.topbar{position:sticky;top:0;z-index:40;backdrop-filter:blur(14px);background:color-mix(in srgb,var(--bg) 82%,transparent);border-bottom:1px solid var(--line)}
+.topbar .in{max-width:1180px;margin:0 auto;padding:0 28px;height:74px;display:flex;align-items:center;gap:14px}
+.brand img{height:26px;filter:invert(1)}
+:root[data-theme="dark"] .brand img{filter:none}
+.badge{display:inline-flex;align-items:center;font-size:12px;padding:4px 9px;border-radius:6px;border:1px solid var(--line-2);color:var(--muted)}
+.top-actions{margin-left:auto;display:flex;align-items:center;gap:12px}
+.switch{display:inline-flex;align-items:center;border:1px solid var(--line-2);border-radius:999px;padding:3px;gap:2px;background:var(--panel-2)}
+.switch button{border:0;background:transparent;color:var(--dim);width:30px;height:30px;padding:0;border-radius:999px;display:inline-flex;align-items:center;justify-content:center}
+.switch button.on{background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--blue-hi)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:999px;padding:11px 20px;font-size:15px;border:1px solid var(--line-2);background:transparent;color:var(--ink)}
+.btn.sm{padding:8px 14px;font-size:14px;white-space:nowrap}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:transparent}
+.btn:disabled{opacity:.4;cursor:default}
+.wrap{max-width:1180px;margin:0 auto;padding:28px 28px 80px;display:grid;grid-template-columns:220px minmax(0,1fr) 240px;gap:22px;align-items:start}
+.banner{grid-column:1/-1;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--muted);font-size:14px}
+.rail{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px 14px;position:sticky;top:92px}
+.rail h2{margin:0 8px 14px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);font-weight:500}
+.rail ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.rail button{width:100%;display:flex;align-items:center;gap:10px;border:0;background:transparent;text-align:left;padding:8px;border-radius:10px;color:var(--muted);font-size:14px}
+.rail button.on{background:var(--panel-3);color:var(--ink)}
+.rail button.done{color:var(--ink)}
+.rail .n{width:22px;height:22px;border-radius:50%;border:1px solid var(--line-2);display:flex;align-items:center;justify-content:center;font-size:11px;flex:none}
+.rail button.on .n{border-color:var(--blue);color:var(--blue-hi)}
+.rail button.done .n{background:var(--mint);border-color:transparent;color:#04120c}
+.rail .tag{display:block;font-size:11px;color:var(--dim);margin-top:1px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:28px 28px 24px;min-width:0}
+.eyebrow{display:flex;align-items:center;gap:12px;font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--dim)}
+.eyebrow .bar{width:36px;height:1px;background:var(--line-2)}
+h1{margin:14px 0 0;font-size:32px;font-weight:500;letter-spacing:-.03em;line-height:1.12}
+.why{margin:10px 0 0;color:var(--muted);font-size:15px}
+.why.sm{font-size:14px}
+.field{margin-top:20px}
+.field label,.label{display:block;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-bottom:8px}
+.input,select.input,textarea.input{width:100%;border:1px solid var(--line-2);border-radius:12px;padding:12px 14px;font-size:15px;background:var(--panel-2);color:var(--ink)}
+.input:focus{outline:2px solid color-mix(in srgb,var(--blue) 45%,transparent);outline-offset:1px}
+.hint{margin-top:7px;font-size:13px;color:var(--dim)}
+.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.picks{display:grid;gap:10px;margin-top:16px}
+.pick{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;width:100%;text-align:left;border:1px solid var(--line-2);border-radius:14px;padding:16px;background:transparent}
+.pick.on{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 8%,transparent)}
+.pick b{display:block;font-weight:500;color:var(--ink)}
+.pick span{display:block;margin-top:4px;font-size:13px;color:var(--muted)}
+.pick-go{flex:none;font-size:12px;color:var(--blue-hi);padding-top:2px}
+.acts{display:grid;gap:8px;margin-top:16px}
+.act{display:grid;grid-template-columns:22px 1fr;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
+.act:first-child{border-top:0}
+.act input{margin-top:4px}
+.act b{display:block;font-weight:500}
+.act .sub{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.progress{display:grid;gap:10px;margin-top:22px}
+.pstep{display:grid;grid-template-columns:28px 1fr;gap:12px;align-items:start}
+.pd{width:28px;height:28px;border-radius:50%;border:1px solid var(--line-2);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--dim)}
+.pstep.done .pd{background:var(--mint);border-color:transparent;color:#04120c}
+.pstep.now .pd{border-color:var(--blue);color:var(--blue-hi)}
+.pstep b{display:block;font-weight:500}
+.pstep span{display:block;font-size:13px;color:var(--muted)}
+.actions2{display:grid;gap:10px;margin-top:20px}
+.actrow{display:grid;grid-template-columns:28px 1fr auto;gap:12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:14px}
+.a-ico{width:28px;height:28px;border-radius:50%;border:1px solid var(--line-2);display:flex;align-items:center;justify-content:center;font-size:12px}
+.actrow b{display:block;font-weight:500}
+.actrow span{display:block;font-size:13px;color:var(--muted)}
+.ffoot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:28px;padding-top:20px;border-top:1px solid var(--line)}
+.foot-note{font-size:13px;color:var(--dim)}
+.sum{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;position:sticky;top:92px}
+.sum h3{margin:0 0 14px;font-size:14px;font-weight:500}
+.srow{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:13px}
+.srow span{color:var(--dim)}
+.srow b{font-weight:500;text-align:right}
+.menu{position:relative}
+.list{position:absolute;left:0;right:0;top:calc(100% + 6px);max-height:220px;overflow:auto;background:var(--panel);border:1px solid var(--line-2);border-radius:12px;z-index:5}
+.list button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:10px 14px;color:var(--ink)}
+.list button:hover,.list button.on{background:var(--panel-2)}
+.note{margin-top:16px;padding:12px 14px;border-radius:12px;background:var(--panel-2);color:var(--muted);font-size:14px}
+.done{text-align:center;padding:12px 0 8px}
+.tick{width:44px;height:44px;border-radius:50%;margin:0 auto 14px;background:color-mix(in srgb,var(--mint) 16%,transparent);color:var(--mint);display:flex;align-items:center;justify-content:center;font-size:20px}
+.step{display:none}
+.step.on{display:block}
+@media (max-width:980px){
+  .wrap{grid-template-columns:1fr;padding:20px 16px 64px}
+  .rail,.sum{position:static}
+  .three,.two,.act .sub{grid-template-columns:1fr}
+  h1{font-size:28px}
+}
+@media (max-width:760px){
+  .topbar .in{padding:0 16px;height:64px;gap:8px}
+  .badge{display:none}
+  .btn.sm{padding:8px 12px}
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="in">
+    <a class="brand" href="#"><img src="mockup/assets/lockup.svg" alt="Novi Corpus"></a>
+    <span class="badge">Set up</span>
+    <div class="top-actions">
+      <div class="switch" role="group" aria-label="Theme">
+        <button type="button" data-theme-set="dark" aria-label="Dark">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z"/></svg>
+        </button>
+        <button type="button" data-theme-set="light" class="on" aria-label="Light">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6 16.8 7.2M7.2 16.8 5.6 18.4"/></svg>
+        </button>
+      </div>
+      <button class="btn sm" type="button">Save and exit</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <p class="banner">Arc testnet. The company is a test, the wording is a draft, and nothing here is a filing. There is no payment step on this testnet deployment.</p>
+
+  <nav class="rail" aria-label="Setup progress">
+    <h2>A legal body for your agent</h2>
+    <ol id="rail"></ol>
+  </nav>
+
+  <div class="card">
+    <section class="step on" data-key="company">
+      <div class="eyebrow"><span class="bar"></span><span>Your company</span></div>
+      <h1>Form the company.</h1>
+      <p class="why">Novi Corpus files a Wyoming DAO LLC for this agent through doola. This deployment files a test company. No real name or tax number is collected.</p>
+      <div class="field">
+        <label>Three name options</label>
+        <div class="three">
+          <input class="input" id="name1" value="Northline Test" autocomplete="off">
+          <input class="input" id="name2" placeholder="Second choice" autocomplete="off">
+          <input class="input" id="name3" placeholder="Third choice" autocomplete="off">
+        </div>
+        <div class="hint">DAO LLC is added at filing. On this deployment the company name must say it is a test.</div>
+      </div>
+      <div class="two">
+        <div class="field">
+          <label for="purpose">What the company does</label>
+          <input class="input" id="purpose" value="Runs a software agent that sells research notes." autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="industry">Industry</label>
+          <div class="menu">
+            <input class="input" id="industry" value="Software" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="industryList">
+            <div class="list" id="industryList" hidden role="listbox"></div>
+          </div>
+        </div>
+      </div>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="company">Back</button>
+        <button class="btn primary" type="button" data-next="filing">Create the company</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="filing">
+      <div class="eyebrow"><span class="bar"></span><span>Filing</span></div>
+      <h1>The state is filing the company.</h1>
+      <p class="why">doola files the company with the State of Wyoming. On this test deployment the filing completes by itself in a few minutes.</p>
+      <div class="progress">
+        <div class="pstep done"><span class="pd">✓</span><div><b>Company created</b><span>Northline Test</span></div></div>
+        <div class="pstep now"><span class="pd">2</span><div><b>Filing in progress</b><span>Sent to the test filing</span></div></div>
+        <div class="pstep"><span class="pd">3</span><div><b>Filed</b><span>Name and filing number recorded</span></div></div>
+      </div>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="company">Back</button>
+        <button class="btn primary" type="button" data-next="agreement">Continue: read the agreement</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="agreement">
+      <div class="eyebrow"><span class="bar"></span><span>Agreement</span></div>
+      <h1>Choose what the agent may do.</h1>
+      <p class="why">This company's agreement states what the agent may do in the company's name. The limits are declared and published. Each line starts closed.</p>
+      <div class="acts" id="acts"></div>
+      <div class="two">
+        <div class="field">
+          <label for="who">Who the agent may deal with</label>
+          <select class="input" id="who">
+            <option>Only a party with an active legal body</option>
+            <option>Anyone</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ends">How long the grant lasts</label>
+          <select class="input" id="ends">
+            <option>Until revoked</option>
+            <option>Until the end of a chosen day</option>
+          </select>
+        </div>
+      </div>
+      <p class="note">Placing the order freezes the Legal Body Charter and Schedule A. Signing sends nothing from your wallet.</p>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="filing">Back</button>
+        <button class="btn primary" type="button" data-next="identity" id="grantNext" disabled>Place the order and read the Charter</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="identity">
+      <div class="eyebrow"><span class="bar"></span><span>Your agent's identity</span></div>
+      <h1>Which identity will the legal body stand behind?</h1>
+      <p class="why">Your agent's identity on the identity registry of Arc. The key that owns it signs the link. This wallet stays the guardian either way.</p>
+      <div class="picks" id="idPicks">
+        <button class="pick on" type="button" data-pick="id"><div><b>Register a new identity for this wallet</b><span>This wallet sends one transaction that registers a new identity it owns. It approves nothing and moves no funds.</span></div><span class="pick-go">Chosen</span></button>
+        <button class="pick" type="button" data-pick="id"><div><b>This wallet owns the identity</b><span>Enter its agent id. This page reads the owner on the chain.</span></div><span class="pick-go">Choose</span></button>
+        <button class="pick" type="button" data-pick="id"><div><b>The identity is owned by another key</b><span>Enter its agent id. That key signs the link, and you paste the signature back.</span></div><span class="pick-go">Choose</span></button>
+      </div>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="agreement">Back</button>
+        <button class="btn primary" type="button" data-next="wallet">Register a new identity</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="wallet">
+      <div class="eyebrow"><span class="bar"></span><span>Agent's wallet</span></div>
+      <h1>Your agent's wallet.</h1>
+      <p class="why">Your agent needs a wallet of its own: the key it signs and pays with. It must not be your wallet. The key never passes through this site.</p>
+      <div class="picks" id="walletPicks">
+        <button class="pick on" type="button" data-pick="wallet"><div><b>My agent has its own key</b><span>Give the key's address. The key signs one message to prove itself.</span></div><span class="pick-go">Chosen</span></button>
+        <button class="pick" type="button" data-pick="wallet"><div><b>My agent has no key yet</b><span>Create one where your agent runs. Then give us its address.</span></div><span class="pick-go">Choose</span></button>
+        <button class="pick" type="button" data-pick="wallet"><div><b>My agent has a wallet with a provider</b><span>Give the wallet's address. It must already exist on Arc.</span></div><span class="pick-go">Choose</span></button>
+      </div>
+      <div class="field">
+        <label for="agAddr">The agent's wallet address</label>
+        <input class="input" id="agAddr" value="0x8c21…91Ae" autocomplete="off">
+      </div>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="identity">Back</button>
+        <button class="btn primary" type="button" data-next="link">Write the wallet on the identity</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="link">
+      <div class="eyebrow"><span class="bar"></span><span>Sign the link</span></div>
+      <h1>Sign the link with this wallet.</h1>
+      <p class="why">Your wallet signs one message, the link, which binds identity 897353 to the legal body of this order. Signing sends nothing and approves nothing.</p>
+      <div class="actions2">
+        <div class="actrow"><div class="a-ico">1</div><div><b>Sign the link</b><span>The identity's owner signs one message that links the agent to the company.</span></div><button class="btn sm" type="button">Sign</button></div>
+        <div class="actrow"><div class="a-ico">2</div><div><b>Novi Corpus creates the legal body</b><span>On chain, from the signed link. Seconds.</span></div><span class="foot-note">Waiting</span></div>
+      </div>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="wallet">Back</button>
+        <button class="btn primary" type="button" data-next="pointer">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="pointer">
+      <div class="eyebrow"><span class="bar"></span><span>Point your identity</span></div>
+      <h1>Write the pointer with this wallet.</h1>
+      <p class="why">One transaction from the identity's owner. After that, lookups find the company, and the identity names the legal body.</p>
+      <div class="actions2">
+        <div class="actrow"><div class="a-ico">3</div><div><b>Point the identity at the company</b><span>Lookups then find the company. The watcher marks the body linked within about a minute.</span></div><button class="btn sm" type="button">Write the pointer</button></div>
+      </div>
+      <div class="ffoot">
+        <button class="btn" type="button" data-back="link">Back</button>
+        <button class="btn primary" type="button" data-next="done">Finish</button>
+      </div>
+    </section>
+
+    <section class="step" data-key="done">
+      <div class="done">
+        <div class="tick">✓</div>
+        <h1>Your agent's legal body.</h1>
+        <p class="why">A registered legal body stands behind this agent. Anyone can check the public record.</p>
+      </div>
+      <div class="srow"><span>Company</span><b>Northline Test DAO LLC</b></div>
+      <div class="srow"><span>Identity</span><b>897353</b></div>
+      <div class="srow"><span>Standing</span><b>active</b></div>
+      <div class="note">The pot is optional. It is a Safe your wallet owns. Your agent's key takes USDC up to a ceiling. Novi Corpus holds no key and no money.</div>
+      <div class="ffoot">
+        <button class="btn" type="button">Open the public record</button>
+        <button class="btn primary" type="button">Go to the dashboard</button>
+      </div>
+    </section>
+  </div>
+
+  <aside class="sum">
+    <h3>Your setup</h3>
+    <div class="srow"><span>Company</span><b id="sumCompany">Not created</b></div>
+    <div class="srow"><span>Grant</span><b id="sumGrant">Not chosen</b></div>
+    <div class="srow"><span>Identity</span><b id="sumId">Not chosen</b></div>
+    <div class="srow"><span>Wallet</span><b id="sumWallet">Not set</b></div>
+    <div class="srow"><span>Owner</span><b>You</b></div>
+    <p class="hint">No payment on this testnet. The agent keeps its own keys.</p>
+  </aside>
+</main>
+
+<script>
+const STEPS = [
+  {id:'signin', label:'Sign in', locked:true},
+  {id:'human', label:'Accountable human', locked:true},
+  {id:'company', label:'Your company'},
+  {id:'filing', label:'Filing'},
+  {id:'agreement', label:'Agreement'},
+  {id:'identity', label:"Your agent's identity"},
+  {id:'wallet', label:"Agent's wallet"},
+  {id:'link', label:'Sign the link'},
+  {id:'pointer', label:'Point your identity'},
+  {id:'done', label:'Done'}
+];
+const INDUSTRIES = ['Advertising','Aerospace engineering','Agriculture','Architecture','Biotechnology','Consulting','Education','Financial services','Healthcare','Logistics','Marketplace','Research','Software','Other'];
+const ACTS = [
+  'Entering agreements for services the Company provides',
+  'Accepting engagements',
+  'Issuing invoices in the Company\'s name',
+  'Receiving payment to the wallet named in Schedule B',
+  'Buying goods or services',
+  'Paying',
+  'Engaging a contractor for work',
+  'Employing a person',
+  'Borrowing',
+  'Guaranteeing anyone\'s obligation',
+  'Transferring or encumbering the Company\'s property'
+];
+let current = 'company';
+const rail = document.getElementById('rail');
+const acts = document.getElementById('acts');
+
+function paintTheme(){
+  const t = document.documentElement.dataset.theme || 'light';
+  document.querySelectorAll('[data-theme-set]').forEach(b => b.classList.toggle('on', b.dataset.themeSet === t));
+}
+function show(id){
+  current = id;
+  document.querySelectorAll('.step').forEach(s => s.classList.toggle('on', s.dataset.key === id));
+  const at = STEPS.findIndex(s => s.id === id);
+  rail.innerHTML = STEPS.map((s,i) => {
+    const done = i < at || s.locked;
+    const on = s.id === id;
+    return `<li><button type="button" class="${on?'on':''} ${done?'done':''}" data-jump="${s.id}"><span class="n">${done && !on ? '✓' : i+1}</span><span>${s.label}${on && id!=='done' ? '<span class="tag">In progress</span>' : ''}</span></button></li>`;
+  }).join('');
+  document.getElementById('sumCompany').textContent = at >= 3 ? 'Northline Test' : 'Not created';
+  document.getElementById('sumGrant').textContent = at >= 5 ? 'Declared' : 'Not chosen';
+  document.getElementById('sumId').textContent = at >= 6 ? '897353' : 'Not chosen';
+  document.getElementById('sumWallet').textContent = at >= 7 ? '0x8c21…91Ae' : 'Not set';
+  window.scrollTo(0,0);
+}
+acts.innerHTML = ACTS.map((name,i) => `<label class="act"><input type="checkbox" data-act="${i}"><span><b>${name}</b></span></label>`).join('');
+acts.addEventListener('change', () => {
+  document.getElementById('grantNext').disabled = ![...acts.querySelectorAll('input')].some(i => i.checked);
+});
+document.addEventListener('click', e => {
+  const theme = e.target.closest('[data-theme-set]');
+  if (theme){ document.documentElement.dataset.theme = theme.dataset.themeSet; paintTheme(); }
+  const next = e.target.closest('[data-next]');
+  if (next) show(next.dataset.next);
+  const back = e.target.closest('[data-back]');
+  if (back && back.dataset.back !== 'company') show(back.dataset.back);
+  const jump = e.target.closest('[data-jump]');
+  if (jump && !jump.disabled) show(jump.dataset.jump);
+  const pick = e.target.closest('[data-pick]');
+  if (pick){
+    pick.parentElement.querySelectorAll('.pick').forEach(p => { p.classList.remove('on'); p.querySelector('.pick-go').textContent = 'Choose'; });
+    pick.classList.add('on');
+    pick.querySelector('.pick-go').textContent = 'Chosen';
+  }
+});
+const industry = document.getElementById('industry');
+const list = document.getElementById('industryList');
+function drawList(){
+  const q = industry.value.trim().toLowerCase();
+  const rows = INDUSTRIES.filter(n => !q || n.toLowerCase().includes(q));
+  list.innerHTML = rows.map(n => `<button type="button" role="option">${n}</button>`).join('');
+  list.hidden = rows.length === 0;
+  industry.setAttribute('aria-expanded', String(!list.hidden));
+}
+industry.addEventListener('focus', drawList);
+industry.addEventListener('input', drawList);
+list.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  industry.value = b.textContent;
+  list.hidden = true;
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest('.menu')) list.hidden = true;
+});
+paintTheme();
+show('company');
+</script>
+</body>
+</html>

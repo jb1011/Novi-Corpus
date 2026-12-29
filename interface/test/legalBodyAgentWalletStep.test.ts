@@ -49,6 +49,7 @@ import {
   erc1271Accepts,
   linkedWalletState,
   readRecordUntilWallet,
+  requestWalletAccountSwitch,
   RECORD_AFTER_WALLET_WAITS_MS,
   recordNamesWallet,
   walletAddressSentence,
@@ -111,6 +112,14 @@ function viewStrings(v: ReturnType<typeof agentWalletStepView>): string[] {
     out.push(v.otherAccounts.title, ...v.otherAccounts.accounts.map((a) => a.label));
     if (v.otherAccounts.how) out.push(v.otherAccounts.how);
     if (v.otherAccounts.declined) out.push(v.otherAccounts.declined);
+  }
+  if (v.browserSign) {
+    out.push(v.browserSign.title, v.browserSign.body);
+    if (v.browserSign.button) out.push(v.browserSign.button);
+    if (v.browserSign.switchButton) out.push(v.browserSign.switchButton);
+    if (v.browserSign.declined) out.push(v.browserSign.declined);
+    if (v.browserSign.switchDeclined) out.push(v.browserSign.switchDeclined);
+    if (v.browserSign.switchBack) out.push(v.browserSign.switchBack);
   }
   return out;
 }
@@ -358,13 +367,13 @@ describe("agentWalletPrepare", () => {
       const prepared = agentWalletPrepare({ ...base, choice: "provider", code });
       expect(prepared).toEqual({
         ok: false,
-        line: fillCopy(AW.signatureProblems.not_on_chain, { network: "Arc testnet" }),
+        line: fillCopy(AW.providerPlainKey, { network: "Arc testnet" }),
       });
       expect("message" in prepared).toBe(false);
     }
     expect(agentWalletPrepare({ ...base, choice: "provider", environment: "production" })).toEqual({
       ok: false,
-      line: fillCopy(AW.signatureProblems.not_on_chain, { network: "Arc" }),
+      line: fillCopy(AW.providerPlainKey, { network: "Arc" }),
     });
   });
 
@@ -896,6 +905,107 @@ describe("agentWalletStepView", () => {
     });
   });
 
+  describe("signing with the connected wallet on the prepared message", () => {
+    it.each(["has_key", "no_key"] as const)(
+      "%s: switch to the agent's wallet, then the sign button once it is connected",
+      (choice) => {
+        const waiting = agentWalletStepView({
+          ...base,
+          stage: prepared,
+          choice,
+          secondsLeft: 200,
+          connected: GUARDIAN,
+        });
+        expect(waiting.browserSign).toEqual({
+          title: AW.browserSignTitle,
+          body: fillCopy(AW.browserSignSwitch, { address: AGENT, guardian: GUARDIAN }),
+          button: AW.browserSignAction,
+          switchButton: AW.browserSignSwitchAction,
+          ready: false,
+          declined: null,
+          switchDeclined: null,
+          switchBack: null,
+        });
+        expect(waiting.signatureField).toBe(true);
+        expect(waiting.sign).not.toBeNull();
+
+        const ready = agentWalletStepView({
+          ...base,
+          stage: prepared,
+          choice,
+          secondsLeft: 200,
+          connected: AGENT,
+        });
+        expect(ready.browserSign?.button).toBe(AW.browserSignAction);
+        expect(ready.browserSign?.switchButton).toBe(AW.browserSignSwitchAction);
+        expect(ready.browserSign?.ready).toBe(true);
+        expect(ready.browserSign?.body).toBe(fillCopy(AW.browserSignReady, { guardian: GUARDIAN }));
+      },
+    );
+
+    it("never on the provider card: that wallet signs through the provider", () => {
+      const v = agentWalletStepView({
+        ...base,
+        stage: prepared,
+        choice: "provider",
+        secondsLeft: 200,
+        connected: GUARDIAN,
+      });
+      expect(v.browserSign).toBeNull();
+      expect(v.signatureField).toBe(true);
+    });
+
+    it("after a signature, while the agent's wallet is still connected: switch back", () => {
+      const v = agentWalletStepView({
+        ...base,
+        stage: prepared,
+        choice: "has_key",
+        secondsLeft: 200,
+        connected: AGENT,
+        signatureFilled: true,
+      });
+      expect(v.browserSign?.switchBack).toBe(fillCopy(AW.browserSignBack, { guardian: GUARDIAN }));
+    });
+
+    it("after a decline: the sentence, and the paste field still in place", () => {
+      const v = agentWalletStepView({
+        ...base,
+        stage: prepared,
+        choice: "no_key",
+        secondsLeft: 200,
+        connected: AGENT,
+        accountDeclined: true,
+      });
+      expect(v.browserSign?.declined).toBe(AW.browserSignDeclined);
+      expect(v.signatureField).toBe(true);
+    });
+
+    it("after a refused switch: the sentence, and Sign still waits for the agent's wallet", () => {
+      const v = agentWalletStepView({
+        ...base,
+        stage: prepared,
+        choice: "has_key",
+        secondsLeft: 200,
+        connected: GUARDIAN,
+        switchDeclined: true,
+      });
+      expect(v.browserSign?.switchDeclined).toBe(AW.browserSignSwitchDeclined);
+      expect(v.browserSign?.ready).toBe(false);
+      expect(v.browserSign?.switchButton).toBe(AW.browserSignSwitchAction);
+      expect(v.signatureField).toBe(true);
+    });
+
+    it("never before the message, never once it has expired", () => {
+      expect(
+        agentWalletStepView({ ...base, stage: { at: "address", choice: "has_key" }, connected: GUARDIAN }).browserSign,
+      ).toBeNull();
+      expect(
+        agentWalletStepView({ ...base, stage: prepared, choice: "has_key", secondsLeft: 20, connected: AGENT })
+          .browserSign,
+      ).toBeNull();
+    });
+  });
+
   it("no template is left half-filled in any view", () => {
     const hash = `0x${"cd".repeat(32)}` as Hex;
     const stages: AgentWalletStage[] = [
@@ -1263,5 +1373,48 @@ describe("the function the owning key calls", () => {
     expect(fragment).toBeDefined();
     const types = fragment && "inputs" in fragment ? fragment.inputs.map((i) => i.type).join(",") : "";
     expect(SET_AGENT_WALLET_FUNCTION).toBe(`setAgentWallet(${types})`);
+  });
+});
+
+describe("asking the wallet to switch accounts", () => {
+  it("asks for the accounts permission, which opens the wallet's account picker", async () => {
+    const asked: { method: string; params?: unknown }[] = [];
+    const outcome = await requestWalletAccountSwitch(async (args) => {
+      asked.push(args);
+      return [];
+    });
+    expect(outcome).toBe("switched");
+    expect(asked).toEqual([{ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] }]);
+  });
+
+  it("the wallet's no, including a permission refusal, is declined", async () => {
+    expect(
+      await requestWalletAccountSwitch(async () => {
+        throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+      }),
+    ).toBe("declined");
+    expect(
+      await requestWalletAccountSwitch(async () => {
+        throw Object.assign(new Error("User rejected the request."), { code: 4100 });
+      }),
+    ).toBe("declined");
+  });
+
+  it("a wallet that does not offer the picker is unsupported", async () => {
+    expect(
+      await requestWalletAccountSwitch(async () => {
+        throw Object.assign(new Error("method not found"), { code: -32601 });
+      }),
+    ).toBe("unsupported");
+  });
+
+  it("reads the wallet's code through a wrapping error", async () => {
+    expect(
+      await requestWalletAccountSwitch(async () => {
+        throw Object.assign(new Error("wrapped"), {
+          cause: Object.assign(new Error("method not found"), { code: -32601 }),
+        });
+      }),
+    ).toBe("unsupported");
   });
 });

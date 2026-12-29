@@ -592,7 +592,7 @@ export function StepNav({
   return (
     <div
       className={cx(
-        "mt-10 flex flex-wrap items-center gap-3 border-t hairline pt-6",
+        "step-nav mt-8 flex flex-wrap items-center gap-3",
         className,
       )}
     >
@@ -601,7 +601,7 @@ export function StepNav({
           ← {backLabel}
         </Button>
       )}
-      <div className="ml-auto flex items-center gap-3">{children}</div>
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-3">{children}</div>
     </div>
   );
 }

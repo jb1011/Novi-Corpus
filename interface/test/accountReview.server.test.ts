@@ -46,6 +46,7 @@ vi.mock("@/lib/api/hooks", async (importOriginal) => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, replace: () => {} }),
   useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/agents",
 }));
 
 import { AgentShell } from "@/components/agents/AgentShell";

@@ -263,14 +263,13 @@ describe("the pointer step", () => {
     const page = text(m);
     expect(page).toContain(PT.title);
     expect(page).toContain(
-      `Your wallet will write a pointer from identity 897126 to body ${LIVE_BODY} on Arc testnet; this is the only transaction, and it approves nothing.`,
+      `Your wallet will write a pointer from identity 897126 to body ${LIVE_BODY} on Arc testnet; this is the only transaction.`,
     );
     expect(page).toContain("Estimated gas: up to 0.01 USDC.");
     expect(page).toContain("This wallet holds 0.02 USDC.");
     expect(page).not.toContain("10000000000");
     expect(page).toContain(PT.gas);
     expect(page).toContain(PT.sevenDays);
-    expect(page).toContain(LEGAL_BODY_COPY.wallet.neverApprove);
     expect(hasButton(m, PT.send)).toBe(true);
     expect(chain.gas.enabled).toBe(true);
   });

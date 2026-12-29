@@ -124,8 +124,12 @@ const tags = (html: string, name: string): string[] =>
 const attr = (tag: string, name: string): string | null =>
   new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1] ?? null;
 
-/** Where a line's name stands: its legend. */
-const legendAt = (html: string, name: string): number => html.indexOf(`>${name}</legend>`);
+/** Where a line's name stands: the text inside its legend, which may also hold the info mark.
+ *  The form writes the first letter as a capital. */
+const legendAt = (html: string, name: string): number => {
+  const shown = name.length === 0 ? name : name.charAt(0).toUpperCase() + name.slice(1);
+  return html.indexOf(`>${shown}<`);
+};
 
 /** A state with some lines allowed. */
 function withAllowed(...keys: (typeof ACT_LINES)[number]["key"][]): GrantFormState {
@@ -204,7 +208,7 @@ describe("the first state: nothing is filled in", () => {
     expect(page).toContain(G.untilDay);
     const radios = tags(html, "input").filter((i) => attr(i, "type") === "radio");
     expect(radios.map((r) => attr(r, "value"))).toEqual(["anyone", "active_legal_body", "none", "date"]);
-    expect(page).toContain("anyone");
+    expect(page).toContain("Anyone");
     expect(page).toContain("active_legal_body");
     const date = tags(html, "input").filter((i) => attr(i, "type") === "date");
     expect(date).toHaveLength(1);
@@ -461,16 +465,17 @@ describe("the panel, first rendered", () => {
     );
     expect(html.indexOf("&lt;angle&gt;")).toBeLessThan(legendAt(html, "acts.provideServices"));
     expect(textOf(html)).not.toContain(G.scheduleAHeading);
-    const shown = buttons(html);
-    expect(shown.map((b) => b.label)).toEqual([G.preview, G.place]);
+    const shown = buttons(html).filter((b) => b.label === G.preview || b.label === G.place);
+    expect(shown.map((b) => b.label)).toEqual([G.preview]);
     expect(shown[0].attrs).not.toMatch(/\sdisabled=""/);
-    expect(shown[1].attrs).toMatch(/\sdisabled=""/);
     expect(calls.requests).toBe(0);
   });
 
   test("no notice served: none shown", () => {
     const html = panel(served({ notice: null }));
     expect(html).not.toContain("angle");
-    expect(buttons(html).map((b) => b.label)).toEqual([G.preview, G.place]);
+    expect(buttons(html).map((b) => b.label).filter((label) => label === G.preview || label === G.place)).toEqual([
+      G.preview,
+    ]);
   });
 });

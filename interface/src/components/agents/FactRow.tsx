@@ -10,7 +10,25 @@ import { cx } from "@/components/onboarding/primitives";
  * not free: the two are read side by side by the same owner, and a padding or truncation tweak
  * applied to one of them makes the same facts look like different kinds of fact.
  */
-export function FactRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+export function FactRow({
+  k,
+  v,
+  mono,
+  look = "app",
+}: {
+  k: string;
+  v: string;
+  mono?: boolean;
+  look?: "app" | "dash";
+}) {
+  if (look === "dash") {
+    return (
+      <div className="row">
+        <span className="k">{k}</span>
+        <span className={mono ? "v mono" : "v"}>{v}</span>
+      </div>
+    );
+  }
   return (
     <div className="flex items-baseline justify-between gap-3">
       <dt className="shrink-0 text-muted-2">{k}</dt>

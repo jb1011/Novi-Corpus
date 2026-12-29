@@ -582,7 +582,7 @@ describe("formation:record-filed, against the saga's own rows", () => {
       intervalMs: 60_000,
       now: () => now,
     });
-    // Past the sandbox leg's five minutes, then past the day a never-polled row waits.
+    // Past the sandbox leg's 30 seconds, then past the day a never-polled row waits.
     await sweeper.tick();
     now += 2 * DAY_MS;
     await sweeper.tick();

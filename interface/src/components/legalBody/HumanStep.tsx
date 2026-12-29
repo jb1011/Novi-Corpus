@@ -3,15 +3,35 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { GetWorldIdHelp } from "@/components/guardian/GetWorldIdHelp";
 import { PersonhoodSeal } from "@/components/guardian/PersonhoodSeal";
-import { useWorldIdGate, WorldIdStatusRow } from "@/components/guardian/WorldIdGate";
+import {
+  useWorldIdGate,
+  WorldIdStatusRow,
+} from "@/components/guardian/WorldIdGate";
 import { useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
-import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboarding/primitives";
+import {
+  Button,
+  Callout,
+  Card,
+  Spinner,
+  StepHeader,
+} from "@/components/onboarding/primitives";
 import { useGuardianResidenceQuery } from "@/lib/api/legalBodyHooks";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
-import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
-import { identityCardOffersStart, type IdentityReturnPath } from "@/lib/legalBody/identityCheck";
+import {
+  humanErrorSentence,
+  humanStepView,
+  identityBlocksGate,
+} from "@/lib/legalBody/gates";
+import {
+  identityCardOffersStart,
+  type IdentityReturnPath,
+} from "@/lib/legalBody/identityCheck";
 import { residenceBlocksGate } from "@/lib/legalBody/residence";
+import {
+  skipWorldIdForNow,
+  useWorldIdSkipped,
+} from "@/lib/legalBody/worldIdSkip";
 import { isNoviException } from "@/lib/worldIdCredential";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
 import { ResidenceStep } from "./ResidenceStep";
@@ -58,12 +78,16 @@ export function HumanStep({
   returnPath: IdentityReturnPath;
 }) {
   const { address } = useAuth();
-  const { state, me, begin, busy, error, widget, refetch, struck } = useWorldIdGate({
-    requireRealHuman: true,
-    forceRequired: true,
-  });
+  const { state, me, begin, busy, error, widget, refetch, struck } =
+    useWorldIdGate({
+      requireRealHuman: true,
+      forceRequired: true,
+    });
+  const skipped = useWorldIdSkipped(address);
   const view = humanStepView(state, me?.identity, me?.access, residenceAhead);
   const accepted = view.title === "accepted";
+  const passed = accepted || skipped;
+  const identityHolds = residenceAhead && identityBlocksGate(me?.identity);
   /** An account Novi Corpus admits without World ID, accepted: said so, never as World ID. */
   const admitted = accepted && isNoviException(me?.credential);
   const problem = humanErrorSentence(error);
@@ -72,7 +96,7 @@ export function HumanStep({
   const identityCheck = useIdentityCheck({
     identity: me?.identity,
     access: me?.access,
-    worldAccepted: state.kind === "accepted",
+    worldAccepted: passed,
     returnPath,
   });
   const identityCard = identityCheck.view;
@@ -91,7 +115,9 @@ export function HumanStep({
       <StepHeader
         eyebrow={LEGAL_BODY_COPY.rail.labels.human}
         title={accepted ? H.titleAccepted : H.titleAsk}
-        intro={accepted ? (admitted ? H.introAdmitted : H.introAccepted) : H.product}
+        intro={
+          accepted ? (admitted ? H.introAdmitted : H.introAccepted) : H.product
+        }
       />
 
       <Card className="p-6">
@@ -111,10 +137,14 @@ export function HumanStep({
               </div>
             )}
             {view.line === "unavailable" && (
-              <p className="text-[12.5px] leading-[1.6] text-muted">{H.unavailable}</p>
+              <p className="text-[12.5px] leading-[1.6] text-muted">
+                {H.unavailable}
+              </p>
             )}
             {view.line === "unreadable" && (
-              <p className="text-[12.5px] leading-[1.6] text-muted">{H.unreadable}</p>
+              <p className="text-[12.5px] leading-[1.6] text-muted">
+                {H.unreadable}
+              </p>
             )}
             {view.line === "record" && (
               <WorldIdStatusRow
@@ -123,9 +153,17 @@ export function HumanStep({
                 acceptedLine={(credential) => fillCopy(H.verifiedAs, { credential })}
               />
             )}
+            {skipped && !accepted && (
+              <p className="text-[12.5px] leading-[1.6] text-muted">
+                {H.skipped}
+              </p>
+            )}
             <ResidenceStep
-              accepted={accepted}
-              checkAhead={identityBlocksGate(me?.identity) || identityCardOffersStart(identityCard)}
+              accepted={passed}
+              checkAhead={
+                identityBlocksGate(me?.identity) ||
+                identityCardOffersStart(identityCard)
+              }
             />
 
             {view.points && (
@@ -135,7 +173,10 @@ export function HumanStep({
                     <Point key={point}>{point}</Point>
                   ))}
                 </ul>
-                <GetWorldIdHelp showWaiver={false} comeBackSentence={H.comeBack} />
+                <GetWorldIdHelp
+                  showWaiver={false}
+                  comeBackSentence={H.comeBack}
+                />
               </>
             )}
 
@@ -178,7 +219,21 @@ export function HumanStep({
             {H.verify}
           </Button>
         )}
-        {view.continue && !residenceHolds && <Button onClick={onContinue}>{H.continue}</Button>}
+        {(view.continue || (skipped && !identityHolds)) && !residenceHolds && (
+          <Button onClick={onContinue}>{H.continue}</Button>
+        )}
+        {!passed && state.kind !== "loading" && address && (
+          <Button
+            variant="subtle"
+            className="px-3 py-1.5 text-[12px]"
+            onClick={() => {
+              skipWorldIdForNow(address);
+              if (!identityHolds && !residenceHolds) onContinue();
+            }}
+          >
+            {H.skip}
+          </Button>
+        )}
       </StepNav>
 
       {widget}
@@ -189,7 +244,10 @@ export function HumanStep({
 function Point({ children }: { children: ReactNode }) {
   return (
     <li className="flex gap-2.5">
-      <span aria-hidden className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-muted-2" />
+      <span
+        aria-hidden
+        className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-muted-2"
+      />
       <span>{children}</span>
     </li>
   );

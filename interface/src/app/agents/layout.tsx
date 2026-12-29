@@ -3,6 +3,7 @@
 import { type ReactNode } from "react";
 import { Web3Provider } from "@/components/providers/Web3Provider";
 import { AuthProvider } from "@/components/onboarding/AuthProvider";
+import "../dashboard.css";
 
 export default function AgentsLayout({ children }: { children: ReactNode }) {
   return (

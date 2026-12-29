@@ -749,11 +749,14 @@ describe("the done page's reads and words", () => {
       expect(code).not.toContain(reach);
   });
 
-  test("the two ways on are the copy's, wired to the shell's two intents", () => {
+  test("the one way on is Go to dashboard, to /agents", () => {
     const code = source("DoneStep.tsx");
-    expect(code).toContain('startAnother("new_order")');
-    expect(code).toContain('startAnother("new_company")');
-    expect(D.anotherAgent).toBe("Get a legal body for another agent");
-    expect(D.anotherCompany).toBe("Declare another company");
+    expect(code).toContain('href="/agents"');
+    expect(code).toContain("{D.dashboard}");
+    expect(code).not.toContain("startAnother");
+    expect(D.dashboard).toBe("Go to dashboard");
+    expect(code).not.toContain("Get a legal body for another agent");
+    expect(code).not.toContain("Get a company for another agent");
+    expect(code).not.toContain("Declare another company");
   });
 });

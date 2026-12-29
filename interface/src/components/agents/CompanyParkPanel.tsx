@@ -20,11 +20,6 @@ import { emptyParty, isPartyValid, toFormationPartyInput, validateParty, type Fo
 import { CompanyIntakeFields } from "@/components/onboarding/steps/CompanyIntakeFields";
 import { PartyFields } from "@/components/onboarding/steps/PartyFields";
 import { SsnInput } from "@/components/onboarding/steps/SsnInput";
-import {
-  Button,
-  Callout,
-  Card,
-} from "@/components/onboarding/primitives";
 import { useFormationRulesQuery } from "@/lib/api/hooks";
 import { formationCopyOf } from "@/lib/formation/copy";
 
@@ -57,7 +52,7 @@ export function CompanyParkPanel({ company }: { company: CompanyDetailView }) {
   if (!awaitingIntakeEdit && !awaitingPartyEdit && !awaitingSsnDecision) return null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="park">
       {awaitingIntakeEdit && (
         <ParkCard copy={copy.awaitingIntakeEdit}>
           <IntakeEditForm company={company} />
@@ -86,12 +81,16 @@ function ParkCard({
   children: React.ReactNode;
 }) {
   return (
-    <Card className="border-[#febc2e]/30 bg-[#febc2e]/[0.05] p-6">
-      <div className="text-[14px] font-medium text-ink">{copy.title}</div>
-      <p className="mt-2.5 text-[12.5px] leading-[1.65] text-muted">{copy.what}</p>
-      <p className="mt-2 text-[12.5px] leading-[1.65] text-[#f3cd72]">{copy.youCan}</p>
-      <div className="mt-5">{children}</div>
-    </Card>
+    <div className="panel pending-panel">
+      <div className="panel-head">
+        <h2>{copy.title}</h2>
+      </div>
+      <div className="panel-body">
+        <p>{copy.what}</p>
+        <p className="quiet">{copy.youCan}</p>
+        <div className="park-form">{children}</div>
+      </div>
+    </div>
   );
 }
 
@@ -140,11 +139,15 @@ function IntakeEditForm({ company }: { company: CompanyDetailView }) {
         idPrefix="edit"
         onChange={setForm}
       />
-      {error && <Callout tone="warn" title="The filing agent refused this too">{error}</Callout>}
+      {error ? (
+        <p className="note warn">
+          The filing agent refused this too. {error}
+        </p>
+      ) : null}
       <div>
-        <Button loading={update.isPending} onClick={() => void submit()}>
-          Save and try the filing again
-        </Button>
+        <button type="button" className="btn sm primary" disabled={update.isPending} onClick={() => void submit()}>
+          {update.isPending ? "Saving…" : "Save and try the filing again"}
+        </button>
       </div>
     </div>
   );
@@ -195,20 +198,21 @@ function SsnDecisionForm({ company }: { company: CompanyDetailView }) {
       {production && (
         <SsnInput id="park-ssn" value={ssn} onChange={setSsn} copy={ssnCopy} showHelp={false} />
       )}
-      {error && <Callout tone="warn" title="Could not record the decision">{error}</Callout>}
-      <div className="flex flex-wrap gap-3">
+      {error ? <p className="note warn">Could not record the decision. {error}</p> : null}
+      <div className="park-actions">
         {production && (
-          <Button
-            loading={update.isPending}
-            disabled={!ssn.trim()}
+          <button
+            type="button"
+            className="btn sm primary"
+            disabled={update.isPending || !ssn.trim()}
             onClick={() => void submit(true)}
           >
-            Use this number and file
-          </Button>
+            {update.isPending ? "Saving…" : "Use this number and file"}
+          </button>
         )}
-        <Button variant="subtle" loading={update.isPending} onClick={() => void submit(false)}>
-          File without one — the slower EIN route
-        </Button>
+        <button type="button" className="btn sm" disabled={update.isPending} onClick={() => void submit(false)}>
+          {update.isPending ? "Saving…" : "File without one, the slower EIN route"}
+        </button>
       </div>
     </div>
   );
@@ -271,15 +275,13 @@ function PartyEditForm({ company }: { company: CompanyDetailView }) {
             : undefined
         }
       />
-      {error && (
-        <Callout tone="warn" title="Could not update the responsible person">
-          {error}
-        </Callout>
-      )}
+      {error ? (
+        <p className="note warn">Could not update the responsible person. {error}</p>
+      ) : null}
       <div>
-        <Button loading={update.isPending} onClick={() => void submit()}>
-          Save and try the filing again
-        </Button>
+        <button type="button" className="btn sm primary" disabled={update.isPending} onClick={() => void submit()}>
+          {update.isPending ? "Saving…" : "Save and try the filing again"}
+        </button>
       </div>
     </div>
   );

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novi Corpus · interface mockups</title>
+<link rel="stylesheet" href="mock.css?v=20261210c">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="in">
+    <a class="brand" href="index.html?v=20261210c"><img src="assets/lockup.svg" alt="Novi Corpus"></a>
+    <span class="badge" style="letter-spacing:.14em">Mockup</span>
+    <nav class="nav"><a href="#screens">Screens</a><a href="#decide">What to decide</a></nav>
+    <div class="top-actions">
+      <div class="switch" data-switch><button data-theme-set="dark" class="on">Dark</button><button data-theme-set="light">Light</button></div>
+    </div>
+  </div>
+</header>
+
+<main class="launch wrap">
+  <div class="eyebrow"><span class="bar"></span><span>Interface work · December 2026</span></div>
+  <h1 style="margin-top:20px">Nine screens to argue about.</h1>
+  <p class="lead" style="margin-top:20px;max-width:620px">Clickable mockups of the reworked site and app, with sample data and a dark/light switch. Nothing is wired to the product. Treat them as the thing we redraw, not the thing we ship.</p>
+
+  <div class="cards" id="screens">
+    <a class="screen" href="home.html?v=20261210c">
+      <div class="preview"><div class="fake"></div></div>
+      <div class="txt"><h3>Home</h3><p>Plain language: the seal, a before-and-after, five steps, and what the agent can do once it is a party.</p><div class="open">Open home →</div></div>
+    </a>
+    <a class="screen" href="app.html?v=20261210c">
+      <div class="preview"><div class="fake" style="inset:22px 22px 22px 22px"></div></div>
+      <div class="txt"><h3>Dashboard · table</h3><p>The owner's home: guardian at the top, companies as groups, agents inside them.</p><div class="open">Open dashboard →</div></div>
+    </a>
+    <a class="screen" href="app-flow.html?v=20261210c">
+      <div class="preview"><div class="fake"></div></div>
+      <div class="txt"><h3>Dashboard · guardian flow</h3><p>Guardian, then companies, then agents, then the agent itself, with deep links at each level.</p><div class="open">Open map →</div></div>
+    </a>
+    <a class="screen" href="record.html?v=20261210c">
+      <div class="preview"><div class="fake" style="inset:22px 130px 22px 130px"></div></div>
+      <div class="txt"><h3>Public record</h3><p>The page a counterparty lands on. No account, no marketing, just proof and standing.</p><div class="open">Open record →</div></div>
+    </a>
+    <a class="screen" href="formation.html?v=20261210c">
+      <div class="preview"><div class="fake" style="inset:22px 90px 22px 90px"></div></div>
+      <div class="txt"><h3>Formation flow</h3><p>Step two of four: company details, guardian, and a summary that says what it costs and when.</p><div class="open">Open formation →</div></div>
+    </a>
+    <a class="screen" href="pricing.html?v=20261210c">
+      <div class="preview"><div class="fake"></div></div>
+      <div class="txt"><h3>Pricing</h3><p>Three packages, a comparison table, add-ons and the questions owners ask first.</p><div class="open">Open pricing →</div></div>
+    </a>
+    <a class="screen" href="map.html?v=20261210c">
+      <div class="preview"><div class="fake"></div></div>
+      <div class="txt"><h3>Map</h3><p>The whole corpus on one canvas: guardian, companies, agents. Drag to move, scroll to zoom.</p><div class="open">Open map →</div></div>
+    </a>
+    <a class="screen" href="alerts.html?v=20261210c">
+      <div class="preview"><div class="fake"></div></div>
+      <div class="txt"><h3>Alerts</h3><p>Papers expiring, agents paused, connections ending. One list of what needs you.</p><div class="open">Open alerts →</div></div>
+    </a>
+    <a class="screen" href="payments.html?v=20261210c">
+      <div class="preview"><div class="fake"></div></div>
+      <div class="txt"><h3>Payments</h3><p>What every agent paid and received, with the split by company and filters by agent.</p><div class="open">Open payments →</div></div>
+    </a>
+  </div>
+
+  <section class="notes" id="decide">
+    <h2>What these are for</h2>
+    <p class="small" style="margin-top:10px;max-width:760px">The point is to settle structure and tone before anyone builds. Each screen is a full page, so the questions are concrete: does the homepage say enough, does the dashboard show the right things first, does the public record feel like proof or like a brochure.</p>
+    <ul>
+      <li><b>Tone.</b> Dark as the default, cream and blue, one accent per idea. The light theme is there to show the same system in daylight, not as a second brand.</li>
+      <li><b>Homepage order.</b> Proof of personhood, the agent, the company, the record. If the first screen should lead with the company rather than the agent, that is a rewrite of the hero, not a reskin.</li>
+      <li><b>Dashboard.</b> The agent is the object. Companies group them, the legal body is a status chip, and the guardian sits at the top.</li>
+      <li><b>Public record.</b> How much to show without an account. Today it is everything except owner identity; that is a policy decision as much as a design one.</li>
+      <li><b>Formation.</b> Price presentation and when money is taken. The mock charges on acceptance, not on submit.</li>
+    </ul>
+    <p class="small" style="margin-top:18px">Sample names, balances and hashes are invented for layout. Nothing here reflects real customers, filings or funds.</p>
+  </section>
+</main>
+
+<script src="mock.js?v=20261210c"></script>
+</body>
+</html>

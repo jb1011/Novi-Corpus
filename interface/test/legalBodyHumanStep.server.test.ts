@@ -4,7 +4,7 @@
  * A record this product refuses must never read as a verified human: not in the shared status row
  * (with or without the flow's own sentence), and not on the step, which says why the record is
  * refused, offers Verify and never Continue. A deployment without World ID says so and offers no
- * button at all. The waiver is never offered here.
+ * Verify. The waiver is never offered here.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -146,10 +146,17 @@ describe("HumanStep", () => {
     expect(out).not.toMatch(button(H.continue));
   });
 
-  test("no World ID on this deployment: its sentence and no button but Back", () => {
+  test("no World ID on this deployment: its sentence, no Verify, and the skip for now", () => {
     const out = step(undefined, new ApiError(404, { code: "not_found", message: "Not found" }));
     expect(out).toContain(H.unavailable);
     expect(out).not.toMatch(button(H.verify));
+    expect(out).not.toMatch(button(H.continue));
+    expect(out).toMatch(button(H.skip));
+  });
+
+  test("nobody on record: the skip for now is offered beside Verify", () => {
+    const out = step(record({ verified: false, credential: undefined, realHuman: false }));
+    expect(out).toMatch(button(H.skip));
     expect(out).not.toMatch(button(H.continue));
   });
 });

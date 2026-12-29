@@ -26,7 +26,7 @@ export function PersonhoodSeal({
   className?: string;
 }) {
   const figure = useMemo(() => buildFigure(seed), [seed]);
-  const ink = verified ? "#6ee7b7" : "var(--muted-2)";
+  const ink = verified ? "var(--mint, #6ee7b7)" : "currentColor";
   const ticks = compact ? BEZEL.filter((t) => t.major) : BEZEL;
 
   return (

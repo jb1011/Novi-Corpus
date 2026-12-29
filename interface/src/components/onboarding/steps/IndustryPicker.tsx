@@ -1,7 +1,11 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
-import type { IndustryIndex } from "@/lib/formation/companyIntake";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  industryMatches,
+  industryMenuBox,
+  type IndustryIndex,
+} from "@/lib/formation/companyIntake";
 import { Field, TextInput, cx } from "../primitives";
 
 /**
@@ -42,22 +46,14 @@ export function IndustryPicker({
   // that comes back (a validation pass, a step revisit) shows the choice rather than a blank box.
   const [query, setQuery] = useState(value);
   const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<{ placement: "below" | "above"; maxHeight: number }>({
+    placement: "below",
+    maxHeight: 256,
+  });
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const anchor = useRef<HTMLDivElement>(null);
 
-  const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return industries.options.slice(0, MAX_SUGGESTIONS);
-    // Prefix matches first — a founder typing "cons" means "Consulting", not "Air conditioning
-    // contractors" — then everything else that contains the query, capped.
-    const starts: string[] = [];
-    const contains: string[] = [];
-    for (const { label, lower } of industries.lowered) {
-      if (lower.startsWith(q)) starts.push(label);
-      else if (lower.includes(q)) contains.push(label);
-      if (starts.length >= MAX_SUGGESTIONS) break;
-    }
-    return [...starts, ...contains].slice(0, MAX_SUGGESTIONS);
-  }, [query, industries]);
+  const matches = useMemo(() => industryMatches(industries, query), [query, industries]);
 
   // O(1), and it hands back the label in its CANONICAL casing — which is what must be committed,
   // because the create door accepts the labels exactly as it ships them.
@@ -69,6 +65,28 @@ export function IndustryPicker({
     onChange(label);
   }
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    function place() {
+      const box = anchor.current?.getBoundingClientRect();
+      if (!box) return;
+      setMenu(
+        industryMenuBox({
+          inputTop: box.top,
+          inputBottom: box.bottom,
+          viewportHeight: window.innerHeight,
+        }),
+      );
+    }
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, matches.length]);
+
   return (
     <Field
       label="Industry"
@@ -76,7 +94,7 @@ export function IndustryPicker({
       hint={loading ? "Loading the list…" : `${industries.options.length} to choose from`}
       error={error}
     >
-      <div className="relative">
+      <div className="relative" ref={anchor}>
         <TextInput
           id={id}
           autoComplete="off"
@@ -107,7 +125,11 @@ export function IndustryPicker({
           <ul
             id={`${id}-list`}
             role="listbox"
-            className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border hairline-strong bg-paper-2 py-1 shadow-lg"
+            className={cx(
+              "absolute z-20 w-full overflow-y-auto overscroll-contain rounded-xl border hairline-strong bg-paper-2 py-1 shadow-lg",
+              menu.placement === "below" ? "top-full mt-1" : "bottom-full mb-1",
+            )}
+            style={{ maxHeight: menu.maxHeight }}
           >
             {matches.map((label) => (
               <li key={label}>
@@ -143,6 +165,3 @@ export function IndustryPicker({
     </Field>
   );
 }
-
-/** Enough to choose from, few enough to read. The list is 821 long. */
-const MAX_SUGGESTIONS = 12;

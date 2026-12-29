@@ -300,7 +300,6 @@ describe("the link panel, before the click", () => {
     expect(page).toContain(P.title);
     expect(page).toContain(fillCopy(P.intro, { agentId: LIVE_AGENT }));
     expect(page).toContain(P.howItWorks);
-    expect(page).toContain(LEGAL_BODY_COPY.wallet.neverApprove);
     expect(page).toContain(P.mcp);
     expect(hasButton(m, P.getLink)).toBe(true);
     expect(hasButton(m, P.send)).toBe(false);
@@ -377,7 +376,6 @@ describe("the pointer panel", () => {
     expect(CALLDATA.slice(0, 10)).toBe("0x466648da");
     expect(page).toContain(P.gasSandbox);
     expect(page).toContain(LEGAL_BODY_COPY.pointer.sevenDays);
-    expect(page).toContain(LEGAL_BODY_COPY.wallet.neverApprove);
     expect(page).toContain(P.watching);
     expect(page).toContain(P.mcp);
     expect(hasButton(m, P.sent)).toBe(true);

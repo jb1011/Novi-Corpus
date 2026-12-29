@@ -128,6 +128,9 @@ describe("the three cards", () => {
     for (const s of [I.ownCard, I.ownBody, I.registerCard, I.registerBody, I.elsewhereCard, I.elsewhereBody])
       expect(page).toContain(s);
     expect(page.split(I.choose).length - 1).toBe(3);
+    const at = (s: string) => page.indexOf(s);
+    expect(at(I.registerCard)).toBeLessThan(at(I.ownCard));
+    expect(at(I.ownCard)).toBeLessThan(at(I.elsewhereCard));
     expect(page).not.toContain(I.agentIdLabel);
     expect(page).not.toContain(I.uriLabel);
   });
@@ -239,11 +242,12 @@ describe("the identity already chosen on this visit, offered first", () => {
     // The cards are unchanged and all three still offered, the register card among them.
     for (const s of [I.ownCard, I.registerCard, I.elsewhereCard]) expect(page).toContain(s);
     expect(page.split(I.choose).length - 1).toBe(3);
-    // In this order: the suggestion, the heading, then the register card no longer first.
+    // In this order: the suggestion, the heading, then register first among the three cards.
     const at = (s: string) => page.indexOf(s);
     expect(at(fillCopy(I.continueWith, { agentId: SUGGESTED }))).toBeLessThan(at(I.orChooseAnother));
-    expect(at(I.orChooseAnother)).toBeLessThan(at(I.ownCard));
-    expect(at(I.ownCard)).toBeLessThan(at(I.registerCard));
+    expect(at(I.orChooseAnother)).toBeLessThan(at(I.registerCard));
+    expect(at(I.registerCard)).toBeLessThan(at(I.ownCard));
+    expect(at(I.ownCard)).toBeLessThan(at(I.elsewhereCard));
   });
 
   test("rendering with a suggestion, effects included, reads nothing, sends nothing, and tells no one", () => {

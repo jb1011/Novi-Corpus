@@ -347,10 +347,6 @@ function SignPanel({
         </Card>
       )}
 
-      <p className="mt-6 text-[12.5px] leading-[1.6] text-muted">
-        {LEGAL_BODY_COPY.wallet.neverApprove}
-      </p>
-
       {submitting && (
         <div className="mt-4 flex items-center gap-2 text-[13px] text-muted">
           <Spinner className="h-3.5 w-3.5" /> {STAGE_WORDS[submitting]}

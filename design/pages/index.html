@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novi Corpus · draft pages</title>
+<script>
+try{var t=localStorage.getItem("novi-mock-theme");if(t!=="light"&&t!=="dark")t="light";document.documentElement.setAttribute("data-theme",t)}catch(e){}
+try{if(!matchMedia("(prefers-reduced-motion: reduce)").matches&&!new URLSearchParams(location.search).has("static"))document.documentElement.classList.add("motion")}catch(e){}
+</script>
+<link rel="stylesheet" href="../mockup/mock.css">
+<link rel="stylesheet" href="../mockup/home.css">
+<link rel="stylesheet" href="pages.css">
+</head>
+<body class="home2">
+<header class="topbar" id="topbar">
+  <div class="in">
+    <a class="brand" href="index.html"><img src="../mockup/assets/lockup.svg" alt="Novi Corpus"></a>
+    <nav class="nav" style="gap:22px">
+      <button class="nav-link" id="prodBtn" type="button" aria-expanded="false" aria-controls="mega">
+        Products
+        <svg class="cv" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <a class="nav-link" href="index.html">Pages</a>
+      <a class="nav-link" href="about.html">About</a>
+      <a class="nav-link" href="legal.html">Legal</a>
+    </nav>
+    <div class="top-actions">
+      <div class="switch" data-switch>
+        <button type="button" data-theme-set="dark" aria-label="Dark"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z"/></svg></button>
+        <button type="button" data-theme-set="light" aria-label="Light"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6 16.8 7.2M7.2 16.8 5.6 18.4"/></svg></button>
+      </div>
+      <a class="btn sm primary" href="about.html">About</a>
+    </div>
+  </div>
+</header>
+<div class="mega" id="mega" role="menu" aria-label="Products">
+  <div class="sheet">
+    <div class="col">
+      <span class="tag">Company</span>
+      <a class="item" href="about.html"><b>Form a company</b><span>A Wyoming DAO LLC, filed and linked to the agent.</span></a>
+      <a class="item" href="about.html"><b>Bring your own company</b><span>Link an entity you already own.</span></a>
+      <a class="item" href="about.html"><b>Public records</b><span>Standing anyone can check, on a public page.</span></a>
+    </div>
+    <div class="col">
+      <span class="tag">Agents</span>
+      <a class="item" href="about.html"><b>Bring your own agent</b><span>Attach an agent you already run.</span></a>
+      <a class="item" href="identity-link.html"><b>Identity link</b><span>Its identity is bound to the company.</span></a>
+      <a class="item" href="guardianship.html"><b>Guardianship</b><span>One verified human, named in the filing.</span></a>
+    </div>
+    <div class="col">
+      <span class="tag">Money</span>
+      <a class="item" href="wallet-options.html"><b>Wallet options</b><span>The guardian wallet signs. Novi Corpus holds no keys.</span></a>
+      <a class="item" href="payments.html"><b>Payments</b><span>A grant says what the agent may do.</span></a>
+      <a class="item" href="settlement.html"><b>Settlement</b><span>Invoices and jobs come later.</span></a>
+    </div>
+    <div class="promo">
+      <div>
+        <div class="mini">Draft pages</div>
+        <h4>Review the new pages before they are built.</h4>
+      </div>
+      <a class="btn primary" href="about.html">Open About</a>
+    </div>
+  </div>
+</div>
+<main>
+  <section class="ed wrap">
+    <p class="kicker">Draft pages</p>
+    <h1>The pages behind the empty links.</h1>
+    <p class="lead">Each draft uses the live header, footer, type, and colours. Copy stays a draft until you approve it.</p>
+    <p class="draft-line">Draft mockup. Copy to confirm.</p>
+  </section>
+  <section class="dir wrap">
+    <div class="dir-group">
+      <h2>Company</h2>
+      <a href="about.html"><b>About</b><span>What Novi Corpus is, and what the live product does.</span></a>
+      <a href="careers.html"><b>Careers</b><span>How to reach the team while no roles are listed.</span></a>
+      <a href="legal.html"><b>Legal</b><span>Terms, privacy, and the notices already on the docs site.</span></a>
+    </div>
+    <div class="dir-group">
+      <h2>Agents</h2>
+      <a href="identity-link.html"><b>Identity link</b><span>How the agent and the company name each other.</span></a>
+      <a href="guardianship.html"><b>Guardianship</b><span>The one person who answers for the company.</span></a>
+    </div>
+    <div class="dir-group">
+      <h2>Money</h2>
+      <a href="wallet-options.html"><b>Wallet options</b><span>Who holds the wallet, and who signs.</span></a>
+      <a href="payments.html"><b>Payments</b><span>What the live product does with money today.</span></a>
+      <a href="settlement.html"><b>Settlement</b><span>What a counterparty can check today, and what comes later.</span></a>
+    </div>
+  </section>
+  <footer class="f2">
+    <div class="wrap">
+      <div class="cols">
+        <div>
+          <a class="brand" href="index.html"><img src="../mockup/assets/lockup.svg" alt="Novi Corpus"></a>
+          <p class="small" style="margin-top:14px;max-width:260px">Legal bodies for AI agents. Built on Arc, settled in USDC.</p>
+        </div>
+        <div><h5>Product</h5><a href="about.html">Form a company</a><a href="about.html">Bring your own</a><a href="about.html">Public records</a></div>
+        <div><h5>Money</h5><a href="wallet-options.html">Wallet options</a><a href="payments.html">Payments</a><a href="settlement.html">Settlement</a></div>
+        <div><h5>Platform</h5><a href="index.html">Pricing</a><a href="https://docs.novicorpus.com">Docs</a><a href="https://docs.novicorpus.com/developers/lookup-api/">API</a></div>
+        <div><h5>Company</h5><a href="about.html">About</a><a href="careers.html">Careers</a><a href="legal.html">Legal</a></div>
+      </div>
+      <div class="base"><span>© 2026 NoviCorpus, Inc.</span><span>Draft mockup</span></div>
+    </div>
+  </footer>
+</main>
+<script src="pages.js"></script>
+</body>
+</html>

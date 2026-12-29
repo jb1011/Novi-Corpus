@@ -5,8 +5,9 @@
  * else "Place the order and read the agreement". Rendering places nothing and registers no
  * effect, so React's double effects in development can never place two orders. Once the order
  * exists, its frozen agreement is shown only if it checks against its hash: the terms as text,
- * the hash with what it is for, the draft badge, the delay and the expiry, and a Continue that
- * the checkbox gates. An agreement that does not check is a stop.
+ * the hash with what it is for, the draft badge, the delay and the expiry, and one primary
+ * action: Sign until the draft is adopted, then Continue. An agreement that does not check is a
+ * stop.
  *
  * The words that frame the step follow the agreement's answer. Where it serves no words of
  * adoption, every label is today's, before and after the order. Where it serves them, the step is
@@ -440,7 +441,7 @@ describe("before the click", () => {
 });
 
 describe("the agreement of the order", () => {
-  test("checked against its hash, then shown with every fact, and Continue gated by the checkbox", () => {
+  test("checked against its hash, then shown with every fact, and Sign gated by the checkbox", () => {
     const a = agreement();
     const order = draftOf(a, 2 * HOUR);
     read.current = { data: a, error: null };
@@ -463,9 +464,11 @@ describe("the agreement of the order", () => {
 
     expect(html).toMatch(/<input[^>]*type="checkbox"/);
     expect(html).not.toMatch(/<input[^>]*type="checkbox"[^>]*checked/);
-    const continueButton = buttonAttributes(html, A.continue);
-    expect(continueButton).not.toBeNull();
-    expect(continueButton).toContain("disabled");
+    const adopt = buttonAttributes(html, A.adopt);
+    expect(adopt).not.toBeNull();
+    expect(adopt).toContain("disabled");
+    expect(page).toContain(A.adoptSentence);
+    expect(buttonAttributes(html, A.continue)).toBeNull();
   });
 
   test("the terms formatted: headings and a list without their marks, every word as served", () => {
@@ -597,7 +600,7 @@ describe("an agreement adopted in words", () => {
     const a = inWords();
     read.current = { data: a, error: null };
     const page = text(kit(draftOf(a, HOUR)));
-    for (const label of [W.titleAfter, W.introAfter, W.termsHeading, W.statementHeading, W.adoptSentence])
+    for (const label of [W.titleAfter, W.introAfter, W.termsHeading, W.statementHeading])
       expect(page).toContain(label);
     expect(page).not.toContain(A.title);
     expect(page).not.toContain(A.introAfter);
@@ -642,6 +645,7 @@ describe("an agreement adopted in words", () => {
     const words = html.indexOf(escaped(WORDS));
     expect(words).toBeGreaterThan(-1);
     expect(words).toBeLessThan(html.indexOf(`>${A.adopt}<`));
+    expect(text(kit(draftOf(a, HOUR)))).toContain(W.adoptSentence);
   });
 });
 
@@ -704,7 +708,7 @@ describe("before the order, the grant's form as served", () => {
     for (const label of formLabels) expect(page).not.toContain(label);
   });
 
-  test("a served form: the Charter's notice, the form, the preview, and an order button that is closed", () => {
+  test("a served form: the Charter's notice, the form, the preview, and no order button yet", () => {
     grantForm.current = { data: SERVED_FORM, error: null, isPending: false };
     const html = markup(kit(null));
     const page = text(kit(null));
@@ -713,10 +717,10 @@ describe("before the order, the grant's form as served", () => {
     expect(page).not.toContain(A.title);
     expect(page).not.toContain(A.introBefore);
     expect(html).toContain(`>${escaped(FORM_NOTICE)}<`);
-    expect(page).toContain("acts.buy");
+    expect(page).toContain("Acts.buy");
     expect(page).toContain(G.allowed);
     expect(buttonAttributes(html, G.preview)).not.toMatch(/\sdisabled=""/);
-    expect(buttonAttributes(html, G.place)).toMatch(/\sdisabled=""/);
+    expect(buttonAttributes(html, G.place)).toBeNull();
     expect(buttonAttributes(html, A.placeOrder)).toBeNull();
     expect(page).not.toContain(G.scheduleAHeading);
   });
@@ -796,16 +800,15 @@ describe("the October agreement's header, before and after the order (A4)", () =
 describe("choose again: a draft adopted in words, not yet adopted", () => {
   const G = A.grant;
 
-  test("shown under the agreement: the line, then the button; its confirmation not yet", () => {
+  test("shown under the agreement: the quiet abandon, its confirmation not yet, and no freeze warning", () => {
     const a = inWords({ guardianNotice: null });
     read.current = { data: a, error: null };
     const html = markup(kit(draftOf(a, HOUR)));
     const page = text(kit(draftOf(a, HOUR)));
-    expect(page).toContain(G.chooseAgainIntro);
+    expect(page).not.toContain("These choices are frozen with the order");
     expect(buttonAttributes(html, G.chooseAgain)).not.toBeNull();
     expect(page).not.toContain(G.chooseAgainConfirm);
-    expect(html.indexOf(G.chooseAgainIntro)).toBeGreaterThan(html.indexOf(`>${A.adopt}<`));
-    expect(html.indexOf(`>${G.chooseAgain}<`)).toBeGreaterThan(html.indexOf(G.chooseAgainIntro));
+    expect(html.indexOf(`>${G.chooseAgain}<`)).toBeLessThan(html.indexOf(`>${A.adopt}<`));
   });
 
   test("not for an order already adopted", () => {
@@ -813,15 +816,15 @@ describe("choose again: a draft adopted in words, not yet adopted", () => {
     read.current = { data: a, error: null };
     const order = { ...draftOf(a, HOUR), adoptedAt: 1_796_000_000 } as LegalBodyOrderView;
     const page = text(kit(order));
-    expect(page).not.toContain(G.chooseAgainIntro);
     expect(page).not.toContain(G.chooseAgain);
+    expect(buttonAttributes(markup(kit(order)), A.continue)).not.toBeNull();
+    expect(buttonAttributes(markup(kit(order)), A.adopt)).toBeNull();
   });
 
   test("never for an agreement of today's kind", () => {
     for (const a of [agreement(), agreement(TERMS, { guardianNotice: GUARDIAN_NOTICE })]) {
       read.current = { data: a, error: null };
       const page = text(kit(draftOf(a, HOUR)));
-      expect(page).not.toContain(G.chooseAgainIntro);
       expect(page).not.toContain(G.chooseAgain);
     }
   });
@@ -843,7 +846,7 @@ describe("Continue, when the thread does not name the order yet", () => {
     return renderToString(
       createElement(CheckedAgreement, {
         agreement: a,
-        order: draftOf(a, HOUR),
+        order: { ...draftOf(a, HOUR), adoptedAt: 1_796_000_000 } as LegalBodyOrderView,
         sessionAddress: GUARDIAN,
         canContinue,
         onContinue: vi.fn(),
@@ -912,7 +915,7 @@ describe("the Guardian's notice before the signature", () => {
       const out = html(a, draftOf(a, HOUR));
       expect(out).not.toContain("Before you sign");
       expect(out).not.toContain(A.guardianNoticeHeading.replace(/'/g, "&#x27;"));
-      expect(labels(out)).toEqual([A.adopt, A.continue]);
+      expect(labels(out)).toEqual([A.adopt]);
     }
   });
 
@@ -992,9 +995,12 @@ describe("the notice by email before the signature", () => {
       safetyView({ notice: { status: "failed" } }),
     ]) {
       safety.current = answered(data);
-      const adopt = buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt);
+      const html = markup(kit(draftOf(a, HOUR)));
+      const adopt = buttonAttributes(html, A.adopt);
       expect(adopt).not.toBeNull();
       expect(adopt).toMatch(/\sdisabled=""/);
+      expect(text(kit(draftOf(a, HOUR)))).toContain(A.inWords.adoptSentence);
+      expect(buttonAttributes(html, A.continue)).toBeNull();
     }
   });
 

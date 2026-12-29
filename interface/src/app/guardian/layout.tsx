@@ -3,6 +3,7 @@
 import { type ReactNode } from "react";
 import { AuthProvider } from "@/components/onboarding/AuthProvider";
 import { Web3Provider } from "@/components/providers/Web3Provider";
+import "../dashboard.css";
 
 /** Mirrors the /agents layout: wallet + session context for the authenticated area. */
 export default function GuardianLayout({ children }: { children: ReactNode }) {

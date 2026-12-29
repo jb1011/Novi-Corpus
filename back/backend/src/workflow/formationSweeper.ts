@@ -80,7 +80,7 @@ import { abandonFormation, persistPollBackoff, recordCompanyEvent } from "./form
  *       an operator recorded by hand (a `manual:` ref names nothing at doola, so the retry pass
  *       in (c) skips it too);
  *   (d2) on a SANDBOX deployment only, complete a legal-body company's filing, then its EIN,
- *        through doola's playground five minutes after each opened, and advance it at once,
+ *        through doola's playground 30 seconds after each opened, and advance it at once,
  *        reading it again for half an hour until the step shows as done;
  *   (e) drive the ON-CHAIN anchor sub-saga — open the cycle a confirmed fact justifies, adopt a
  *       broadcast a crash orphaned, and execute what the timelock has released. This is the leg
@@ -174,16 +174,20 @@ export const SUBMITTED_STALL_MS = DOOLA_DEFAULT_TIMEOUT_MS + SUBMITTED_STALL_SLA
  * before the sweeper completes it through doola's playground, and how long its EIN then waits
  * after `await_filing` confirmed. Measured on each row's `facts_updated_at`.
  */
-export const SANDBOX_AUTOCOMPLETE_DELAY_MS = 5 * 60_000;
+export const SANDBOX_AUTOCOMPLETE_DELAY_MS = 30_000;
+
+/** SANDBOX ONLY: how long a failed playground call, or a re-read after a call, waits before the
+ *  next try. Longer than the first wait, so a sandbox that is down is not called every tick. */
+export const SANDBOX_AUTOCOMPLETE_SPACING_MS = 5 * 60_000;
 
 /** SANDBOX ONLY: how long after a playground call the leg keeps reading the company again while
- *  its step does not show as done, at most once per `SANDBOX_AUTOCOMPLETE_DELAY_MS`. After it, the
+ *  its step does not show as done, at most once per `SANDBOX_AUTOCOMPLETE_SPACING_MS`. After it, the
  *  ordinary poll is the backstop. */
 export const SANDBOX_READVANCE_WINDOW_MS = 30 * 60_000;
 
 /** SANDBOX ONLY: how many failed playground calls, for one company and step, before the leg gives
  *  up on them in this process: one `sandbox_autocomplete_gave_up` error line, then no call. Six
- *  calls spaced by `SANDBOX_AUTOCOMPLETE_DELAY_MS` are about half an hour of a sandbox that is
+ *  calls spaced by `SANDBOX_AUTOCOMPLETE_SPACING_MS` are about half an hour of a sandbox that is
  *  down. */
 export const SANDBOX_AUTOCOMPLETE_MAX_FAILURES = 6;
 
@@ -196,7 +200,7 @@ interface SandboxAutocompleteMarks {
 
 /**
  * The two playground calls, a TABLE (the `drivers` reasoning): which call completes which step,
- * the marker it leaves, its ops line, and the step whose confirmation starts its five minutes.
+ * the marker it leaves, its ops line, and the step whose confirmation starts its 30 seconds.
  */
 const SANDBOX_PLAYGROUND = {
   await_filing: {
@@ -1008,8 +1012,8 @@ export class FormationSweeper {
    * Complete a legal-body company's SANDBOX filing through doola's playground, then its EIN.
    *
    * doola's test environment never files with the State: a sandbox filing stays `SUBMITTED` until
-   * somebody calls the playground, so a demo of the formed door would wait forever. Five minutes
-   * after `create_provider` confirmed, this calls `playgroundCompleteFormation`; five minutes
+   * somebody calls the playground, so a demo of the formed door would wait forever. 30 seconds
+   * after `create_provider` confirmed, this calls `playgroundCompleteFormation`; 30 seconds
    * after `await_filing` confirmed, `playgroundCompleteEin`. Each call is followed AT ONCE by a
    * fetch-and-advance: a local box gets no webhook, and the next poll of a row that was never
    * polled is `POLL_BASE_MS` away. The facts are then read back through the ordinary processor,
@@ -1019,7 +1023,7 @@ export class FormationSweeper {
    * does not change. A filing an operator recorded by hand is never touched.
    *
    * THE CALL COMES BEFORE THE MARKER. A throwing call writes nothing to the database, so a later
-   * tick tries again; it backs off for `SANDBOX_AUTOCOMPLETE_DELAY_MS` in memory rather than
+   * tick tries again; it backs off for `SANDBOX_AUTOCOMPLETE_SPACING_MS` in memory rather than
    * calling doola every tick, and after `SANDBOX_AUTOCOMPLETE_MAX_FAILURES` failures for one
    * company and step it gives up on them in this process, with one `sandbox_autocomplete_gave_up`
    * error line. A crash between the call and the marker repeats a call doola's sandbox takes
@@ -1029,7 +1033,7 @@ export class FormationSweeper {
    * nothing (it failed, doola does not show the filing yet, or the advance threw), and the next
    * poll is then a day away on a box with no webhook. So while the call is under
    * `SANDBOX_READVANCE_WINDOW_MS` old and its step is still not done, the leg reads again, at most
-   * once per `SANDBOX_AUTOCOMPLETE_DELAY_MS` per company: every failed read doubles the waiting
+   * once per `SANDBOX_AUTOCOMPLETE_SPACING_MS` per company: every failed read doubles the waiting
    * row's poll interval. After the window the poll is the backstop.
    *
    * A target step already `failed` or `abandoned` is never completed: the retry path or the
@@ -1041,10 +1045,10 @@ export class FormationSweeper {
   private async completeSandboxFilings(): Promise<void> {
     if (this.d.environment !== "sandbox") return;
     const now = this.now();
-    // Both memories are only ever read inside the delay, so an older entry is dead weight.
+    // Both memories are only ever read inside the spacing, so an older entry is dead weight.
     for (const memory of [this.sandboxReadAt, this.sandboxFailedAt])
       for (const [companyId, at] of memory)
-        if (now - at >= SANDBOX_AUTOCOMPLETE_DELAY_MS) memory.delete(companyId);
+        if (now - at >= SANDBOX_AUTOCOMPLETE_SPACING_MS) memory.delete(companyId);
     for (const companyId of this.d.requests.listOpenCompanyIds()) {
       const company = this.d.companies.find(companyId);
       if (

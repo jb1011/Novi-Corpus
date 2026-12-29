@@ -82,6 +82,46 @@ export function industryIndex(options: readonly string[] | undefined): IndustryI
   };
 }
 
+/**
+ * Labels the industry field offers for a query. An empty query is the whole served list, so a
+ * click on the field does not look like a short menu. A typed query keeps prefix matches first,
+ * then every other label that contains the query.
+ */
+export function industryMatches(index: IndustryIndex, query: string): readonly string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return index.options;
+  const starts: string[] = [];
+  const contains: string[] = [];
+  for (const { label, lower } of index.lowered) {
+    if (lower.startsWith(q)) starts.push(label);
+    else if (lower.includes(q)) contains.push(label);
+  }
+  return [...starts, ...contains];
+}
+
+const MENU_GAP = 8;
+const MENU_PREFERRED = 256;
+const MENU_MIN = 120;
+
+/**
+ * Where the industry menu sits, and how tall it may be. It stays inside the window: below the
+ * field when that side has room, otherwise above it, and never taller than the side it opens on.
+ */
+export function industryMenuBox(p: {
+  inputTop: number;
+  inputBottom: number;
+  viewportHeight: number;
+}): { placement: "below" | "above"; maxHeight: number } {
+  const below = p.viewportHeight - p.inputBottom - MENU_GAP;
+  const above = p.inputTop - MENU_GAP;
+  const openBelow = below >= MENU_MIN || below >= above;
+  const room = Math.max(0, openBelow ? below : above);
+  return {
+    placement: openBelow ? "below" : "above",
+    maxHeight: Math.min(MENU_PREFERRED, room),
+  };
+}
+
 export type CompanyIntakeForm = {
   /** Exactly three, in order of preference. */
   names: string[];

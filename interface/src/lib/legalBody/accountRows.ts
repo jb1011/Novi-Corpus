@@ -12,7 +12,6 @@ import {
   ApiError,
   type Address,
   type CompanyView,
-  type EntityView,
   type LegalBodyConfig,
   type LegalBodyOrderView,
 } from "@/lib/api/types";
@@ -24,7 +23,6 @@ import {
   sameAddress,
 } from "@/lib/legalBody/flow";
 import { legalBodyTitle } from "@/lib/legalBody/resume";
-import type { FullProductGate } from "@/lib/start/paths";
 
 export type AccountRow = {
   key: string;
@@ -238,35 +236,4 @@ export function legalBodiesView(p: {
   }
   if (p.orders.error || p.companies.error) return { kind: "unreadable" };
   return { kind: "loading" };
-}
-
-/** The treasury section: no section, a loading line, the list's error with its retry, the cards,
- *  or the line that there is none yet. */
-export type TreasuryView = "hidden" | "loading" | "unreadable" | "cards" | "none";
-
-/**
- * The page around the legal bodies:
- *  - the treasury section shows the cards whenever the person has an agent with a treasury, and
- *    its error with a retry whenever the list could not be read, wherever: the person may have
- *    such agents on a deployment that no longer offers them. Otherwise it shows (loading, or none
- *    yet) only where the deployment says it offers the full product, and never beside the empty
- *    card;
- *  - the empty card shows when both lists are known to be empty: no legal-body row (or no
- *    section) and an entity list read as empty. A list not read, or that could not be read, never
- *    makes the page say there is nothing.
- */
-export function agentsPageView(p: {
-  legalBodies: LegalBodiesView;
-  entities: ListRead<EntityView[]>;
-  gate: FullProductGate;
-}): { treasury: TreasuryView; empty: boolean } {
-  const count = p.entities.data?.length;
-  const noLegalBody =
-    p.legalBodies.kind === "hidden" ||
-    (p.legalBodies.kind === "rows" && p.legalBodies.rows.length === 0);
-  const empty = noLegalBody && count === 0;
-  if (count !== undefined && count > 0) return { treasury: "cards", empty };
-  if (count === undefined && p.entities.error) return { treasury: "unreadable", empty };
-  if (p.gate !== "offered" || empty) return { treasury: "hidden", empty };
-  return { treasury: count === 0 ? "none" : "loading", empty };
 }

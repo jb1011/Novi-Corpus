@@ -151,7 +151,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
         </div>
       )}
       <fieldset disabled={controls.fieldsDisabled} className="m-0 min-w-0 border-0 p-0">
-        <Card className="p-6">
+        <Card className="flex flex-col gap-5 p-6">
           <CompanyIntakeFields
             form={intake}
             errors={intakeErrors}
@@ -159,6 +159,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
             industries={industries}
             loading={rulesQuery.isPending}
             idPrefix="formed-company"
+            nameHint="DAO LLC is added at filing"
             onChange={setIntake}
           />
         </Card>

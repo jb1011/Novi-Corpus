@@ -265,11 +265,20 @@ describe("the section as rendered", () => {
 });
 
 describe("the way in from the agents page", () => {
-  const code = readFileSync(fileURLToPath(new URL("../src/app/agents/page.tsx", import.meta.url)), "utf8");
+  const page = readFileSync(fileURLToPath(new URL("../src/app/agents/page.tsx", import.meta.url)), "utf8");
+  const shell = readFileSync(
+    fileURLToPath(new URL("../src/components/agents/AgentShell.tsx", import.meta.url)),
+    "utf8",
+  );
+  const overview = readFileSync(
+    fileURLToPath(new URL("../src/components/agents/DashboardOverview.tsx", import.meta.url)),
+    "utf8",
+  );
 
   test("the agents page opens the start, never the flow or the wizard directly", () => {
-    expect(code).toContain('href="/start"');
-    expect(code).not.toContain('href="/legal-body"');
-    expect(code).not.toContain('href="/onboarding');
+    expect(`${page}\n${shell}\n${overview}`).toContain('href="/start"');
+    expect(page).not.toContain('href="/legal-body"');
+    expect(page).not.toContain('href="/onboarding');
+    expect(overview).not.toContain('href="/onboarding');
   });
 });

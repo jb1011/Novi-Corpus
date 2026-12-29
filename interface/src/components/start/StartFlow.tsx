@@ -4,14 +4,17 @@ import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } f
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode } from "wagmi";
+import { FormationRail } from "@/components/formation/FormationRail";
+import { FormationShell } from "@/components/formation/FormationShell";
+import { FormationSummary } from "@/components/formation/FormationSummary";
 import { AccessBanner } from "@/components/legalBody/AccessBanner";
-import { Blank, FlowBackground, FlowHeader } from "@/components/legalBody/FlowFrame";
+import { Blank } from "@/components/legalBody/FlowFrame";
 import { HumanStep } from "@/components/legalBody/HumanStep";
 import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
 import { SignInStep } from "@/components/legalBody/SignInStep";
 import { AuthProvider, useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
-import { Button, Callout, Card } from "@/components/onboarding/primitives";
+import { Button, Callout } from "@/components/onboarding/primitives";
 import { Web3Provider } from "@/components/providers/Web3Provider";
 import { useCompaniesQuery, usePublicConfigQuery, useWorldIdMeQuery } from "@/lib/api/hooks";
 import type { AuthSession, PublicConfig } from "@/lib/api/types";
@@ -32,11 +35,13 @@ import {
 } from "@/lib/legalBody/gates";
 import { returnedFromCheck } from "@/lib/legalBody/identityCheck";
 import { readLegalBodyMemory, writeLegalBodyMemory } from "@/lib/legalBody/storage";
+import { RAIL_PREVIEW } from "@/lib/formation/railPreview";
+import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { worldIdGateState, worldIdMeStatus } from "@/lib/legalBody/worldIdGate";
+import { useWorldIdSkipped } from "@/lib/legalBody/worldIdSkip";
 import { readPersistedOnboarding } from "@/lib/onboarding/storage";
 import { START_COPY } from "@/lib/start/copy";
 import {
-  escapeToFullProduct,
   fullProductHref,
   parsePathParam,
   pathFacts,
@@ -82,7 +87,64 @@ import { PathChoice } from "./PathChoice";
  */
 
 const NO_CODE: CodeRead = { status: "pending", data: undefined };
-const MAIN = "mx-auto max-w-[820px] px-5 pb-24 pt-10 lg:px-8 lg:pt-14";
+
+type StartPhase = "signin" | "human" | "path";
+
+const START_PHASES: { id: StartPhase; label: string }[] = [
+  { id: "signin", label: LEGAL_BODY_COPY.rail.labels.signin },
+  { id: "human", label: LEGAL_BODY_COPY.rail.labels.human },
+  { id: "path", label: START_COPY.path },
+];
+
+function startPaymentRequired(config: PublicConfig | undefined): boolean {
+  const bodies = config?.legalBodies;
+  return bodies !== undefined && bodies.available === true && bodies.paymentRequired;
+}
+
+function StartFrame({
+  current,
+  signedIn,
+  paymentRequired,
+  onJump,
+  banners,
+  children,
+}: {
+  current: StartPhase;
+  signedIn: boolean;
+  paymentRequired: boolean;
+  onJump: (phase: StartPhase) => void;
+  banners: ReactNode;
+  children: ReactNode;
+}) {
+  const done: Record<string, boolean> = {
+    signin: current !== "signin",
+    human: current === "path",
+  };
+  return (
+    <main className="fwrap">
+      <div className="fbanners">{banners}</div>
+      <FormationRail
+        phases={START_PHASES}
+        current={current}
+        done={done}
+        onJump={onJump}
+        heading={START_COPY.eyebrow}
+        currentTag={LEGAL_BODY_COPY.rail.inProgress}
+        preview={RAIL_PREVIEW}
+      />
+      <div className="fcard">{children}</div>
+      <FormationSummary
+        company={null}
+        order={null}
+        agentId={null}
+        agentWallet={null}
+        signedIn={signedIn}
+        current={current}
+        paymentRequired={paymentRequired}
+      />
+    </main>
+  );
+}
 
 export function StartFlow() {
   return (
@@ -107,11 +169,9 @@ function StartHydrated() {
   );
   if (!hydrated) return <Blank />;
   return (
-    <div className="min-h-screen bg-paper font-mono text-ink">
-      <FlowBackground />
-      <FlowHeader />
+    <FormationShell>
       <StartDestination />
-    </div>
+    </FormationShell>
   );
 }
 
@@ -145,11 +205,7 @@ export function StartDestination() {
     case "full_only":
       return <FullProductOnly />;
     case "choice":
-      return (
-        <main className={MAIN}>
-          <StartOpen cards={destination.cards} config={data} />
-        </main>
-      );
+      return <StartOpen cards={destination.cards} config={data} />;
   }
 }
 
@@ -160,25 +216,54 @@ function StartOpen({ cards, config }: { cards: PathCard[]; config: PublicConfig 
   // Whether the person acted on the sign-in card here: if so, the sign-in step stays on screen
   // after the session appears, with its Continue.
   const [engaged, setEngaged] = useState(false);
+  const [preview, setPreview] = useState<StartPhase | null>(null);
+  const shown = RAIL_PREVIEW && preview ? preview : "signin";
 
   if (!session) {
     return (
-      <>
-        <AccessBanner
-          lines={accessBannerLines({
-            configRequired: accessListOn(config?.legalBodies),
-            signedIn: false,
-            access: null,
-          })}
-        />
-        <SignInStep
-          code={NO_CODE}
-          expired={false}
-          onEngage={() => setEngaged(true)}
-          onContinue={() => {}}
-          onRetryCheck={() => {}}
-        />
-      </>
+      <StartFrame
+        current={shown}
+        signedIn={false}
+        paymentRequired={startPaymentRequired(config)}
+        onJump={(phase) => {
+          if (!RAIL_PREVIEW) return;
+          setPreview(phase === "signin" ? null : phase);
+        }}
+        banners={
+          <AccessBanner
+            lines={accessBannerLines({
+              configRequired: accessListOn(config?.legalBodies),
+              signedIn: false,
+              access: null,
+            })}
+          />
+        }
+      >
+        {shown === "human" ? (
+          <HumanStep
+            onEngage={() => {}}
+            onContinue={() => setPreview(null)}
+            onBack={() => setPreview(null)}
+            returnPath="/start"
+          />
+        ) : shown === "path" ? (
+          <PathChoice
+            cards={cards.filter((card) => card.id !== "full")}
+            initial={null}
+            facts={pathFacts(config)}
+            busy={false}
+            onContinue={() => {}}
+          />
+        ) : (
+          <SignInStep
+            code={NO_CODE}
+            expired={false}
+            onEngage={() => setEngaged(true)}
+            onContinue={() => {}}
+            onRetryCheck={() => {}}
+          />
+        )}
+      </StartFrame>
     );
   }
   return (
@@ -213,6 +298,7 @@ function StartSession({
   // ended) goes back to the choice.
   const [returned, setReturned] = useState(() => returnedFromCheck(searchParams));
   const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
+  const [preview, setPreview] = useState<StartPhase | null>(null);
 
   // Reads only.
   const code = useBytecode({ address: tenant, chainId: arcTestnet.id });
@@ -230,13 +316,16 @@ function StartSession({
     requireRealHuman: true,
     forceRequired: true,
   });
+  const worldIdSkipped = useWorldIdSkipped(tenant);
   const gate = legalBodyGate({
     signIn,
     human,
     view,
     identityBlocks: identityBlocksGate(me?.identity),
+    worldIdSkipped,
   });
-  const escape = escapeToFullProduct({ cards, gate, signIn });
+  const legalCards = cards.filter((card) => card.id !== "full");
+  const escape = false;
   // The access list's line, above whichever screen this returns, from the same read of `/me`.
   const accessLine = (
     <AccessBanner
@@ -274,11 +363,33 @@ function StartSession({
     router.push(next.href);
   }
 
-  if (gate === "signin")
+  const paymentRequired = startPaymentRequired(config);
+  const banners = (
+    <>
+      {accessLine}
+      {reviewLine}
+    </>
+  );
+  const livePhase: StartPhase = gate === "signin" ? "signin" : gate === "human" ? "human" : "path";
+  const shownPhase = RAIL_PREVIEW && preview ? preview : livePhase;
+
+  function jump(phase: StartPhase) {
+    if (RAIL_PREVIEW) {
+      setPreview(phase === livePhase ? null : phase);
+      return;
+    }
+    if (phase === "signin" || phase === "human") setView(phase);
+  }
+
+  if (shownPhase === "signin")
     return (
-      <>
-        {accessLine}
-        {reviewLine}
+      <StartFrame
+        current={shownPhase}
+        signedIn
+        paymentRequired={paymentRequired}
+        onJump={jump}
+        banners={banners}
+      >
         <SignInStep
           code={codeRead}
           expired={expired}
@@ -287,13 +398,17 @@ function StartSession({
           onRetryCheck={() => void code.refetch()}
         />
         {escape && <EscapeLink />}
-      </>
+      </StartFrame>
     );
-  if (gate === "human")
+  if (shownPhase === "human")
     return (
-      <>
-        {accessLine}
-        {reviewLine}
+      <StartFrame
+        current={shownPhase}
+        signedIn
+        paymentRequired={paymentRequired}
+        onJump={jump}
+        banners={banners}
+      >
         <HumanStep
           onEngage={() => setView("human")}
           onContinue={() => {
@@ -312,33 +427,41 @@ function StartSession({
           returnPath="/start"
         />
         {escape && <EscapeLink />}
-      </>
+      </StartFrame>
     );
 
   // A refusal that means "sign in" never gets here: it is the sign-in step's `expired`.
-  if (!companies && companiesQuery.error)
+  if (shownPhase === "path" && !companies && companiesQuery.error && livePhase === "path")
     return (
-      <div>
-        {accessLine}
-        {reviewLine}
+      <StartFrame
+        current="path"
+        signedIn
+        paymentRequired={paymentRequired}
+        onJump={jump}
+        banners={banners}
+      >
         <Callout tone="warn">{START_COPY.companiesUnreadable}</Callout>
         <StepNav>
           <Button onClick={() => void companiesQuery.refetch()}>{START_COPY.retry}</Button>
         </StepNav>
-      </div>
+      </StartFrame>
     );
   return (
-    <>
-      {accessLine}
-      {reviewLine}
+    <StartFrame
+      current={shownPhase}
+      signedIn
+      paymentRequired={paymentRequired}
+      onJump={jump}
+      banners={banners}
+    >
       <PathChoice
-        cards={cards}
-        initial={preselectedPath(cards, wanted)}
+        cards={legalCards}
+        initial={preselectedPath(legalCards, wanted)}
         facts={pathFacts(config)}
         busy={!companies}
         onContinue={choose}
       />
-    </>
+    </StartFrame>
   );
 }
 
@@ -368,11 +491,11 @@ function FullProductOnly() {
 
 function StartNotice({ sentence, children }: { sentence: string; children: ReactNode }) {
   return (
-    <main className={MAIN}>
-      <Card className="p-6">
+    <main className="fwrap fwrap-plain">
+      <div className="fcard">
         <p className="text-[14px] leading-[1.6] text-ink">{sentence}</p>
-      </Card>
-      <StepNav>{children}</StepNav>
+        <StepNav>{children}</StepNav>
+      </div>
     </main>
   );
 }

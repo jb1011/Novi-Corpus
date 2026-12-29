@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novi Corpus · Set up a company</title>
+<link rel="stylesheet" href="mock.css?v=20261210f">
+<link rel="stylesheet" href="formation.css?v=20261210f">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="in">
+    <a class="brand" href="index.html?v=20261210f"><img src="assets/lockup.svg" alt="Novi Corpus"></a>
+    <span class="badge" style="margin-left:6px">Set up</span><span class="badge" style="letter-spacing:.14em">Mockup</span>
+    <div class="top-actions">
+      <div class="switch" data-switch><button data-theme-set="dark" class="on">Dark</button><button data-theme-set="light">Light</button></div>
+      <a class="btn sm" href="app.html?v=20261210f">Save and exit</a>
+    </div>
+  </div>
+</header>
+
+<main class="fwrap">
+  <div class="rail" id="rail"></div>
+
+  <div class="fgrid" id="mainGrid">
+    <div class="fcard" id="stepCard">
+
+      <!-- you -->
+      <section class="step on" data-key="you">
+        <div class="eyebrow"><span class="bar"></span><span class="stepno">Before we start</span></div>
+        <h1>You answer for this company.</h1>
+        <p class="why">One verified human stands behind it. You sign for the company and can end it at any time.</p>
+
+        <div class="who2">
+          <div class="who-row"><div class="p-av">MB</div><div class="p-body"><b>Martin Barral</b><span>Wallet 0x3f9A…c21E</span></div><span class="pill ok"><i></i>Signed in</span></div>
+          <div class="who-row"><div class="p-av ghost">ID</div><div class="p-body"><b>World ID</b><span>Verified with the Orb</span></div><span class="pill ok"><i></i>Verified</span></div>
+        </div>
+
+        <div class="two-col">
+          <div class="field">
+            <label for="residence">Where do you live?</label>
+            <select class="input" id="residence"><option value="US">United States</option><option value="GB">United Kingdom</option></select>
+            <div class="hint">Only these two are served today.</div>
+          </div>
+          <div class="field">
+            <label for="gEmail">Your email</label>
+            <input class="input" id="gEmail" type="email" placeholder="you@company.com" autocomplete="off">
+            <div class="hint">For the grant notice, with a cancel link.</div>
+          </div>
+        </div>
+
+        <div class="checkline">
+          <span class="cl-dot"></span>
+          <div><b>Identity check</b><span>Required on production. We email you a link; this page waits until the record reads verified.</span></div>
+          <span class="pill ok"><i></i>Verified · demo</span>
+        </div>
+
+        <div class="ffoot"><span></span><button class="btn primary" data-next="company" id="youNext" disabled>Continue</button></div>
+      </section>
+
+      <!-- company -->
+      <section class="step" data-key="company">
+        <div class="eyebrow"><span class="bar"></span><span class="stepno">Step 2</span></div>
+        <h1>Set up the company.</h1>
+        <p class="why">Most owners form one. If you already have a Wyoming company, declare it instead and we check it.</p>
+
+        <div class="opts two" id="modeOpts">
+          <button class="opt on" id="modeNew" type="button"><b>Form a new company</b><span>Novi files it in Wyoming. Paid before filing.</span></button>
+          <button class="opt" id="modeExisting" type="button"><b>Declare a company I own</b><span>Wyoming only. We check it and its control.</span></button>
+        </div>
+
+        <div id="newFields">
+          <div class="field">
+            <label>Three name options</label>
+            <div class="three">
+              <input class="input" id="name1" value="Novi Pilot Seller" autocomplete="off">
+              <input class="input" id="name2" placeholder="Second choice" autocomplete="off">
+              <input class="input" id="name3" placeholder="Third choice" autocomplete="off">
+            </div>
+            <div class="hint">No “LLC” or “DAO LLC” here; the ending is added at filing. The state files the first name it accepts.</div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="purpose">Business purpose <span class="count" id="purposeCount">0/50</span></label>
+              <input class="input" id="purpose" maxlength="50" placeholder="What the company does" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="industry">Industry</label>
+              <select class="input" id="industry">
+                <option>Software</option><option>Marketplaces</option><option>Financial services</option>
+                <option>Logistics</option><option>Research</option><option>Other</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Responsible party</label>
+            <div class="three">
+              <input class="input" id="rpEmail" type="email" placeholder="Email" autocomplete="off">
+              <input class="input" id="rpPhone" placeholder="Phone" autocomplete="off">
+              <input class="input" id="rpCountry" placeholder="Country" value="United States" autocomplete="off">
+            </div>
+            <div class="three" style="margin-top:8px">
+              <input class="input" id="rpAddr" placeholder="Address" autocomplete="off">
+              <input class="input" id="rpCity" placeholder="City" autocomplete="off">
+              <input class="input" id="rpPostal" placeholder="Postal code" autocomplete="off">
+            </div>
+            <div class="hint">Your legal name comes from the identity check; it is never typed here.</div>
+          </div>
+
+          <div class="field" id="ssnField">
+            <label for="ssn">SSN or ITIN <span class="tag">Optional</span></label>
+            <input class="input" id="ssn" placeholder="999-99-9999" autocomplete="off">
+            <div class="hint">Used for the filing only, encrypted, deleted once the filing is accepted.</div>
+          </div>
+
+          <div class="price-line"><b>399 USDC</b> all in, the $100 state fee included. Paid before the filing.</div>
+        </div>
+
+        <div id="exFields" hidden>
+          <div class="field">
+            <label for="exName">Company name</label>
+            <input class="input" id="exName" placeholder="Exactly as filed" autocomplete="off">
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="exFiling">Filing number</label>
+              <input class="input" id="exFiling" placeholder="TEST-2026-001482" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="exTitle">Your title</label>
+              <input class="input" id="exTitle" placeholder="Member" autocomplete="off">
+            </div>
+          </div>
+          <div class="field">
+            <label>Evidence <span class="tag">Optional</span></label>
+            <div class="upload"><span>Existence and control documents, PDF, up to 4 MB each.</span><button class="btn sm" type="button">Choose files</button></div>
+          </div>
+          <div class="note-line">Wyoming only. On testnet the name must contain “test” and the number must start with “TEST-”.</div>
+        </div>
+
+        <div class="ffoot"><button class="btn" data-back="you">Back</button><button class="btn primary" data-next="companyNext" id="companyNext">Continue</button></div>
+      </section>
+
+      <!-- pay & file -->
+      <section class="step" data-key="pay">
+        <div class="eyebrow"><span class="bar"></span><span class="stepno">Step 3</span></div>
+        <div id="payForm">
+          <h1>Pay and file.</h1>
+          <p class="why">One payment of 399 USDC covers the filing and the state fee. The quote stands for 30 minutes.</p>
+          <div class="quote">
+            <div class="q-row"><span>Filing, Wyoming</span><b>399 USDC</b></div>
+            <div class="q-row"><span>State fee, included</span><b>$100</b></div>
+            <div class="q-row"><span>Paid to</span><b>Novi Corpus revenue</b></div>
+            <p class="hint">A refund is possible only if the filing never started. After that the state keeps its fee.</p>
+          </div>
+          <div class="ffoot"><button class="btn" data-back="company">Back</button><button class="btn primary" id="payBtn">Sign and pay</button></div>
+        </div>
+
+        <div id="payWait" hidden>
+          <h1>Filed, waiting on Wyoming.</h1>
+          <p class="why">About five working days. You can close this page; we email you when the state answers.</p>
+          <div class="progress">
+            <div class="pstep done"><span class="pd">✓</span><div><b>Payment settled</b><span>399 USDC</span></div></div>
+            <div class="pstep now" id="f1"><span class="pd">2</span><div><b>Filing in progress</b><span>Sent to the state</span></div></div>
+            <div class="pstep" id="f2"><span class="pd">3</span><div><b>Filed</b><span>Name and filing number recorded</span></div></div>
+          </div>
+          <div class="ffoot"><button class="linkish" id="skipFiling" type="button">Demo: the state has filed</button><button class="btn primary" data-next="auth" id="filedNext" disabled>Continue</button></div>
+        </div>
+      </section>
+
+      <!-- authority -->
+      <section class="step" data-key="auth">
+        <div class="eyebrow"><span class="bar"></span><span class="stepno">Step 4</span></div>
+        <h1>What may the agent do?</h1>
+        <p class="why">This is the authority you give it, and the agreement you adopt. Choose only what you mean.</p>
+
+        <div class="qgroup">
+          <h3>On its own, it may</h3>
+          <div class="chips" id="actChips">
+            <button class="chip-t" data-act="provideServices" type="button">Provide services</button>
+            <button class="chip-t" data-act="acceptEngagement" type="button">Accept engagements</button>
+            <button class="chip-t" data-act="issueInvoice" type="button">Send invoices</button>
+            <button class="chip-t" data-act="receivePayment" type="button">Receive payments</button>
+          </div>
+        </div>
+
+        <div class="qgroup">
+          <h3>Limits for each kind of act</h3>
+          <div class="switch-row" style="border-top:0;padding-top:0">
+            <div><b>Same limits for every kind</b><span class="hint">Applies one pair of amounts to services, engagements and invoices too.</span></div>
+            <label class="toggle"><input type="checkbox" id="spendOn" checked><span></span></label>
+          </div>
+          <div id="spendFields">
+            <div class="two-col">
+              <div class="field">
+                <label for="perAct">Up to, for one act</label>
+                <div class="money"><span>$</span><input id="perAct" type="number" min="1" placeholder="0"></div>
+              </div>
+              <div class="field">
+                <label for="per30">Up to, over 30 days (buying, paying, contractors)</label>
+                <div class="money"><span>$</span><input id="per30" type="number" min="1" placeholder="0"></div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="above">Above the amount</label>
+              <select class="input" id="above">
+                <option value="ask">Only with my signature, each act</option>
+                <option value="never">Not allowed</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="qgroup">
+          <h3>Bigger decisions</h3>
+          <div class="heavy">
+            <div class="h-row"><span>Employ someone</span><select data-heavy="employ"><option value="never">Never</option><option value="sign">Only with my signature</option></select></div>
+            <div class="h-row"><span>Borrow money</span><select data-heavy="borrow"><option value="never">Never</option><option value="sign">Only with my signature</option><option value="alone">Alone, up to</option></select><input class="h-amt" type="number" id="borrowAmt" placeholder="$" hidden></div>
+            <div class="h-row"><span>Guarantee a debt</span><select data-heavy="guarantee"><option value="never">Never</option><option value="sign">Only with my signature</option><option value="alone">Alone, up to</option></select><input class="h-amt" type="number" id="guaranteeAmt" placeholder="$" hidden></div>
+            <div class="h-row"><span>Transfer company property</span><select data-heavy="transferProperty"><option value="never">Never</option><option value="sign">Only with my signature</option></select></div>
+          </div>
+        </div>
+
+        <div class="qgroup">
+          <h3>Who, and until when</h3>
+          <div class="two-col">
+            <div class="field">
+              <label for="who">It may deal with</label>
+              <select class="input" id="who"><option value="legal">Only a party with an active legal body</option><option value="anyone">Anyone</option></select>
+            </div>
+            <div class="field">
+              <label for="ends">Last day</label>
+              <input class="input" id="ends" type="date">
+            </div>
+          </div>
+        </div>
+
+        <div class="agree">
+          <h3>What you are adopting</h3>
+          <ul id="adoptList"><li class="empty">Choose what the agent may do.</li></ul>
+          <details class="readagree"><summary>Read the agreement<span>As it will be recorded</span></summary><pre id="agreeText"></pre></details>
+          <div class="only-owner">
+            <span>Are you the only owner of this company?</span>
+            <div class="chips" id="ownerChips">
+              <button class="chip-t on" data-owner="yes" type="button">Yes, only me</button>
+              <button class="chip-t" data-owner="no" type="button">No, there are others</button>
+            </div>
+            <p class="hint" id="ownerNote">The adoption words state that you are the company’s only member.</p>
+          </div>
+          <button class="btn primary wide" id="signAdopt" disabled>Sign and adopt</button>
+          <p class="hint">Your wallet signs the adoption. Nothing is enforced by the money; every limit is declared.</p>
+        </div>
+
+        <div class="ffoot"><button class="btn" data-back="company">Back</button><span class="foot-note" id="grantNote">Choose at least one thing the agent may do.</span></div>
+      </section>
+
+      <!-- agent -->
+      <section class="step" data-key="agent">
+        <div class="eyebrow"><span class="bar"></span><span class="stepno">Step 5</span></div>
+        <h1>Give the agent its identity and key.</h1>
+        <p class="why">The company acts through this agent. It needs an identity on Arc and a key only it holds.</p>
+
+        <div class="qgroup">
+          <h3>Its identity</h3>
+          <div class="picks" id="idPicks">
+            <button class="pick on" data-id="new" type="button"><div><b>Create an identity</b><span>One transaction from your wallet registers it. It approves nothing.</span></div><span class="pick-go">Chosen</span></button>
+            <button class="pick" data-id="own" type="button"><div><b>This wallet already owns it</b><span>Enter its number. We read the owner on chain.</span></div><span class="pick-go">Choose</span></button>
+            <button class="pick" data-id="other" type="button"><div><b>Another key owns it</b><span>Enter its number. That key signs the link, and you paste it back.</span></div><span class="pick-go">Choose</span></button>
+          </div>
+          <input class="input" id="agId" placeholder="Identity number, for example 897353" hidden>
+          <input class="input" id="agUri" placeholder="Agent URI (https, optional)" hidden>
+        </div>
+
+        <div class="qgroup">
+          <h3>Its key</h3>
+          <p class="why sm">The agent signs and pays with this key. It must not be your wallet, and it cannot be empty.</p>
+          <div class="picks" id="walletPicks">
+            <button class="pick" data-w="own" type="button"><div><b>It already has its own key</b><span>Give its address. It signs a message, then you send one transaction.</span></div><span class="pick-go">Choose</span></button>
+            <button class="pick" data-w="none" type="button"><div><b>It has no key yet</b><span>Create one where the agent runs, then give us its address.</span></div><span class="pick-go">Choose</span></button>
+            <button class="pick" data-w="existing" type="button"><div><b>It uses an existing wallet</b><span>Any wallet already on Arc, whoever provides it. Give its address.</span></div><span class="pick-go">Choose</span></button>
+          </div>
+
+          <div id="walletDetail" hidden>
+            <div class="field">
+              <label for="agAddr">Its address</label>
+              <input class="input" id="agAddr" placeholder="0x…" autocomplete="off">
+            </div>
+            <p class="hint" id="walletHint" hidden></p>
+            <div class="wallet-steps">
+              <button class="btn sm" id="agentSign" type="button">Agent signs the message</button>
+              <span class="ws" id="ws1">Valid five minutes</span>
+              <button class="btn sm" id="ownerTx" type="button" disabled>Send setAgentWallet</button>
+              <span class="ws" id="ws2">One transaction from your wallet</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ffoot"><button class="btn" data-back="auth">Back</button><button class="btn primary" data-next="connect" id="agentNext" disabled>Continue</button></div>
+      </section>
+
+      <!-- connect -->
+      <section class="step" data-key="connect">
+        <div class="eyebrow"><span class="bar"></span><span class="stepno">Step 6</span></div>
+        <h1>Connect the agent to its company.</h1>
+        <p class="why">One signature and one transaction from the identity’s owner. Then lookups find the company.</p>
+
+        <div class="actions2">
+          <div class="act" id="actLink">
+            <div class="a-ico">1</div>
+            <div class="a-body"><b>Sign the link</b><span>The identity’s owner signs one message that links the agent to the company.</span><span class="a-state" id="linkState">Not signed</span></div>
+            <button class="btn sm" id="signLink">Sign</button>
+          </div>
+          <div class="act" id="actCreate">
+            <div class="a-ico">2</div>
+            <div class="a-body"><b>Novi creates the legal body</b><span>On chain, from the signed link. Seconds.</span><span class="a-state" id="createState">Waiting</span></div>
+          </div>
+          <div class="act" id="actPoint">
+            <div class="a-ico">3</div>
+            <div class="a-body"><b>Point the identity at the company</b><span>One transaction from the identity’s owner. Lookups then find the company.</span><span class="a-state" id="pointState">Not sent</span></div>
+            <button class="btn sm" id="pointIdentity" disabled>Send</button>
+          </div>
+        </div>
+
+        <p class="hint">After the pointer, our watcher marks the body linked within about a minute. The link must happen within 24 hours of the draft.</p>
+
+        <div class="ffoot"><button class="btn" data-back="agent">Back</button><button class="btn primary" data-next="done" id="connectNext" disabled>Finish</button></div>
+      </section>
+
+      <!-- done -->
+      <section class="step wide" data-key="done">
+        <div class="done">
+          <div class="tick">✓</div>
+          <h1>Done.</h1>
+          <p class="why center" id="doneSub">The company now stands behind your agent.</p>
+          <div class="done-actions">
+            <a class="btn primary" href="record.html?v=20261210f">Open the public record</a>
+            <a class="btn" href="app.html?v=20261210f">Go to the dashboard</a>
+          </div>
+        </div>
+
+        <div class="filing-box">
+          <div class="fb-head"><b>The company</b><span class="badge ok" id="coBadge">Filed</span></div>
+          <div class="fb-row"><span class="dot"></span><span id="coLine">Formed by Novi Corpus through doola</span><em id="coFileLine">Filing number 2026-001482</em></div>
+          <div class="fb-row" id="coDaoRow"><span class="dot"></span><span>DAO supplement</span><em>Not recorded yet</em></div>
+        </div>
+
+        <div class="filing-box" id="potBox">
+          <div class="fb-head"><b>The pot</b><span class="badge pending" id="potBadge">Not opened</span></div>
+          <div id="potForm">
+            <p class="why sm">A Safe you own, with an allowance the agent draws from. One per legal body. Novi holds no key.</p>
+            <div class="two-col">
+              <div class="field"><label for="potCeil">Ceiling each 30 days</label><div class="money"><span>$</span><input id="potCeil" type="number" min="1"></div></div>
+              <div class="field"><label for="potFund">Put in now (optional)</label><div class="money"><span>$</span><input id="potFund" type="number" min="0"></div></div>
+            </div>
+            <div class="field"><label for="potTopup">Fee money for the agent’s key</label><div class="money"><span>$</span><input id="potTopup" type="number" min="0" max="1" value="1"></div><div class="hint">At most 1 USDC, so its transactions can be sent.</div></div>
+            <label class="declare"><input type="checkbox" id="potDeclare"> I understand the ceiling limits what the agent may take each 30 days.</label>
+            <div class="ffoot" style="padding-top:14px"><button class="linkish" id="skipPot" type="button">Not now</button><button class="btn primary" id="openPot" disabled>Open the pot</button></div>
+          </div>
+          <div id="potDone" hidden>
+            <div class="pot-success"><div class="tick sm">✓</div><div><b>The pot is open.</b><span id="potSummary"></span></div></div>
+            <p class="hint">Lower the ceiling, stop it or take the money back at any time, from the agent’s page.</p>
+          </div>
+        </div>
+      </section>
+
+    </div>
+
+    <aside class="sum" id="summary">
+      <h3>Your setup</h3>
+      <div class="srow"><span>Company</span><b id="sumCompany">Not chosen</b></div>
+      <div class="srow"><span>Authority</span><b id="sumGrant">Not chosen</b></div>
+      <div class="srow"><span>Pot</span><b id="sumPot">Not opened</b></div>
+      <div class="srow"><span>Owner</span><b>You, verified</b></div>
+      <div class="sum-price"><span class="price" id="sumPrice">399 USDC</span><span id="sumFee">all in</span></div>
+      <p class="hint" id="sumNote">Includes the $100 state fee. Paid before the filing; refunded only if the filing never started.</p>
+    </aside>
+  </div>
+</main>
+
+<script src="formation.js?v=20261210f"></script>
+<script src="mock.js?v=20261210f"></script>
+</body>
+</html>

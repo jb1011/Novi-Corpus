@@ -41,10 +41,26 @@ const G = LEGAL_BODY_COPY.agreement.grant;
 /** The colour the screens give a refusal's words. */
 const REFUSED = "text-[#ff8a84]";
 const CONTROL =
-  "rounded-lg border hairline-strong bg-paper-2/80 px-2.5 py-1.5 text-[13px] text-ink disabled:opacity-45";
+  "grant-control rounded-[10px] border hairline-strong bg-paper px-3 py-2 text-[13px] text-ink disabled:opacity-45";
 /** One line of the form, and its name. */
-const LINE = "min-w-0 border-b hairline pb-4 last:border-b-0 last:pb-0";
-const LEGEND = "text-[13.5px] font-medium text-ink";
+const LINE = "grant-line min-w-0 border-b hairline pb-5 last:border-b-0 last:pb-0";
+const LEGEND = "w-full p-0 text-[14px] font-medium leading-[1.4] text-ink";
+const CHOICE =
+  "grant-choice flex w-fit cursor-pointer items-start gap-2.5 text-[13px] leading-[1.45] text-ink";
+const RADIO =
+  "grant-choice grant-radio flex cursor-pointer items-start gap-3 text-[13px] leading-[1.45] text-ink";
+const BOX = "grant-box mt-0.5 h-[18px] w-[18px] shrink-0";
+const RADIO_BOX = "grant-box mt-0.5 h-4 w-4 shrink-0";
+
+/** The first letter of a title, as a heading is written. */
+function titleCase(name: string): string {
+  return name.length === 0 ? name : name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** A choice's words, with a capital first letter. A schema value such as `active_legal_body` stays. */
+function choiceLabel(name: string): string {
+  return name.includes("_") ? name : titleCase(name);
+}
 
 /** A whole number with a comma between groups of three digits, as the server writes amounts in
  *  Schedule A: `1,250,000`. Not `toLocaleString`, whose output depends on the machine. */
@@ -102,7 +118,7 @@ export function GrantFormCard({
     });
 
   return (
-    <Card className="p-6">
+    <Card className="grant-form p-6">
       {elsewhere.length > 0 && (
         <ul className={`mb-5 flex flex-col gap-1 text-[12px] leading-[1.5] ${REFUSED}`}>
           {elsewhere.map((row, i) => (
@@ -112,7 +128,7 @@ export function GrantFormCard({
           ))}
         </ul>
       )}
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-5">
         {ACT_LINES.map(({ key, kind }) => (
           <ActLine
             key={key}
@@ -140,19 +156,20 @@ export function GrantFormCard({
         ))}
 
         <fieldset className={LINE}>
-          <legend className={LEGEND}>{G.counterparties}</legend>
-          <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
+          <LineTitle name={G.counterparties} help={G.help.counterparties} />
+          <div className="grant-choices mt-3 flex flex-col gap-2">
             {COUNTERPARTY_VALUES.map((value) => (
-              <label key={value} className="flex items-center gap-2 text-[13px] text-ink">
+              <label key={value} className={RADIO}>
                 <input
                   type="radio"
+                  className={RADIO_BOX}
                   name={`${id}-counterparties`}
                   value={value}
                   checked={state.counterparties === value}
                   disabled={disabled}
                   onChange={() => onChange({ ...state, counterparties: value })}
                 />
-                {counterpartyName(form, value)}
+                <span>{choiceLabel(counterpartyName(form, value))}</span>
               </label>
             ))}
           </div>
@@ -160,41 +177,45 @@ export function GrantFormCard({
         </fieldset>
 
         <fieldset className={LINE}>
-          <legend className={LEGEND}>{G.end}</legend>
-          <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2">
-            <label className="flex items-center gap-2 text-[13px] text-ink">
+          <LineTitle name={G.end} help={G.help.endsOn} />
+          <div className="grant-choices mt-3 flex flex-col gap-2">
+            <label className={RADIO}>
               <input
                 type="radio"
+                className={RADIO_BOX}
                 name={`${id}-end`}
                 value="none"
                 checked={state.ends === "none"}
                 disabled={disabled}
                 onChange={() => onChange({ ...state, ends: "none" })}
               />
-              {G.untilRevoked}
+              <span>{G.untilRevoked}</span>
             </label>
-            <label className="flex items-center gap-2 text-[13px] text-ink">
+            <div className="grant-choice-stack">
+              <label className={RADIO}>
+                <input
+                  type="radio"
+                  className={RADIO_BOX}
+                  name={`${id}-end`}
+                  value="date"
+                  checked={state.ends === "date"}
+                  disabled={disabled}
+                  onChange={() => onChange({ ...state, ends: "date" })}
+                />
+                <span id={`${id}-end-day`}>{G.untilDay}</span>
+              </label>
               <input
-                type="radio"
-                name={`${id}-end`}
-                value="date"
-                checked={state.ends === "date"}
-                disabled={disabled}
-                onChange={() => onChange({ ...state, ends: "date" })}
+                type="date"
+                className={`${CONTROL} grant-date mt-2 w-full max-w-[12rem]`}
+                aria-labelledby={`${id}-end-day`}
+                aria-describedby={`${id}-end-rule`}
+                value={state.endsOn}
+                disabled={disabled || state.ends !== "date"}
+                onChange={(e) => onChange({ ...state, endsOn: e.target.value })}
               />
-              <span id={`${id}-end-day`}>{G.untilDay}</span>
-            </label>
-            <input
-              type="date"
-              className={CONTROL}
-              aria-labelledby={`${id}-end-day`}
-              aria-describedby={`${id}-end-rule`}
-              value={state.endsOn}
-              disabled={disabled || state.ends !== "date"}
-              onChange={(e) => onChange({ ...state, endsOn: e.target.value })}
-            />
+              <Rule id={`${id}-end-rule`}>{FIXED_RULES.endsOn}</Rule>
+            </div>
           </div>
-          <Rule id={`${id}-end-rule`}>{FIXED_RULES.endsOn}</Rule>
           <Problems rows={problemsAt(problems, "endsOn")} />
         </fieldset>
       </div>
@@ -205,6 +226,77 @@ export function GrantFormCard({
   );
 }
 
+
+/** The title of a line, with an info mark that explains it in plain words on hover or focus. */
+function LineTitle({ name, help }: { name: string; help: string }) {
+  return (
+    <legend className={LEGEND}>
+      <span className="flex items-start gap-1.5">
+        <span className="min-w-0">{titleCase(name)}</span>
+        <InfoHint text={help} />
+      </span>
+    </legend>
+  );
+}
+
+function FieldTitle({
+  htmlFor,
+  name,
+  help,
+}: {
+  htmlFor: string;
+  name: string;
+  help: string;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <label htmlFor={htmlFor} className="text-[12.5px] text-muted">
+        {titleCase(name)}
+      </label>
+      <InfoHint text={help} />
+    </div>
+  );
+}
+
+function InfoHint({ text }: { text: string }) {
+  const tipId = useId();
+  return (
+    <span className="grant-info group relative inline-flex shrink-0">
+      <button
+        type="button"
+        className="mt-[-2px] inline-flex h-6 w-6 items-center justify-center rounded-full text-muted-2 transition-colors hover:bg-paper-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+        aria-label={G.infoAbout}
+        aria-describedby={tipId}
+      >
+        <InfoIcon />
+      </button>
+      <span
+        id={tipId}
+        role="tooltip"
+        className="pointer-events-none absolute top-full right-0 z-20 mt-1.5 hidden w-[min(16rem,calc(100vw-3rem))] rounded-lg border hairline-strong bg-paper px-3 py-2 text-left text-[12px] font-normal leading-[1.5] text-ink shadow-[0_10px_30px_rgba(20,20,20,.12)] group-hover:block group-focus-within:block"
+      >
+        {text}
+      </span>
+    </span>
+  );
+}
+
+function InfoIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden
+    >
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 7.2v4" strokeLinecap="round" />
+      <circle cx="8" cy="5.1" r="0.7" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 
 /** The server's words for a rule that never varies, beside its field. */
 function Rule({ id, children }: { id?: string; children: string }) {
@@ -265,16 +357,14 @@ function Amount({
 }) {
   return (
     <div className="mt-3 flex flex-col">
-      <label htmlFor={id} className="text-[12.5px] text-muted">
-        {label}
-      </label>
+      <FieldTitle htmlFor={id} name={label} help={label === G.per30Days ? G.help.per30Days : G.help.perAct} />
       <input
         id={id}
         type="text"
         inputMode="numeric"
         autoComplete="off"
         spellCheck={false}
-        className={`${CONTROL} mt-1 w-48`}
+        className={`${CONTROL} mt-1.5 w-full max-w-[12rem]`}
         aria-describedby={describedBy}
         value={value}
         disabled={disabled}
@@ -313,17 +403,18 @@ function ActLine({
 
   return (
     <fieldset className={LINE}>
-      <legend className={LEGEND}>{lineName(form, path)}</legend>
+      <LineTitle name={lineName(form, path)} help={G.help[path as keyof typeof G.help]} />
       <LineProblems rows={underName(problems, path, closed)} />
-      <label className="mt-2 flex items-center gap-2 text-[13px] text-ink">
+      <label className={`${CHOICE} mt-3 w-fit`}>
         <input
           type="checkbox"
+          className={BOX}
           checked={line.allowed}
           disabled={disabled}
           aria-describedby={lineKey === "receivePayment" ? `${id}-rule` : undefined}
           onChange={(e) => onChange({ allowed: e.target.checked })}
         />
-        {G.allowed}
+        <span>{G.allowed}</span>
       </label>
       <Problems rows={problemsAt(problems, `${path}.allowed`)} />
       {lineKey === "receivePayment" && <Rule id={`${id}-rule`}>{FIXED_RULES.receivePayment}</Rule>}
@@ -356,12 +447,10 @@ function ActLine({
       )}
       {amounts && (
         <div className="mt-3 flex flex-col">
-          <label htmlFor={`${id}-above`} className="text-[12.5px] text-muted">
-            {G.above}
-          </label>
+          <FieldTitle htmlFor={`${id}-above`} name={G.above} help={G.help.above} />
           <select
             id={`${id}-above`}
-            className={`${CONTROL} mt-1 w-fit`}
+            className={`${CONTROL} grant-select mt-1.5 max-w-full`}
             value={line.above}
             disabled={disabled}
             onChange={(e) =>
@@ -405,13 +494,11 @@ function HeavyLine({
 
   return (
     <fieldset className={LINE}>
-      <legend id={`${id}-name`} className={LEGEND}>
-        {lineName(form, path)}
-      </legend>
+      <LineTitle name={lineName(form, path)} help={G.help[path as keyof typeof G.help]} />
       <LineProblems rows={underName(problems, path, closed)} />
       <select
-        aria-labelledby={`${id}-name`}
-        className={`${CONTROL} mt-2 w-fit`}
+        aria-label={titleCase(lineName(form, path))}
+        className={`${CONTROL} grant-select mt-3 max-w-full`}
         value={line.mode}
         disabled={disabled}
         onChange={(e) => {
@@ -483,10 +570,12 @@ export function previewRefusalOf(e: unknown): PreviewRefusal {
  *
  * The preview is asked by its button alone, with the choices on the form. Schedule A stands only
  * while the form holds the choices it was asked for (by their key, never by an effect), and the
- * order can be placed only then (`orderCanBePlaced`). A change to the form clears the preview's
- * refusal. The order's own problems (`problems`, held by the step with the key of the grant it
- * placed) stand on the card only while the form holds that grant. The panel sends nothing but the
- * preview: the order is the step's (`onPlace`).
+ * order can be placed only then (`orderCanBePlaced`). The order's button appears only after a
+ * preview has come back as a grant, and stays beside the preview so the choices can be read again.
+ * A change to the form clears the preview's refusal and closes the order again. The order's own
+ * problems (`problems`, held by the step with the key of the grant it placed) stand on the card
+ * only while the form holds that grant. The panel sends nothing but the preview: the order is the
+ * step's (`onPlace`).
  */
 export function GrantOrderPanel({
   form,
@@ -509,6 +598,8 @@ export function GrantOrderPanel({
   const [state, setState] = useState<GrantFormState>(emptyGrantFormState);
   // The last preview that came back: the key of the choices it was asked for, and the answer.
   const [previewed, setPreviewed] = useState<{ key: string; answer: unknown } | null>(null);
+  /** True after a preview of some choices came back as a grant. Later edits keep both buttons. */
+  const [reviewed, setReviewed] = useState(false);
   const [refusal, setRefusal] = useState<PreviewRefusal | null>(null);
   const [previewing, setPreviewing] = useState(false);
   // Set and cleared inside the click: a second click before the first settles asks nothing.
@@ -534,6 +625,7 @@ export function GrantOrderPanel({
     try {
       const answer = await preview.mutateAsync(grant);
       setPreviewed({ key, answer });
+      if (previewOnScreen({ key, answer }, key) !== null) setReviewed(true);
     } catch (e) {
       setPreviewed(null);
       if (routeSignIn(e)) return;
@@ -563,21 +655,30 @@ export function GrantOrderPanel({
           {refusal.sentence}
         </Callout>
       )}
-      <div className="mt-6">
-        <Button variant="ghost" onClick={() => void onPreview()} loading={previewing} disabled={busy}>
-          {G.preview}
-        </Button>
-      </div>
       {shown !== null && (
         <Card className="mt-6 p-6">
           <SectionTitle>{G.scheduleAHeading}</SectionTitle>
           <LegalText text={shown.scheduleA} className="mt-4" />
         </Card>
       )}
-      <StepNav>
-        <Button onClick={() => onPlace(grant)} loading={busy} disabled={!canPlace || previewing}>
-          {G.place}
+      {!canPlace && (
+        <p className="mt-6 text-[13px] leading-[1.5] text-muted">{G.previewHint}</p>
+      )}
+      <StepNav className="grant-actions">
+        <Button
+          variant="ghost"
+          className="grant-preview"
+          onClick={() => void onPreview()}
+          loading={previewing}
+          disabled={busy}
+        >
+          {G.preview}
         </Button>
+        {reviewed && (
+          <Button onClick={() => onPlace(grant)} loading={busy} disabled={!canPlace || previewing}>
+            {G.place}
+          </Button>
+        )}
       </StepNav>
     </>
   );

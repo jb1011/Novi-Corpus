@@ -9,10 +9,12 @@ type ConnectionFilter = { mode: "entity"; entityId: string } | { mode: "tenant" 
 export function ActiveConnectionsPanel({
   filter,
   hideHeader = false,
+  look = "app",
 }: {
   filter: ConnectionFilter;
   /** The tenant record supplies its own section header. */
   hideHeader?: boolean;
+  look?: "app" | "dash";
 }) {
   const { data: allKeys = [] } = useApiKeysQuery();
   const revokeKey = useRevokeApiKeyMutation();
@@ -36,6 +38,35 @@ export function ActiveConnectionsPanel({
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to revoke.");
     }
+  }
+
+  if (look === "dash") {
+    return (
+      <div>
+        {keys.length === 0 ? (
+          <p className="quiet">No active connections yet.</p>
+        ) : (
+          <ul className="set-list">
+            {keys.map((k) => (
+              <li key={k.id}>
+                <div>
+                  <CapabilityBadge capability={k.capability} look="dash" />
+                  <b>{mode === "tenant" ? "Tenant wide" : "This agent"}</b>
+                  <span className="mono">{k.id.slice(0, 8)}…</span>
+                </div>
+                <RevokeButton
+                  look="dash"
+                  disabled={revokeKey.isPending}
+                  confirmMessage="Revoking disconnects any agent using this connection. Continue?"
+                  onRevoke={() => void onRevoke(k.id)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        {error ? <p className="note warn">{error}</p> : null}
+      </div>
+    );
   }
 
   return (

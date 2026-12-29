@@ -1,7 +1,7 @@
 /**
  * The done page's grant on record, as the server renders it: what the agent may do in the
- * company's name, in the words of the order's frozen agreement (its Schedule A, as served, every
- * word of it), with one line where the grant was revoked or its last day has passed, and under a
+ * company's name, in the words of the order's frozen agreement (its Schedule A, every word of it,
+ * with a long hex shortened), with one line where the grant was revoked or its last day has passed, and under a
  * grant in force the link to the page where the Guardian signs an act beside the agent. Nothing shows
  * for an order whose agreement takes no grant (today's kind), while the read is out, when it
  * failed, or for an answer that does not read as a grant.
@@ -96,8 +96,13 @@ const SCHEDULE_A = [
   'A made-up closing line, with <angle brackets> & "quotes".',
 ].join("\n");
 
-/** Schedule A's lines as the screen shows them: every word, each list line without its mark. */
-const SHOWN_LINES = SCHEDULE_A.split("\n")
+const FULL_DIGEST = `0x${"5e".repeat(32)}`;
+const SHORT_DIGEST = "0x5e5e…5e5e";
+
+/** Schedule A's lines as the screen shows them: every word, the digest shortened, each list line
+ *  without its mark. */
+const SHOWN_LINES = SCHEDULE_A.replace(FULL_DIGEST, SHORT_DIGEST)
+  .split("\n")
   .filter((line) => line !== "")
   .map((line) => (line.startsWith("- ") ? line.slice(2) : line));
 
@@ -203,10 +208,12 @@ const links = (html: string) =>
   }));
 
 describe("the grant on record", () => {
-  test("in force: the title, then Schedule A with every word, then the link to sign an act beside the agent; read once, for this order", () => {
+  test("in force: the title, then Schedule A with every word and the digest shortened, then the link to sign an act beside the agent; read once, for this order", () => {
     calls.grant = onRecord();
     const html = card();
     expect(textLines(html)).toEqual([D.grant.title, ...SHOWN_LINES, D.grant.signAct]);
+    expect(textLines(html).join("\n")).toContain(SHORT_DIGEST);
+    expect(textLines(html).join("\n")).not.toContain(FULL_DIGEST);
     expect(links(html)).toEqual([{ words: D.grant.signAct, href: SIGN_ACT }]);
     // The list is a list: one item per line, and no line keeps its mark.
     expect(html.match(/<li\b/g)).toHaveLength(2);

@@ -182,25 +182,25 @@ const PENDING: PointerChecks = { factoryPointer: null, ownerOf: null, ownerAtCre
 // ---------------------------------------------------------------------------------------------
 
 describe("pointerSentence", () => {
-  test("on sandbox: identity, body and Arc testnet, the only transaction, approving nothing", () => {
+  test("on sandbox: identity, body and Arc testnet, the only transaction", () => {
     expect(pointerSentence(INTENT, "sandbox")).toBe(
-      `Your wallet will write a pointer from identity 897126 to body ${LIVE_BODY} on Arc testnet; this is the only transaction, and it approves nothing.`,
+      `Your wallet will write a pointer from identity 897126 to body ${LIVE_BODY} on Arc testnet; this is the only transaction.`,
     );
   });
 
   test("on production: the same sentence on Arc", () => {
     expect(pointerSentence(INTENT, "production")).toBe(
-      `Your wallet will write a pointer from identity 897126 to body ${LIVE_BODY} on Arc; this is the only transaction, and it approves nothing.`,
+      `Your wallet will write a pointer from identity 897126 to body ${LIVE_BODY} on Arc; this is the only transaction.`,
     );
   });
 
   test.each(["sandbox", "production"] as const)(
-    "on %s it names the identity, the body and says it approves nothing",
+    "on %s it names the identity and the body",
     (environment) => {
       const s = pointerSentence(INTENT, environment);
       expect(s).toContain("identity 897126");
       expect(s).toContain(LIVE_BODY);
-      expect(s).toContain("approves nothing");
+      expect(s).not.toContain("approves nothing");
       expect(s).not.toMatch(/\{[a-zA-Z]+\}/);
     },
   );

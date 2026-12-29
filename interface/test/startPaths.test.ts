@@ -327,6 +327,9 @@ describe("the choice screen's words", () => {
   test("no sentence says our agents", () => {
     for (const s of ALL_START_COPY) expect(s.toLowerCase()).not.toContain("our agents");
   });
+  test("no sentence says treasury", () => {
+    for (const s of ALL_START_COPY) expect(s.toLowerCase()).not.toContain("treasury");
+  });
   test("testnet says there is no payment on both legal-body cards", () => {
     expect(START_COPY.cards.form.noPayment).toBe("No payment on testnet");
     expect(START_COPY.cards.declare.noPayment).toBe("No payment on testnet");
