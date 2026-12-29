@@ -455,9 +455,23 @@ describe("verifyGrantChange", () => {
       expect(await verify(toDigest, String(NOW), signature)).toEqual({
         message,
         digest: grantChangeDigest(CHAIN_ID, FACTORY, message),
+        signer: { kind: "key", key: guardian.address },
       });
     },
   );
+
+  test("a good signature comes back with its signer: a key's, the address that signed", async () => {
+    for (const toDigest of [v2.digest, null]) {
+      const signature = await signedBy(guardian, messageOf(toDigest, BigInt(NOW)));
+      const { signer } = await verify(toDigest, String(NOW), signature);
+      expect(signer, String(toDigest)).toEqual({ kind: "key", key: guardian.address });
+      // Read from the signature, not from the subject: one that names the Guardian in lower case
+      // makes the same digest, and the signer is still the address the recovery answers.
+      const subject = subjectOf({ guardian: guardian.address.toLowerCase() as Address });
+      const found = await verify(toDigest, String(NOW), signature, { subject });
+      expect(found.signer, String(toDigest)).toEqual({ kind: "key", key: guardian.address });
+    }
+  });
 
   test("the time window is the adoption's: from the greatest age before the clock to 60 seconds after it", async () => {
     expect(GRANT_CHANGE_MAX_AHEAD_SECONDS).toBe(ADOPTION_MAX_AHEAD_SECONDS);
@@ -598,6 +612,7 @@ describe("verifyGrantChange", () => {
       expect(await verify(toDigest, String(NOW), own, { subject }), String(toDigest)).toEqual({
         message,
         digest: grantChangeDigest(CHAIN_ID, FACTORY, message),
+        signer: { kind: "key", key: stranger.address },
       });
       // Signed by any other key it is not valid, the account's own wallet included.
       for (const other of [guardian, privateKeyToAccount(generatePrivateKey())]) {

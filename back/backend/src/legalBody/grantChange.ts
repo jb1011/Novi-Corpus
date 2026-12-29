@@ -323,7 +323,9 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
  *  - `grant_change_not_valid` (400): the signature is not 65 bytes of hex (`ECDSA_SIGNATURE`), does
  *    not recover, or recovers, over the digest, to another address than the subject's Guardian
  *    (compared in lower case).
- * Answers the message the signature covers, and its digest: what the change's row stores.
+ * Answers the message the signature covers, its digest, and the signer this check found, a key's:
+ * the address recovered from the signature, never the one the message names. The change's row
+ * stores all three.
  */
 export async function verifyGrantChange(input: {
   chainId: number;
@@ -335,7 +337,12 @@ export async function verifyGrantChange(input: {
   signature: Hex;
   nowSec: number;
   maxAgeSec: number;
-}): Promise<{ message: GrantChangeMessage; digest: Hex }> {
+}): Promise<{
+  message: GrantChangeMessage;
+  digest: Hex;
+  /** A `GuardianSigner`, the type the row holds it as. */
+  signer: CharterGrantChangeRow["signer"];
+}> {
   const { subject } = input;
   if (typeof input.issuedAt !== "string" || !CANONICAL_DECIMAL.test(input.issuedAt))
     throw refusal("grant_change_not_valid", 400);
@@ -355,16 +362,16 @@ export async function verifyGrantChange(input: {
       ? buildGrantRevocationMessage({ ...subject, issuedAt })
       : buildGrantNarrowingMessage({ ...subject, toDigest: input.toDigest, issuedAt });
   const digest = grantChangeDigest(input.chainId, input.factory, message);
-  let signer: Address;
+  let recovered: Address;
   try {
-    signer = await recoverAddress({ hash: digest, signature });
+    recovered = await recoverAddress({ hash: digest, signature });
   } catch {
     // An r or s out of range, or a v that is no recovery bit.
     throw refusal("grant_change_not_valid", 400);
   }
-  if (signer.toLowerCase() !== subject.guardian.toLowerCase())
+  if (recovered.toLowerCase() !== subject.guardian.toLowerCase())
     throw refusal("grant_change_not_valid", 400);
-  return { message, digest };
+  return { message, digest, signer: { kind: "key", key: recovered } };
 }
 
 /**

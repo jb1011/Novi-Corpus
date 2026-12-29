@@ -774,7 +774,7 @@ function storedAdoption(
  *    beside a new one marks the presence check used and writes the note of the steps.
  * The row holds the words, the factory's five fields (the agent, its key, the version, its
  * implementation and the order's amendment delay, as the message signed them), the digest and the
- * signature in the one form the factory's check takes, with its signer, the guardian's own key; the
+ * signature in the one form the factory's check takes, with the signer the check found; the
  * version of the Guardian's notice where it was asked, and null where it was not, whatever was
  * posted.
  */
@@ -824,7 +824,7 @@ export async function adoptAgreement(
     implementation: facts.implementation,
     issuedAt: BigInt(issuedAt),
   });
-  const { digest, signature } = await verifyFactoryAdoption({
+  const { digest, signature, signer } = await verifyFactoryAdoption({
     chainId: deps.deployment.chainId,
     factory: deps.deployment.factory,
     message,
@@ -839,8 +839,8 @@ export async function adoptAgreement(
     textId: frozen.textId,
     textVersion: frozen.textVersion,
     guardian: message.guardian,
-    // The check above recovered the signer from the signature, and it is the guardian.
-    signer: { kind: "key", key: message.guardian },
+    // The signer the check above found in the signature, never the guardian the message names.
+    signer,
     // Inside the window checked above, so a safe integer of unix seconds.
     issuedAt: Number(message.issuedAt),
     signature,

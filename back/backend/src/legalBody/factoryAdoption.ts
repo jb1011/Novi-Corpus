@@ -1,4 +1,5 @@
 import { type Address, type Hex, getAddress, hashTypedData, recoverAddress } from "viem";
+import type { GuardianSigner } from "../persistence/guardianSigner";
 import {
   ECDSA_SIGNATURE,
   MAX_ADOPTION_STATEMENT_BYTES,
@@ -213,7 +214,9 @@ export function factoryAdoptionDigest(
  * Reads no chain. Answers the digest the signature covers, and the signature in the one form the
  * factory's ECDSA check takes (`canonicalLinkSignature`: 65 bytes, `v` of 27 or 28, low `s`), in
  * lower case: the same key's signature over the same digest, so a `v` of 0 or 1 or a high `s` that
- * a wallet produced is never sent to a factory that would refuse it.
+ * a wallet produced is never sent to a factory that would refuse it. It answers the signer it found
+ * too, a key's: the address recovered from the signature, never the one the message names, so the
+ * signer a row stores is the key that signed.
  */
 export async function verifyFactoryAdoption(input: {
   chainId: number;
@@ -223,7 +226,7 @@ export async function verifyFactoryAdoption(input: {
   nowSec: number;
   maxAgeSeconds: number;
   notBeforeSec: number;
-}): Promise<{ digest: Hex; signature: Hex }> {
+}): Promise<{ digest: Hex; signature: Hex; signer: GuardianSigner }> {
   const { message } = input;
   const now = BigInt(input.nowSec);
   if (
@@ -238,15 +241,19 @@ export async function verifyFactoryAdoption(input: {
   const signature = given as Hex;
 
   const digest = factoryAdoptionDigest(input.chainId, input.factory, message);
-  let signer: Address;
+  let recovered: Address;
   try {
-    signer = await recoverAddress({ hash: digest, signature });
+    recovered = await recoverAddress({ hash: digest, signature });
   } catch {
     // An r or s out of range, or a v that is no recovery bit.
     throw refusal("adoption_not_valid", 400);
   }
-  if (signer.toLowerCase() !== message.guardian.toLowerCase())
+  if (recovered.toLowerCase() !== message.guardian.toLowerCase())
     throw refusal("adoption_not_valid", 400);
   const canonical = await canonicalLinkSignature({ digest, owner: message.guardian, signature });
-  return { digest, signature: canonical.toLowerCase() as Hex };
+  return {
+    digest,
+    signature: canonical.toLowerCase() as Hex,
+    signer: { kind: "key", key: recovered },
+  };
 }

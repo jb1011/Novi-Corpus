@@ -10,6 +10,7 @@ import {
   GrantChangeConflict,
   type GrantChangeKind,
 } from "../persistence/charterGrantChangeRepository";
+import type { GuardianSigner } from "../persistence/guardianSigner";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
 import { readVerifiedAgreement } from "./agreement";
 import {
@@ -463,7 +464,8 @@ async function signedForAnEarlierVersion(
  * Step 7, the signature: `verifyGrantChange` over the message rebuilt from the grant's latest
  * version, on this deployment's chain and factory and within its `adoptionMaxAgeSeconds`. A
  * signature that is not valid over it, but is the Guardian's over the same kind of message for an
- * earlier version, is 409 `grant_changed_meanwhile`. Answers the message and its digest.
+ * earlier version, is 409 `grant_changed_meanwhile`. Answers the message, its digest and the signer
+ * the check found.
  */
 async function verifiedChange(
   deps: LegalBodyOrderDeps,
@@ -472,7 +474,7 @@ async function verifiedChange(
   input: PostedChange,
   toDigestAt: ((version: number) => Hex) | null,
   nowSec: number,
-): Promise<{ message: GrantChangeMessage; digest: Hex }> {
+): Promise<{ message: GrantChangeMessage; digest: Hex; signer: GuardianSigner }> {
   try {
     return await verifyGrantChange({
       chainId: deps.deployment.chainId,
@@ -508,12 +510,13 @@ function writeTime(deps: LegalBodyOrderDeps): number {
   return Math.floor((deps.now ?? Date.now)() / 1000);
 }
 
-/** The Guardian's signed act, as the repository writes it, written at `changedAt`: a key's, whose
- *  signature `verifiedChange` found to be the Guardian's own. */
+/** The Guardian's signed act, as the repository writes it, written at `changedAt`. `signer` is the
+ *  one `verifiedChange` found in the signature, never the Guardian the message names. */
 function actOf(
   message: GrantChangeMessage,
   digest: Hex,
   signature: Hex,
+  signer: GuardianSigner,
   changedAt: number,
 ): GrantChangeAct {
   return {
@@ -521,7 +524,7 @@ function actOf(
     fromVersion: message.fromVersion,
     fromDigest: message.fromDigest,
     guardian: message.guardian,
-    signer: { kind: "key", key: message.guardian },
+    signer,
     // Inside the window checked, so a safe integer of unix seconds.
     issuedAt: Number(message.issuedAt),
     signature,
@@ -606,9 +609,16 @@ export async function narrowGrant(
   const choices = grant.value.choices;
   const toDigestAt = (version: number) =>
     buildGrant(choices, { number: grant.value.number, version }).digest;
-  const { message, digest } = await verifiedChange(deps, body, stored, input, toDigestAt, nowSec);
+  const { message, digest, signer } = await verifiedChange(
+    deps,
+    body,
+    stored,
+    input,
+    toDigestAt,
+    nowSec,
+  );
   // From here to the write nothing waits: the time read is the second the change is written.
-  const act = actOf(message, digest, input.signature as Hex, writeTime(deps));
+  const act = actOf(message, digest, input.signature as Hex, signer, writeTime(deps));
   const { answer, wrote } = written(
     deps,
     body.legalBodyId,
@@ -659,9 +669,9 @@ export async function revokeGrant(
   const applied = appliedChange(deps, body, stored, "revoked", input);
   if (applied !== null) return { revokedAt: applied.change.changedAt };
   assertNotRevoked(stored);
-  const { message, digest } = await verifiedChange(deps, body, stored, input, null, nowSec);
+  const { message, digest, signer } = await verifiedChange(deps, body, stored, input, null, nowSec);
   // From here to the write nothing waits: the time read is the second the change is written.
-  const act = actOf(message, digest, input.signature as Hex, writeTime(deps));
+  const act = actOf(message, digest, input.signature as Hex, signer, writeTime(deps));
   const { answer, wrote } = written(
     deps,
     body.legalBodyId,

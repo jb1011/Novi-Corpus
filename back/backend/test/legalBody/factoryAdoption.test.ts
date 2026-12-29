@@ -365,6 +365,7 @@ describe("the wire form", () => {
     await expect(verify(m, await signed(m))).resolves.toEqual({
       digest,
       signature: expect.any(String),
+      signer: { kind: "key", key: guardian.address },
     });
   });
 });
@@ -376,6 +377,21 @@ describe("verifyFactoryAdoption", () => {
     expect(await verify(m, signature)).toEqual({
       digest: factoryAdoptionDigest(CHAIN_ID, FACTORY, m),
       signature: signature.toLowerCase(),
+      signer: { kind: "key", key: guardian.address },
+    });
+  });
+
+  test("a good signature comes back with its signer: a key's, the address that signed", async () => {
+    const m = message();
+    const { signer } = await verify(m, await signed(m));
+    expect(signer).toEqual({ kind: "key", key: guardian.address });
+    // Read from the signature, not from the message: one that names the guardian in lower case
+    // hashes to the same digest, and the signer is still the address the recovery answers.
+    const named = { ...m, guardian: m.guardian.toLowerCase() as Address };
+    expect(named.guardian).not.toBe(guardian.address);
+    expect((await verify(named, await signed(m))).signer).toEqual({
+      kind: "key",
+      key: guardian.address,
     });
   });
 
@@ -498,6 +514,7 @@ describe("verifyFactoryAdoption", () => {
       expect(await verify(m, given), given).toEqual({
         digest: factoryAdoptionDigest(CHAIN_ID, FACTORY, m),
         signature: signature.toLowerCase(),
+        signer: { kind: "key", key: guardian.address },
       });
   });
 });
