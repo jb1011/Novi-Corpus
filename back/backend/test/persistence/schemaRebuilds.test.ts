@@ -4,9 +4,10 @@
  *
  *  - `legal_bodies`, schema version 3: the account id of either form, and a guardian, an address,
  *    apart from it. A database at version 2 with rows takes the written migration from version 2.
- *  - `agreement_adoptions` and `charter_grant_changes`: a signature of 65 to 2,048 bytes, with the
- *    kind of signer beside it (`key` or `contract`) and, for a contract, the block it was checked
- *    at. Every row written before is a key's.
+ *  - `agreement_adoptions` and `charter_grant_changes`: a signature of 65 to 65,536 bytes, with the
+ *    kind of signer beside it (`key` or `contract`), the single key that signed and, for a
+ *    contract, the block it was checked at. Every row written before is a key's, signed by its
+ *    guardian.
  *  - `pot_declarations`: the Guardian Wallet a declared note was made for, filled in for an old
  *    note from its order.
  *  - `grant_presence_checks`: the account id of either form.
@@ -25,6 +26,7 @@ import { getAddress } from "viem";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { newAccountId } from "../../src/accounts/accountId";
 import { migrate, normalizeSchemaSql, openDatabase } from "../../src/persistence/db";
+import { ZERO_ADDRESS } from "../../src/persistence/legalBodyInput";
 import {
   BOX_SHAPE,
   EARLIER_SHAPES,
@@ -215,9 +217,9 @@ describe.each(EARLIER_SHAPES)("3.1 the shape at %s, seeded, after migrate", (sha
         const after = rowsOf(db, table);
         expect(over(table, after), table).toEqual(before[table]);
         expect(
-          after.map((r) => [r.signer_kind, r.signature_checked_block]),
+          after.map((r) => [r.signer_kind, r.signature_checked_block, r.signer_key]),
           table,
-        ).toEqual(after.map(() => ["'key'", "NULL"]));
+        ).toEqual(after.map((r) => ["'key'", "NULL", (r.guardian as string).toLowerCase()]));
       }
       expect(rowsOf(db, "tenant_first_seen")).toEqual(
         (before.tenant_first_seen ?? []).map(({ address, ...rest }) => ({
@@ -393,12 +395,18 @@ describe("on a fresh database", () => {
       signature: string;
       kind?: string;
       block?: unknown;
+      signer?: string;
     }
+    /** The guardian of every row here, and the single owner of a contract account, as a signer is
+     *  stored: in lower case. */
+    const GUARDIAN = TENANT.toLowerCase();
+    const OWNER = OTHER_WALLET.toLowerCase();
     /** An adoption of a new legal body, by plain SQL: nothing in `src` writes a contract's. */
     const adopt = (s: Signed) => {
       const extra = {
         ...(s.kind === undefined ? {} : { signer_kind: s.kind }),
         ...(s.block === undefined ? {} : { signature_checked_block: s.block }),
+        ...(s.signer === undefined ? {} : { signer_key: s.signer }),
       };
       const columns = ["signature", ...Object.keys(extra)];
       db.prepare(
@@ -428,6 +436,7 @@ describe("on a fresh database", () => {
       const extra = {
         ...(s.kind === undefined ? {} : { signer_kind: s.kind }),
         ...(s.block === undefined ? {} : { signature_checked_block: s.block }),
+        ...(s.signer === undefined ? {} : { signer_key: s.signer }),
       };
       const columns = ["signature", ...Object.keys(extra)];
       db.prepare(
@@ -448,49 +457,122 @@ describe("on a fresh database", () => {
       });
     };
 
-    const CASES: [label: string, row: Signed, accepted: boolean][] = [
-      ["a key's 65 bytes, its kind left to the default", { signature: hexBytes(65) }, true],
+    const REFUSED = /CHECK constraint failed/;
+    /** Each row, and the error it must raise, or null for a row the table takes. */
+    const CASES: [label: string, row: Signed, refusal: RegExp | null][] = [
       [
-        "a key's 65 bytes, its kind named",
-        { signature: hexBytes(65), kind: "key", block: null },
-        true,
+        "no kind",
+        { signature: hexBytes(65), signer: GUARDIAN },
+        /NOT NULL constraint failed: \w+\.signer_kind/,
       ],
-      ["a key's 66 bytes", { signature: hexBytes(66), kind: "key" }, false],
-      ["a contract's with no block", { signature: hexBytes(65), kind: "contract" }, false],
-      ["a key's with a block", { signature: hexBytes(65), kind: "key", block: 1 }, false],
-      ["65,537 bytes", { signature: hexBytes(65_537), kind: "contract", block: 7 }, false],
+      [
+        "no signer",
+        { signature: hexBytes(65), kind: "key" },
+        /NOT NULL constraint failed: \w+\.signer_key/,
+      ],
+      [
+        "a key's 65 bytes, its block left out",
+        { signature: hexBytes(65), kind: "key", signer: GUARDIAN },
+        null,
+      ],
+      [
+        "a key's 65 bytes, its block null",
+        { signature: hexBytes(65), kind: "key", block: null, signer: GUARDIAN },
+        null,
+      ],
+      [
+        "a key's signed by another address",
+        { signature: hexBytes(65), kind: "key", signer: OWNER },
+        REFUSED,
+      ],
+      [
+        "a contract's signed by the guardian itself",
+        { signature: hexBytes(65), kind: "contract", block: 7, signer: GUARDIAN },
+        REFUSED,
+      ],
+      [
+        "a signer in upper case",
+        { signature: hexBytes(65), kind: "contract", block: 7, signer: `0x${"AB".repeat(20)}` },
+        REFUSED,
+      ],
+      [
+        "the zero address as signer",
+        { signature: hexBytes(65), kind: "contract", block: 7, signer: ZERO_ADDRESS },
+        REFUSED,
+      ],
+      [
+        "a signer that is no address",
+        { signature: hexBytes(65), kind: "contract", block: 7, signer: "0x01" },
+        REFUSED,
+      ],
+      ["a key's 66 bytes", { signature: hexBytes(66), kind: "key", signer: GUARDIAN }, REFUSED],
+      [
+        "a contract's with no block",
+        { signature: hexBytes(65), kind: "contract", signer: OWNER },
+        REFUSED,
+      ],
+      [
+        "a key's with a block",
+        { signature: hexBytes(65), kind: "key", block: 1, signer: GUARDIAN },
+        REFUSED,
+      ],
+      [
+        "65,537 bytes",
+        { signature: hexBytes(65_537), kind: "contract", block: 7, signer: OWNER },
+        REFUSED,
+      ],
       [
         "an odd number of hex digits",
-        { signature: `${hexBytes(65)}a`, kind: "contract", block: 7 },
-        false,
+        { signature: `${hexBytes(65)}a`, kind: "contract", block: 7, signer: OWNER },
+        REFUSED,
       ],
       [
         "upper-case hex, a contract's",
-        { signature: `0x${"5A".repeat(65)}`, kind: "contract", block: 7 },
-        false,
+        { signature: `0x${"5A".repeat(65)}`, kind: "contract", block: 7, signer: OWNER },
+        REFUSED,
       ],
-      ["upper-case hex, a key's", { signature: `0x${"5A".repeat(65)}` }, false],
-      ["64 bytes", { signature: hexBytes(64), kind: "contract", block: 7 }, false],
-      ["a block of 0", { signature: hexBytes(65), kind: "contract", block: 0 }, false],
+      [
+        "upper-case hex, a key's",
+        { signature: `0x${"5A".repeat(65)}`, kind: "key", signer: GUARDIAN },
+        REFUSED,
+      ],
+      ["64 bytes", { signature: hexBytes(64), kind: "contract", block: 7, signer: OWNER }, REFUSED],
+      [
+        "a block of 0",
+        { signature: hexBytes(65), kind: "contract", block: 0, signer: OWNER },
+        REFUSED,
+      ],
       // The column's INTEGER affinity stores the text "7" as the integer 7: only a value no
       // integer can be made of reaches the CHECK as something else.
-      ["a block as text", { signature: hexBytes(65), kind: "contract", block: "seven" }, false],
+      [
+        "a block as text",
+        { signature: hexBytes(65), kind: "contract", block: "seven", signer: OWNER },
+        REFUSED,
+      ],
       [
         "a block that is not whole",
-        { signature: hexBytes(65), kind: "contract", block: 7.5 },
-        false,
+        { signature: hexBytes(65), kind: "contract", block: 7.5, signer: OWNER },
+        REFUSED,
       ],
-      ["a block below 0", { signature: hexBytes(65), kind: "contract", block: -1 }, false],
-      ["another kind of signer", { signature: hexBytes(65), kind: "passkey", block: 7 }, false],
+      [
+        "a block below 0",
+        { signature: hexBytes(65), kind: "contract", block: -1, signer: OWNER },
+        REFUSED,
+      ],
+      [
+        "another kind of signer",
+        { signature: hexBytes(65), kind: "passkey", block: 7, signer: OWNER },
+        REFUSED,
+      ],
       [
         "a contract's 65 bytes with its block",
-        { signature: hexBytes(65), kind: "contract", block: 7 },
-        true,
+        { signature: hexBytes(65), kind: "contract", block: 7, signer: OWNER },
+        null,
       ],
       [
         "a contract's 65,536 bytes with its block",
-        { signature: hexBytes(65_536), kind: "contract", block: 7 },
-        true,
+        { signature: hexBytes(65_536), kind: "contract", block: 7, signer: OWNER },
+        null,
       ],
     ];
 
@@ -503,27 +585,27 @@ describe("on a fresh database", () => {
         grants = 0;
         grantBody = "";
         try {
-          for (const [label, row, accepted] of CASES) {
+          for (const [label, row, refusal] of CASES) {
             const n = countOf(db, table);
-            if (accepted) {
+            if (refusal === null) {
               expect(() => write(row), label).not.toThrow();
               expect(countOf(db, table), label).toBe(n + 1);
             } else {
-              expect(() => write(row), label).toThrow(/CHECK constraint failed/);
+              expect(() => write(row), label).toThrow(refusal);
               expect(countOf(db, table), label).toBe(n);
             }
           }
           expect(
             db
               .prepare(
-                `SELECT signer_kind, signature_checked_block, length(signature) AS n FROM ${table}`,
+                `SELECT signer_kind, signature_checked_block, signer_key, length(signature) AS n FROM ${table}`,
               )
               .all(),
           ).toEqual([
-            { signer_kind: "key", signature_checked_block: null, n: 132 },
-            { signer_kind: "key", signature_checked_block: null, n: 132 },
-            { signer_kind: "contract", signature_checked_block: 7, n: 132 },
-            { signer_kind: "contract", signature_checked_block: 7, n: 131_074 },
+            { signer_kind: "key", signature_checked_block: null, signer_key: GUARDIAN, n: 132 },
+            { signer_kind: "key", signature_checked_block: null, signer_key: GUARDIAN, n: 132 },
+            { signer_kind: "contract", signature_checked_block: 7, signer_key: OWNER, n: 132 },
+            { signer_kind: "contract", signature_checked_block: 7, signer_key: OWNER, n: 131_074 },
           ]);
         } finally {
           stop();

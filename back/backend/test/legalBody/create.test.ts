@@ -878,6 +878,7 @@ describe("adoptionOfRow", () => {
       textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
       textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
       guardian: tenant,
+      signer: { kind: "key", key: tenant },
       issuedAt: Number(LINK_HEAD.timestamp),
       signature: PLACEHOLDER_ADOPTION_SIGNATURE,
       digest: H("d"),

@@ -72,6 +72,7 @@ import {
 } from "../../src/persistence/db";
 import type { GrantPresenceCheck } from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
+import type { GuardianSigner } from "../../src/persistence/guardianSigner";
 import {
   type AgreementAdoption,
   type NewAgreementAdoption,
@@ -152,6 +153,33 @@ const columnsOf = (handle: Database.Database) =>
   (handle.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).map(
     (c) => c.name,
   );
+
+/** The guardian as a row names it for its signer: in lower case. */
+const GUARDIAN_KEY = guardian.address.toLowerCase() as Address;
+/** The signer of an adoption the guardian's own key signed. */
+const SIGNED_BY_THE_GUARDIAN: GuardianSigner = { kind: "key", key: guardian.address };
+
+/** The signer's columns an insert by hand names, and their values: a key's row, signed by its
+ *  guardian. Both empty on a table made before the columns. */
+const signerIn = (handle: Database.Database): { columns: string; values: string } =>
+  columnsOf(handle).includes("signer_key")
+    ? { columns: ", signer_kind, signer_key", values: `, 'key', '${GUARDIAN_KEY}'` }
+    : { columns: "", values: "" };
+
+/** The repository over a table of an older shape, after what the rebuild gives such a table: the
+ *  signer's three columns, every row a key's, signed by its guardian. */
+function repositoryOver(old: Database.Database): SqliteLegalBodyAdoptionRepository {
+  const held = columnsOf(old);
+  for (const [name, definition] of [
+    ["signer_kind", "TEXT NOT NULL DEFAULT 'key'"],
+    ["signature_checked_block", "INTEGER"],
+    ["signer_key", "TEXT"],
+  ] as const)
+    if (!held.includes(name))
+      old.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${name} ${definition}`);
+  old.exec("UPDATE agreement_adoptions SET signer_key = lower(guardian) WHERE signer_key IS NULL");
+  return new SqliteLegalBodyAdoptionRepository(old);
+}
 
 let db: Database.Database;
 let s: LegalBodyStores;
@@ -1158,6 +1186,19 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     expect(chainReads()).toBe(0);
   });
 
+  test("the acting door names the signer it checked: the adoption reads back as a key's, signed by its guardian", async () => {
+    const row = charterOrder();
+    await adoptAgreement(
+      doors(),
+      acct(guardian.address),
+      row.legalBodyId,
+      await postedFor(factoryFormOf(row)),
+    );
+    const stored = s.adoptions.find(row.legalBodyId);
+    expect(stored?.guardian).toBe(getAddress(guardian.address));
+    expect(stored?.signer).toEqual({ kind: "key", key: GUARDIAN_KEY });
+  });
+
   test("an order already adopted is answered its stored time by the acting door before anything is read: no agentId, no time, no signature, no chain", async () => {
     const row = charterOrder();
     const adoptedAt = adoptFor(s, row, clock);
@@ -1234,6 +1275,7 @@ describe("the stored adoption is written once", () => {
       textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
       textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
       guardian: guardian.address,
+      signer: SIGNED_BY_THE_GUARDIAN,
       issuedAt: NOW,
       signature: PLACEHOLDER_ADOPTION_SIGNATURE,
       digest: `0x${"d".repeat(64)}` as Hex,
@@ -1273,9 +1315,9 @@ describe("the stored adoption is written once", () => {
     expect(() =>
       db
         .prepare(
-          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'key', NULL)",
+          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'key', NULL, ?)",
         )
-        .run(draft().legalBodyId, H("a"), guardian.address, H("b")),
+        .run(draft().legalBodyId, H("a"), guardian.address, H("b"), GUARDIAN_KEY),
     ).toThrow(/CHECK/);
   });
 });
@@ -1391,6 +1433,7 @@ describe("the adoption in words", () => {
         textId: message.textId,
         textVersion: message.textVersion,
         guardian: message.guardian,
+        signer: { kind: "key", key: message.guardian },
         issuedAt: nowSec,
         signature: signature.toLowerCase() as Hex,
         digest,
@@ -1681,6 +1724,7 @@ describe("the adoption in words", () => {
       textId,
       textVersion,
       guardian: message.guardian,
+      signer: { kind: "key", key: message.guardian },
       issuedAt: NOW,
       signature,
       digest: factoryAdoptionDigest(row.chainId, row.factory, message),
@@ -1831,7 +1875,7 @@ describe("the adoption in words", () => {
         old.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]
       ).map((c) => c.name);
       expect(columns.filter((name) => name === "statement")).toEqual(["statement"]);
-      expect(new SqliteLegalBodyAdoptionRepository(old).find("lb_before")?.statement).toBeNull();
+      expect(repositoryOver(old).find("lb_before")?.statement).toBeNull();
 
       const insertWords = old.prepare(
         `INSERT INTO agreement_adoptions
@@ -1882,13 +1926,13 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       .prepare(
         `INSERT INTO agreement_adoptions
            (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
-            digest, adopted_at, guardian_notice_version)
-         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+            digest, adopted_at, guardian_notice_version${signerIn(handle).columns})
+         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?${signerIn(handle).values})`,
       )
       .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, version);
 
-  test("a database made fresh holds the column after the words, and the factory's five after it, in their order, then the signer's two", () => {
-    expect(columnsOf(db).slice(-9)).toEqual([
+  test("a database made fresh holds the column after the words, and the factory's five after it, in their order, then the signer's three", () => {
+    expect(columnsOf(db).slice(-10)).toEqual([
       "statement",
       "guardian_notice_version",
       "agent_id",
@@ -1898,6 +1942,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       "amendment_delay",
       "signer_kind",
       "signature_checked_block",
+      "signer_key",
     ]);
   });
 
@@ -1935,7 +1980,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       addAdoptionStartVersionColumn(old);
       addAdoptionImplementationColumn(old);
       addAdoptionAmendmentDelayColumn(old);
-      const before = new SqliteLegalBodyAdoptionRepository(old).find("lb_before");
+      const before = repositoryOver(old).find("lb_before");
       expect(before?.guardianNoticeVersion).toBeNull();
       expect(before?.statement).toBeNull();
 
@@ -1944,9 +1989,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       expect(insertWith(old, "lb_long", "v".repeat(101))).toThrow(/CHECK/);
       insertWith(old, "lb_longest", "v".repeat(100))();
       insertWith(old, "lb_none", null)();
-      expect(
-        new SqliteLegalBodyAdoptionRepository(old).find("lb_none")?.guardianNoticeVersion,
-      ).toBe(null);
+      expect(repositoryOver(old).find("lb_none")?.guardianNoticeVersion).toBe(null);
     } finally {
       old.close();
     }
@@ -1997,6 +2040,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
       textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
       guardian: guardian.address,
+      signer: SIGNED_BY_THE_GUARDIAN,
       issuedAt: NOW,
       signature: PLACEHOLDER_ADOPTION_SIGNATURE,
       digest: `0x${"d".repeat(64)}` as Hex,
@@ -2080,6 +2124,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
     textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
     guardian: guardian.address,
+    signer: SIGNED_BY_THE_GUARDIAN,
     issuedAt: NOW,
     signature: PLACEHOLDER_ADOPTION_SIGNATURE,
     digest: H("d"),
@@ -2094,8 +2139,8 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         .prepare(
           `INSERT INTO agreement_adoptions
              (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
-              digest, adopted_at, ${column})
-           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+              digest, adopted_at, ${column}${signerIn(handle).columns})
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?${signerIn(handle).values})`,
         )
         .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, value);
   /** One adoption row of `id` in the factory's form, written by hand with its four first fields
@@ -2106,8 +2151,8 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         `INSERT INTO agreement_adoptions
            (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
             digest, adopted_at, statement, agent_id, agent_key, start_version, implementation,
-            amendment_delay)
-         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', '42', ?, 1, ?, ?)`,
+            amendment_delay${signerIn(handle).columns})
+         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', '42', ?, 1, ?, ?${signerIn(handle).values})`,
       )
       .run(
         id,
@@ -2133,6 +2178,12 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
       db.exec("RELEASE trial");
     }
   };
+  /** What `column` of the order's stored adoption holds, as the database holds it. */
+  const columnOf = (legalBodyId: string, column: string): unknown =>
+    db
+      .prepare(`SELECT ${column} FROM agreement_adoptions WHERE legal_body_id = ?`)
+      .pluck()
+      .get(legalBodyId);
   /** A database made before the factory's columns, with one row, and the five added to it. */
   function gainedTheFive(): Database.Database {
     const old = new Database(":memory:");
@@ -2160,7 +2211,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         "guardian_notice_version",
         ...FACTORY_COLUMNS,
       ]);
-      const before = new SqliteLegalBodyAdoptionRepository(old).find("lb_before");
+      const before = repositoryOver(old).find("lb_before");
       expect(before?.factory).toBeNull();
       expect(before?.statement).toBe("I adopt.");
       expect(before?.guardianNoticeVersion).toBe("v1");
@@ -2199,16 +2250,14 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
 
       expect(columnsOf(old).filter((c) => c === "amendment_delay")).toEqual(["amendment_delay"]);
       expect(columnsOf(old).slice(-2)).toEqual(["implementation", "amendment_delay"]);
-      expect(new SqliteLegalBodyAdoptionRepository(old).find("lb_four")?.factory).toEqual({
+      expect(repositoryOver(old).find("lb_four")?.factory).toEqual({
         ...FIVE,
         amendmentDelay: null,
       });
       // The column's rule holds on a table that gained it.
       expect(insertFactoryForm(old, "lb_short", 172_799)).toThrow(/CHECK/);
       insertFactoryForm(old, "lb_delay", 172_800)();
-      expect(
-        new SqliteLegalBodyAdoptionRepository(old).find("lb_delay")?.factory?.amendmentDelay,
-      ).toBe(172_800);
+      expect(repositoryOver(old).find("lb_delay")?.factory?.amendmentDelay).toBe(172_800);
     } finally {
       old.close();
     }
@@ -2216,22 +2265,23 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
 
   test("migrate adds the factory's five, in its order, to a database that lacks them", () => {
     // The shape at fd12acea, made before the five. Not a fresh database with the five dropped: the
-    // signer's two columns of a fresh one stand after them, and a table-level CHECK names both, so
-    // neither can be dropped to make the shape by hand.
+    // signer's three columns of a fresh one stand after them, and the table's own CHECKs name each,
+    // so none can be dropped to make the shape by hand.
     const handle = earlierShapeDb("fd12acea");
     try {
       expect(columnsOf(handle).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
       migrate(handle);
       // The final order comes from the rebuild that follows the five (`migrateAdoptionSignerKind`),
-      // which makes the table again from its definition and puts the signer's two after them, as a
+      // which makes the table again from its definition and puts the signer's three after them, as a
       // fresh database holds them. The order each ALTER step adds its column in is still pinned by
       // "a database made before the factory's five gains each once, in order", above.
-      expect(columnsOf(handle).slice(-9)).toEqual([
+      expect(columnsOf(handle).slice(-10)).toEqual([
         "statement",
         "guardian_notice_version",
         ...FACTORY_COLUMNS,
         "signer_kind",
         "signature_checked_block",
+        "signer_key",
       ]);
     } finally {
       handle.close();
@@ -2285,8 +2335,8 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         .prepare(
           `INSERT INTO agreement_adoptions
              (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
-              digest, adopted_at, amendment_delay)
-           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+              digest, adopted_at, amendment_delay${signerIn(db).columns})
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?${signerIn(db).values})`,
         )
         .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, delay);
     for (const delay of [172_799, 2_592_001, "two days", 172_800.5])
@@ -2310,8 +2360,8 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         .prepare(
           `INSERT INTO agreement_adoptions
              (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
-              digest, adopted_at, agent_id)
-           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+              digest, adopted_at, agent_id${signerIn(db).columns})
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?${signerIn(db).values})`,
         )
         .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, value);
     // Digits on both sides of the NUL: a rule that reads the text only up to the NUL sees "4".
@@ -2334,9 +2384,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     const old = gainedTheFive();
     try {
       insertWith(old, "lb_mix", "agent_id", "42")();
-      expect(() => new SqliteLegalBodyAdoptionRepository(old).find("lb_mix")).toThrow(
-        /some of the factory's four fields/,
-      );
+      expect(() => repositoryOver(old).find("lb_mix")).toThrow(/some of the factory's four fields/);
     } finally {
       old.close();
     }
@@ -2346,7 +2394,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     const old = gainedTheFive();
     try {
       insertWith(old, "lb_delay_alone", "amendment_delay", 172_800)();
-      expect(() => new SqliteLegalBodyAdoptionRepository(old).find("lb_delay_alone")).toThrow(
+      expect(() => repositoryOver(old).find("lb_delay_alone")).toThrow(
         /an amendment delay without the factory's four fields/,
       );
     } finally {
@@ -2432,6 +2480,86 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
           .get(other.legalBodyId),
       ).toEqual({ amendment_delay: null });
     }
+  });
+
+  /** The single owner of a guardian that is a contract account: a placeholder, with letters to
+   *  case. */
+  const OWNER = getAddress(`0x${"cd".repeat(18)}00a2`);
+
+  test("a contract's adoption whose agent's wallet is its signer, in either letter case, is refused by the table; with another agent's wallet, or with none, it is taken; the rule does not read a key's row", () => {
+    const { legalBodyId } = draft();
+    const insert =
+      (agentKey: string | null, kind: "key" | "contract", block: number | null, signer: string) =>
+      () =>
+        db
+          .prepare(
+            `INSERT INTO agreement_adoptions
+               (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+                digest, adopted_at, agent_key, signer_kind, signature_checked_block, signer_key)
+             VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            legalBodyId,
+            H("a"),
+            guardian.address,
+            NOW,
+            PLACEHOLDER_ADOPTION_SIGNATURE,
+            H("b"),
+            NOW,
+            agentKey,
+            kind,
+            block,
+            signer,
+          );
+    const byTheOwner = (agentKey: string | null) =>
+      insert(agentKey, "contract", 7, OWNER.toLowerCase());
+    for (const agentKey of [OWNER, OWNER.toLowerCase()]) {
+      expect(byTheOwner(agentKey), agentKey).toThrow(/CHECK constraint failed/);
+      expect(s.adoptions.find(legalBodyId), agentKey).toBeUndefined();
+    }
+    for (const agentKey of [FIVE.agentKey, FIVE.agentKey.toLowerCase(), null])
+      rolledBack(() => {
+        byTheOwner(agentKey)();
+        expect(columnOf(legalBodyId, "agent_key"), String(agentKey)).toBe(agentKey);
+      });
+    // A key's row that names the guardian as the agent's wallet is refused by the door, not here:
+    // no row stored before the rule can break it.
+    rolledBack(() => {
+      insert(guardian.address, "key", null, GUARDIAN_KEY)();
+      expect(columnOf(legalBodyId, "agent_key")).toBe(guardian.address);
+    });
+  });
+
+  test("an adoption signed by the owner of a contract account reads back with its kind, its owner and its block, its guardian still the account", () => {
+    const row = draft();
+    s.adoptions.insert({
+      ...validOf(row),
+      signer: { kind: "contract", key: OWNER, checkedBlock: 7 },
+    });
+    const stored = s.adoptions.find(row.legalBodyId);
+    expect(stored?.signer).toEqual({
+      kind: "contract",
+      key: OWNER.toLowerCase(),
+      checkedBlock: 7,
+    });
+    expect(stored?.guardian).toBe(getAddress(guardian.address));
+  });
+
+  test("an adoption whose signer is not named, or is not the guardian for a key's, is refused before anything is written", () => {
+    const row = draft();
+    for (const [signer, sentence] of [
+      [undefined, "signer must name its kind: key or contract"],
+      [{ kind: "key", key: OWNER }, "signer.key must be the guardian for a key's signature"],
+      [
+        { kind: "contract", key: guardian.address, checkedBlock: 7 },
+        "signer.key must not be the guardian for a contract's signature",
+      ],
+    ] as [GuardianSigner, string][]) {
+      const insert = () => s.adoptions.insert({ ...validOf(row), signer });
+      expect(insert, sentence).toThrow(LegalBodyInputError);
+      expect(insert, sentence).toThrow(sentence);
+    }
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
   });
 
   test("words of 2,048 bytes in UTF-8 are stored, multi-byte text included", () => {

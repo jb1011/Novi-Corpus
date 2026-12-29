@@ -508,7 +508,8 @@ function writeTime(deps: LegalBodyOrderDeps): number {
   return Math.floor((deps.now ?? Date.now)() / 1000);
 }
 
-/** The Guardian's signed act, as the repository writes it, written at `changedAt`. */
+/** The Guardian's signed act, as the repository writes it, written at `changedAt`: a key's, whose
+ *  signature `verifiedChange` found to be the Guardian's own. */
 function actOf(
   message: GrantChangeMessage,
   digest: Hex,
@@ -520,6 +521,7 @@ function actOf(
     fromVersion: message.fromVersion,
     fromDigest: message.fromDigest,
     guardian: message.guardian,
+    signer: { kind: "key", key: message.guardian },
     // Inside the window checked, so a safe integer of unix seconds.
     issuedAt: Number(message.issuedAt),
     signature,

@@ -1350,12 +1350,18 @@ CREATE TABLE agreement_adoptions (
     implementation TEXT CHECK (implementation IS NULL OR (typeof(implementation) = 'text' AND length(CAST(implementation AS BLOB)) = 42 AND length(implementation) = 42
       AND substr(implementation, 1, 2) = '0x' AND substr(implementation, 3) NOT GLOB '*[^0-9a-fA-F]*')),
     amendment_delay INTEGER CHECK (amendment_delay IS NULL OR (typeof(amendment_delay) = 'integer' AND amendment_delay BETWEEN 172800 AND 2592000)),
-    signer_kind   TEXT NOT NULL DEFAULT 'key' CHECK (signer_kind IN ('key', 'contract')),
+    signer_kind   TEXT NOT NULL CHECK (signer_kind IN ('key', 'contract')),
     signature_checked_block INTEGER CHECK (signature_checked_block IS NULL
       OR (typeof(signature_checked_block) = 'integer' AND signature_checked_block > 0)),
+    signer_key    TEXT NOT NULL CHECK (typeof(signer_key) = 'text' AND length(CAST(signer_key AS BLOB)) = 42 AND length(signer_key) = 42
+      AND substr(signer_key, 1, 2) = '0x' AND substr(signer_key, 3) NOT GLOB '*[^0-9a-fA-F]*'
+      AND substr(signer_key, 3) NOT GLOB '*[^0-9a-f]*'
+      AND signer_key <> '0x0000000000000000000000000000000000000000'),
     CHECK (rowid > 0),
     CHECK ((signer_kind = 'contract') = (signature_checked_block IS NOT NULL)),
-    CHECK (signer_kind = 'contract' OR length(signature) = 132)
+    CHECK (signer_kind = 'contract' OR length(signature) = 132),
+    CHECK ((signer_kind = 'key') = (signer_key = lower(guardian))),
+    CHECK (signer_kind = 'key' OR agent_key IS NULL OR lower(agent_key) <> signer_key)
   );
 CREATE TRIGGER trg_agreement_adoptions_no_update
   BEFORE UPDATE ON agreement_adoptions
@@ -1451,14 +1457,19 @@ CREATE TABLE charter_grant_changes (
     statement     TEXT NOT NULL CHECK (typeof(statement) = 'text'
       AND length(CAST(statement AS BLOB)) = length(statement) AND length(statement) BETWEEN 1 AND 2000),
     changed_at    INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer' AND changed_at BETWEEN 1 AND 99999999999),
-    signer_kind   TEXT NOT NULL DEFAULT 'key' CHECK (signer_kind IN ('key', 'contract')),
+    signer_kind   TEXT NOT NULL CHECK (signer_kind IN ('key', 'contract')),
     signature_checked_block INTEGER CHECK (signature_checked_block IS NULL
       OR (typeof(signature_checked_block) = 'integer' AND signature_checked_block > 0)),
+    signer_key    TEXT NOT NULL CHECK (typeof(signer_key) = 'text' AND length(CAST(signer_key AS BLOB)) = 42 AND length(signer_key) = 42
+      AND substr(signer_key, 1, 2) = '0x' AND substr(signer_key, 3) NOT GLOB '*[^0-9a-fA-F]*'
+      AND substr(signer_key, 3) NOT GLOB '*[^0-9a-f]*'
+      AND signer_key <> '0x0000000000000000000000000000000000000000'),
     CHECK ((kind = 'narrowed' AND to_digest IS NOT NULL AND (typeof(to_digest) = 'text' AND length(CAST(to_digest AS BLOB)) = 66 AND length(to_digest) = 66
       AND substr(to_digest, 1, 2) = '0x' AND substr(to_digest, 3) NOT GLOB '*[^0-9a-f]*'))
         OR (kind = 'revoked' AND to_digest IS NULL)),
     CHECK ((signer_kind = 'contract') = (signature_checked_block IS NOT NULL)),
     CHECK (signer_kind = 'contract' OR length(signature) = 132),
+    CHECK ((signer_kind = 'key') = (signer_key = lower(guardian))),
     PRIMARY KEY (legal_body_id, grant_number, from_version)
   ) WITHOUT ROWID;
 CREATE TRIGGER trg_charter_grant_changes_no_update
@@ -2139,6 +2150,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798542806825');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798542806825');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798542806839');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798544170039');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798544170039');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798544170060');

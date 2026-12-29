@@ -670,6 +670,7 @@ describe("a stored change", () => {
       fromVersion,
       fromDigest,
       guardian: body.guardian,
+      signer: { kind: "key" as const, key: body.guardian },
       issuedAt: NOW,
       signature,
       signedDigest: digest,

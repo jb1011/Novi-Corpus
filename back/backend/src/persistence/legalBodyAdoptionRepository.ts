@@ -1,6 +1,12 @@
 import type Database from "better-sqlite3";
 import type { Address, Hex } from "viem";
 import {
+  type GuardianSigner,
+  type SignerColumns,
+  guardianSignerOf,
+  signerColumns,
+} from "./guardianSigner";
+import {
   ECDSA_SIGNATURE,
   LegalBodyInputError,
   MAX_ADOPTION_STATEMENT_BYTES,
@@ -24,6 +30,12 @@ import {
  * it keeps the version of the Guardian's notice the adoption's screen named, where the deployment
  * shows that notice: not signed, and not part of the digest.
  *
+ * Each row names who made its signature (`signer`, `guardianSigner.ts`): the guardian's own key,
+ * the only signer the door takes, or the single owner of a guardian that is a contract account,
+ * with the block at which the account answered for the signature. An adoption that does not name
+ * its signer is refused. The check from the row alone reads a key's signature: that a contract
+ * account answered for its owner's is the chain's to say, at the row's block.
+ *
  * An adoption in the factory's own form (`legalBody/factoryAdoption.ts`) holds five more values
  * (`factory`): the agent, its key, the version of the legal body's code the body starts on, that
  * version's implementation, and the amendment delay the guardian signed, the order's
@@ -43,8 +55,11 @@ export interface AgreementAdoption {
   manifestHash: Hex;
   textId: string;
   textVersion: string;
-  /** Checksummed: always the order's tenant. */
+  /** Checksummed: the order's guardian. */
   guardian: Address;
+  /** Who made the signature, its key in lower case: the guardian itself, or the owner of a
+   *  guardian that is a contract account. */
+  signer: GuardianSigner;
   /** Unix seconds: when the message was issued. The earlier forms were dated by the server's clock;
    *  the factory's form is dated by the chain's head when its message was served. */
   issuedAt: number;
@@ -79,9 +94,9 @@ export interface AgreementAdoption {
   } | null;
 }
 
-/** An adoption to store. `guardianNoticeVersion` absent is null: no notice was shown. `factory` is
- *  always given: null for an adoption in an earlier form, and in the factory's form all five of
- *  its values, the amendment delay included. */
+/** An adoption to store. `guardianNoticeVersion` absent is null: no notice was shown. `signer` is
+ *  always given, its key in any letter case. `factory` is always given: null for an adoption in an
+ *  earlier form, and in the factory's form all five of its values, the amendment delay included. */
 export type NewAgreementAdoption = Omit<
   AgreementAdoption,
   "createdAt" | "guardianNoticeVersion" | "factory"
@@ -99,13 +114,13 @@ export interface LegalBodyAdoptionRepository {
   find(legalBodyId: string): AgreementAdoption | undefined;
   /**
    * Stores the adoption. Throws a `LegalBodyInputError`, before writing, for a value no row may
-   * hold; throws the database's own refusal for a second adoption of the same order and for an
-   * order that does not exist.
+   * hold; throws the database's own refusal for a second adoption of the same order, for an order
+   * that does not exist, and for a contract's adoption whose agent's key is the key that signed.
    */
   insert(a: NewAgreementAdoption): void;
 }
 
-interface Row {
+interface Row extends SignerColumns {
   legal_body_id: string;
   manifest_hash: string;
   text_id: string;
@@ -166,6 +181,7 @@ function toAdoption(r: Row): AgreementAdoption {
     textId: r.text_id,
     textVersion: r.text_version,
     guardian: r.guardian as Address,
+    signer: guardianSignerOf(r),
     issuedAt: r.issued_at,
     signature: r.signature as Hex,
     digest: r.digest as Hex,
@@ -265,10 +281,12 @@ export class SqliteLegalBodyAdoptionRepository implements LegalBodyAdoptionRepos
         `INSERT INTO agreement_adoptions
            (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
             digest, adopted_at, statement, guardian_notice_version, agent_id, agent_key,
-            start_version, implementation, amendment_delay)
+            start_version, implementation, amendment_delay, signer_kind, signature_checked_block,
+            signer_key)
          VALUES (@legal_body_id, @manifest_hash, @text_id, @text_version, @guardian, @issued_at,
                  @signature, @digest, @adopted_at, @statement, @guardian_notice_version,
-                 @agent_id, @agent_key, @start_version, @implementation, @amendment_delay)`,
+                 @agent_id, @agent_key, @start_version, @implementation, @amendment_delay,
+                 @signer_kind, @signature_checked_block, @signer_key)`,
       ),
       find: db.prepare("SELECT * FROM agreement_adoptions WHERE legal_body_id = ?"),
     };
@@ -286,12 +304,13 @@ export class SqliteLegalBodyAdoptionRepository implements LegalBodyAdoptionRepos
     const factory = requireFactoryForm(a.factory);
     if (factory !== null && statement === null)
       throw new LegalBodyInputError("an adoption in the factory's form must hold its words");
+    const guardian = requireAddress("guardian", a.guardian);
     this.stmts.insert.run({
       legal_body_id: requireText("legalBodyId", a.legalBodyId),
       manifest_hash: requireHash("manifestHash", a.manifestHash),
       text_id: requireText("textId", a.textId),
       text_version: requireText("textVersion", a.textVersion),
-      guardian: requireAddress("guardian", a.guardian),
+      guardian,
       issued_at: requireSeconds("issuedAt", a.issuedAt),
       signature: a.signature.toLowerCase(),
       digest: requireHash("digest", a.digest),
@@ -303,6 +322,7 @@ export class SqliteLegalBodyAdoptionRepository implements LegalBodyAdoptionRepos
       start_version: factory?.start_version ?? null,
       implementation: factory?.implementation ?? null,
       amendment_delay: factory?.amendment_delay ?? null,
+      ...signerColumns(a.signer, guardian),
     });
   }
 }

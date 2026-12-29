@@ -486,6 +486,7 @@ export function adoptFor(
       textId: verified.terms.textId,
       textVersion: verified.terms.textVersion,
       guardian: message.guardian,
+      signer: { kind: "key", key: message.guardian },
       issuedAt: Number(message.issuedAt),
       signature: PLACEHOLDER_ADOPTION_SIGNATURE,
       digest: factoryAdoptionDigest(row.chainId, row.factory, message),

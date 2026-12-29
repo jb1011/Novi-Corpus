@@ -89,7 +89,10 @@ export const WALLET_COLUMNS: readonly WalletColumn[] = Object.freeze([
   wallet("world_id_exception_changes", "address"),
   wallet("legal_bodies", "guardian"),
   wallet("agreement_adoptions", "guardian"),
+  // The key that signed: the guardian's own, or the owner of a guardian that is a contract account.
+  wallet("agreement_adoptions", "signer_key"),
   wallet("charter_grant_changes", "guardian"),
+  wallet("charter_grant_changes", "signer_key"),
   wallet("pot_declarations", "guardian"),
   wallet("entities", "guardian"),
   wallet("formation_payments", "payer_address"),

@@ -13,10 +13,17 @@
  * (`grantFixtures.ts`).
  */
 import type Database from "better-sqlite3";
-import type { Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type Address, type Hex, getAddress } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
+import {
+  grantNarrowingMessage,
+  grantRevocationMessage,
+  narrowGrant,
+  revokeGrant,
+} from "../../src/legalBody/grantChangeDoors";
 import { createOrder } from "../../src/legalBody/orders";
+import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import {
   type CharterGrantChangeRow,
   type GrantChangeAct,
@@ -25,7 +32,7 @@ import {
 } from "../../src/persistence/charterGrantChangeRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
-import { legacyCaller } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -35,6 +42,7 @@ import {
   legalBodyOrderDeps,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
+import { potBody } from "../helpers/potFixtures";
 
 const guardian = ANVIL_ACCOUNT_2;
 /** The Guardian as a change row stores it: lower case. */
@@ -42,7 +50,11 @@ const GUARDIAN = guardian.address.toLowerCase();
 /** A legal body id of the right shape that no order holds. */
 const NO_ORDER = "lb_00000000-0000-4000-8000-000000000000";
 /** 2026-12-02T00:00:00Z, in unix seconds. */
-const AT = Date.parse("2026-12-02T00:00:00.000Z") / 1000;
+const AT_MS = Date.parse("2026-12-02T00:00:00.000Z");
+const AT = AT_MS / 1000;
+/** The single owner of a Guardian that is a contract account: a placeholder, with letters to
+ *  case. */
+const OWNER = getAddress(`0x${"cd".repeat(18)}00a2`);
 /** A placeholder signature of 65 bytes, and placeholder words of the right shape. */
 const SIG = `0x${"ab".repeat(65)}` as Hex;
 const STATEMENT = "As the Guardian of this test, I sign the words of a test.";
@@ -80,7 +92,10 @@ beforeEach(() => {
   s.grants.insert(id, v1);
   changes = new SqliteCharterGrantChangeRepository(db);
 });
-afterEach(() => db.close());
+afterEach(() => {
+  vi.restoreAllMocks();
+  db.close();
+});
 
 /** The Guardian's act on version `fromVersion` of grant 1, whose digest is `fromDigest`. */
 const act = (over: Partial<GrantChangeAct> = {}): GrantChangeAct => ({
@@ -88,6 +103,7 @@ const act = (over: Partial<GrantChangeAct> = {}): GrantChangeAct => ({
   fromVersion: 1,
   fromDigest: v1.digest,
   guardian: guardian.address,
+  signer: { kind: "key", key: guardian.address },
   issuedAt: AT - 30,
   signature: SIG,
   signedDigest: H("5"),
@@ -109,6 +125,7 @@ const rowOf = (
   fromDigest: a.fromDigest,
   toDigest: to === null ? null : to.digest,
   guardian: GUARDIAN as CharterGrantChangeRow["guardian"],
+  signer: { ...a.signer, key: a.signer.key.toLowerCase() as Address },
   issuedAt: a.issuedAt,
   signature: a.signature.toLowerCase() as Hex,
   signedDigest: a.signedDigest,
@@ -152,9 +169,10 @@ const rawInsert = (over: Record<string, unknown> = {}, verb = "INSERT") =>
     .prepare(
       `${verb} INTO charter_grant_changes
          (legal_body_id, grant_number, from_version, kind, from_digest, to_digest, guardian,
-          issued_at, signature, signed_digest, statement, changed_at)
+          issued_at, signature, signed_digest, statement, changed_at, signer_kind, signer_key)
        VALUES (@legal_body_id, @grant_number, @from_version, @kind, @from_digest, @to_digest,
-               @guardian, @issued_at, @signature, @signed_digest, @statement, @changed_at)`,
+               @guardian, @issued_at, @signature, @signed_digest, @statement, @changed_at,
+               @signer_kind, @signer_key)`,
     )
     .run({
       legal_body_id: id,
@@ -169,8 +187,14 @@ const rawInsert = (over: Record<string, unknown> = {}, verb = "INSERT") =>
       signed_digest: H("5"),
       statement: STATEMENT,
       changed_at: AT,
+      signer_kind: "key",
+      signer_key: GUARDIAN,
       ...over,
     });
+
+/** The Guardian's signature of typed data as a door serves it: JSON, signed as it arrives. */
+const signedAsServed = (typedData: object) =>
+  guardian.signTypedData(JSON.parse(JSON.stringify(typedData)));
 
 /** What `fn` throws, so a test can read its type and its fields. */
 function thrownBy(fn: () => unknown): unknown {
@@ -259,6 +283,76 @@ describe("the repository", () => {
       signedDigest: H("c"),
     });
     expect(changes.list(id)).toEqual([stored]);
+  });
+
+  test("a change signed by the owner of a contract account reads back with its kind, its owner and its block", () => {
+    const narrowing = act({ signer: { kind: "contract", key: OWNER, checkedBlock: 7 } });
+    const narrowed = changes.narrow(id, v2, narrowing);
+    const revocation = act({
+      fromVersion: 2,
+      fromDigest: v2.digest,
+      signer: { kind: "contract", key: OWNER, checkedBlock: 9 },
+      signedDigest: H("6"),
+    });
+    const revoked = changes.revoke(id, revocation);
+    expect(changes.list(id)).toEqual([narrowed, revoked]);
+    expect(narrowed).toEqual(rowOf("narrowed", narrowing, v2));
+    expect(revoked).toEqual(rowOf("revoked", revocation, null));
+    const key = OWNER.toLowerCase();
+    expect(changes.list(id).map((c) => c.signer)).toEqual([
+      { kind: "contract", key, checkedBlock: 7 },
+      { kind: "contract", key, checkedBlock: 9 },
+    ]);
+    expect(changes.findBySignedDigest(id, H("6"))?.signer).toEqual(revoked.signer);
+    // The Guardian of the row is still the contract account, never its owner.
+    expect(changes.list(id).map((c) => c.guardian)).toEqual([GUARDIAN, GUARDIAN]);
+  });
+
+  test("a change whose signer is not named, or is not the Guardian for a key's, is refused before anything is written", () => {
+    const before = written();
+    for (const [signer, sentence] of [
+      [undefined, "signer must name its kind: key or contract"],
+      [{ kind: "key", key: OWNER }, "signer.key must be the guardian for a key's signature"],
+      [
+        { kind: "contract", key: guardian.address, checkedBlock: 7 },
+        "signer.key must not be the guardian for a contract's signature",
+      ],
+    ] as [GrantChangeAct["signer"], string][])
+      for (const write of [
+        () => changes.revoke(id, act({ signer })),
+        () => changes.narrow(id, v2, act({ signer })),
+      ]) {
+        const err = thrownBy(write);
+        expect(err, sentence).toBeInstanceOf(LegalBodyInputError);
+        expect((err as Error).message).toBe(sentence);
+      }
+    expect(written()).toEqual(before);
+  });
+
+  test("a change through each door, a narrowing then a revocation, reads back as a key's, signed by its Guardian", async () => {
+    const row = potBody(s, { tenant: guardian.address, grant: structuredClone(A), nowMs: AT_MS });
+    const deps = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, now: () => AT_MS });
+    const account = acct(guardian.address);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const toNarrow = await grantNarrowingMessage(deps, account, row.legalBodyId, {
+      grant: NARROWED,
+    });
+    await narrowGrant(deps, account, row.legalBodyId, {
+      grant: NARROWED,
+      issuedAt: toNarrow.issuedAt,
+      signature: await signedAsServed(toNarrow.typedData),
+    });
+    const toRevoke = await grantRevocationMessage(deps, account, row.legalBodyId);
+    await revokeGrant(deps, account, row.legalBodyId, {
+      issuedAt: toRevoke.issuedAt,
+      signature: await signedAsServed(toRevoke.typedData),
+    });
+
+    expect(changes.list(row.legalBodyId).map((c) => [c.kind, c.guardian, c.signer])).toEqual([
+      ["narrowed", GUARDIAN, { kind: "key", key: GUARDIAN }],
+      ["revoked", GUARDIAN, { kind: "key", key: GUARDIAN }],
+    ]);
   });
 
   test("latestChangedAt: null before any change, then the latest time of the body's changes", () => {

@@ -2192,12 +2192,19 @@ const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
  *
  * The shapes are those of the legal-body tables: hashes `0x` and 64 LOWER-CASE hex digits, the
  * guardian an address, the times unix SECONDS. The signature is `0x` and lower-case hex, a whole
- * number of bytes from 65 to 65,536 (room for a post-quantum signature), and `signer_kind` says
- * who made it: a `key` (r, s and v, 65 bytes, the only form the adoption accepts today), or a
- * `contract`, a wallet that is a contract and signs by its own rule, whose signature was checked
- * on chain at `signature_checked_block`. That block is set exactly on a contract's row (CHECKs).
- * Nothing in this build writes a contract's row, and every row written before the column was a
- * key's.
+ * number of bytes from 65 to 65,536 (room for a post-quantum signature).
+ *
+ * THE SIGNER, in three columns (`guardianSigner.ts`). The guardian is a single key, or a contract
+ * account with one owner, whose signature has the same 65 bytes as a key's own: so each row says
+ * who made its signature, and a row that does not say is refused (none of the three has a
+ * DEFAULT). `signer_kind` is `key`, the guardian's own key (65 bytes: r, s and v), or `contract`:
+ * the guardian is the contract account, which answered for the signature on chain at
+ * `signature_checked_block`, a block set exactly on a contract's row. `signer_key`, in lower case
+ * and never zero, is the single key that signed: the guardian itself for a `key`; for a `contract`
+ * the account's owner at that block, never the guardian. All are CHECKs, and so is one more on a
+ * contract's row: the agent's wallet (`agent_key`) is not that owner, since the guardian answers
+ * for the agent. That an agent's wallet is not the guardian itself is the adoption door's rule.
+ * Nothing in this build writes a contract's row.
  *
  * `statement` holds the words, when the adoption was signed in the form that carries them, and is
  * null otherwise. `guardian_notice_version` holds the version of the Guardian's notice the screen
@@ -2206,9 +2213,9 @@ const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
  * factory's own form signs beyond the earlier forms, and are null in a row of an earlier form; the
  * repository writes the five or none, and with them always the words, so the row is evidence on its
  * own. All seven came after the table's first rows were written, so a table made before them gains
- * each by its own step, in this order. The signer's kind and its block came last, with the wider
+ * each by its own step, in this order. The signer's three columns came last, with the wider
  * signature: a table made before them is rebuilt in place to this definition
- * (`migrateAdoptionSignerKind`), every row a key's.
+ * (`migrateAdoptionSignerKind`), every row a key's, signed by its guardian.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -2232,12 +2239,17 @@ const AGREEMENT_ADOPTIONS_DDL = `
     ${AGREEMENT_ADOPTION_START_VERSION_COLUMN},
     ${AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN},
     ${AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN},
-    signer_kind   TEXT NOT NULL DEFAULT 'key' CHECK (signer_kind IN ('key', 'contract')),
+    signer_kind   TEXT NOT NULL CHECK (signer_kind IN ('key', 'contract')),
     signature_checked_block INTEGER CHECK (signature_checked_block IS NULL
       OR (typeof(signature_checked_block) = 'integer' AND signature_checked_block > 0)),
+    signer_key    TEXT NOT NULL CHECK (${sqlIsAddress("signer_key")}
+      AND substr(signer_key, 3) NOT GLOB '*[^0-9a-f]*'
+      AND signer_key <> '0x0000000000000000000000000000000000000000'),
     CHECK (rowid > 0),
     CHECK ((signer_kind = 'contract') = (signature_checked_block IS NOT NULL)),
-    CHECK (signer_kind = 'contract' OR length(signature) = 132)
+    CHECK (signer_kind = 'contract' OR length(signature) = 132),
+    CHECK ((signer_kind = 'key') = (signer_key = lower(guardian))),
+    CHECK (signer_kind = 'key' OR agent_key IS NULL OR lower(agent_key) <> signer_key)
   );
 
   CREATE TRIGGER IF NOT EXISTS trg_agreement_adoptions_no_update
@@ -2468,12 +2480,13 @@ const CHARTER_PUBLICATIONS_DDL = `
  *
  * The shapes. The number and the version are whole numbers from 1. The hashes are `0x` and 64
  * LOWER-CASE hex digits; `to_digest` is one for a narrowing and NULL for a revocation. The
- * Guardian is an address in lower case. The times are unix SECONDS. The signature, its signer's
- * kind and the block a contract's was checked at are held as `agreement_adoptions` holds them: 65
- * bytes for a key, 65 to 65,536 for a contract, which carries its block. The words are ASCII (their
- * length in bytes is their length in characters), of 1 to 2000 characters. A table made before the
- * signer's kind is rebuilt in place to this definition (`migrateGrantChangeSignerKind`), every row
- * a key's.
+ * Guardian is an address in lower case. The times are unix SECONDS. The signature and its signer's
+ * three columns are held as `agreement_adoptions` holds them, none with a DEFAULT: 65 bytes for a
+ * `key`, whose `signer_key` is the Guardian; 65 to 65,536 for a `contract`, which carries the block
+ * it was checked at and whose `signer_key` is the account's owner then, never the Guardian. The
+ * words are ASCII (their length in bytes is their length in characters), of 1 to 2000 characters. A
+ * table made before those columns is rebuilt in place to this definition
+ * (`migrateGrantChangeSignerKind`), every row a key's, signed by its Guardian.
  */
 const CHARTER_GRANT_CHANGES_DDL = `
   CREATE TABLE IF NOT EXISTS charter_grant_changes (
@@ -2494,13 +2507,17 @@ const CHARTER_GRANT_CHANGES_DDL = `
     statement     TEXT NOT NULL CHECK (typeof(statement) = 'text'
       AND length(CAST(statement AS BLOB)) = length(statement) AND length(statement) BETWEEN 1 AND 2000),
     changed_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("changed_at")}),
-    signer_kind   TEXT NOT NULL DEFAULT 'key' CHECK (signer_kind IN ('key', 'contract')),
+    signer_kind   TEXT NOT NULL CHECK (signer_kind IN ('key', 'contract')),
     signature_checked_block INTEGER CHECK (signature_checked_block IS NULL
       OR (typeof(signature_checked_block) = 'integer' AND signature_checked_block > 0)),
+    signer_key    TEXT NOT NULL CHECK (${sqlIsAddress("signer_key")}
+      AND substr(signer_key, 3) NOT GLOB '*[^0-9a-f]*'
+      AND signer_key <> '0x0000000000000000000000000000000000000000'),
     CHECK ((kind = 'narrowed' AND to_digest IS NOT NULL AND (${sqlIsHash("to_digest")}))
         OR (kind = 'revoked' AND to_digest IS NULL)),
     CHECK ((signer_kind = 'contract') = (signature_checked_block IS NOT NULL)),
     CHECK (signer_kind = 'contract' OR length(signature) = 132),
+    CHECK ((signer_kind = 'key') = (signer_key = lower(guardian))),
     PRIMARY KEY (legal_body_id, grant_number, from_version)
   ) WITHOUT ROWID;
 
@@ -3684,9 +3701,9 @@ function differsFromDefinition(db: Database.Database, table: string): boolean {
  */
 const REBUILD_LOOKS = {
   agreement_adoptions: (db: Database.Database) =>
-    !hasColumn(db, "agreement_adoptions", "signer_kind"),
+    !hasColumn(db, "agreement_adoptions", "signer_key"),
   charter_grant_changes: (db: Database.Database) =>
-    !hasColumn(db, "charter_grant_changes", "signer_kind"),
+    !hasColumn(db, "charter_grant_changes", "signer_key"),
   tenant_first_seen: (db: Database.Database) => hasColumn(db, "tenant_first_seen", "address"),
   pot_declarations: (db: Database.Database) => !hasColumn(db, "pot_declarations", "guardian"),
   grant_presence_checks: (db: Database.Database) =>
@@ -3700,10 +3717,17 @@ const REBUILD_LOOKS = {
 } as const;
 
 /**
- * The adoptions made before the signer's kind was kept, rebuilt to `AGREEMENT_ADOPTIONS_DDL`
- * (`rebuildEarlierShape`): each row comes back as a key's signature with no block, as every row
- * stored before was (65 bytes, the only length the table took). Run after every
- * `addAdoption...Column` step, so the table holds each column the definition has before it.
+ * The signer of every row stored before a row named its own, for the rebuild that adds the
+ * columns: the guardian's own key, the only signer the doors ever took (each recovered the signer
+ * from the signature and compared it with the guardian), with no block.
+ */
+const GUARDIANS_OWN_KEY = { signer_kind: "'key'", signer_key: "lower(o.guardian)" } as const;
+
+/**
+ * The adoptions made before a row named its signer, rebuilt to `AGREEMENT_ADOPTIONS_DDL`
+ * (`rebuildEarlierShape`) while the table has no `signer_key`: each row comes back as a key's,
+ * signed by its guardian (`GUARDIANS_OWN_KEY`). Run after every `addAdoption...Column` step, so the
+ * table holds each column the definition has before the signer's.
  */
 export function migrateAdoptionSignerKind(db: Database.Database): boolean {
   return rebuildEarlierShape(
@@ -3711,14 +3735,16 @@ export function migrateAdoptionSignerKind(db: Database.Database): boolean {
     () => REBUILD_LOOKS.agreement_adoptions(db),
     AGREEMENT_ADOPTIONS_DDL,
     "agreement_adoptions",
+    { fill: GUARDIANS_OWN_KEY },
   );
 }
 
 /**
- * The changes of grants made before the signer's kind was kept, rebuilt to
- * `CHARTER_GRANT_CHANGES_DDL` (`rebuildEarlierShape`), each row a `key` signature with no block.
- * The definition is read after `CHARTER_GRANTS_DDL`, whose table its triggers name; only the
- * triggers on `charter_grant_changes` are made again, the one it adds on `charter_grants` stays.
+ * The changes of grants made before a row named its signer, rebuilt to
+ * `CHARTER_GRANT_CHANGES_DDL` (`rebuildEarlierShape`) while the table has no `signer_key`: each row
+ * comes back as a key's, signed by its Guardian (`GUARDIANS_OWN_KEY`). The definition is read after
+ * `CHARTER_GRANTS_DDL`, whose table its triggers name; only the triggers on
+ * `charter_grant_changes` are made again, the one it adds on `charter_grants` stays.
  */
 export function migrateGrantChangeSignerKind(db: Database.Database): boolean {
   return rebuildEarlierShape(
@@ -3726,7 +3752,7 @@ export function migrateGrantChangeSignerKind(db: Database.Database): boolean {
     () => REBUILD_LOOKS.charter_grant_changes(db),
     CHARTER_GRANT_CHANGES_DDL,
     "charter_grant_changes",
-    { prelude: CHARTER_GRANTS_DDL },
+    { prelude: CHARTER_GRANTS_DDL, fill: GUARDIANS_OWN_KEY },
   );
 }
 
@@ -4670,8 +4696,8 @@ export function migrate(db: Database.Database, options: MigrateOptions = {}): Mi
     addAdoptionStartVersionColumn(db);
     addAdoptionImplementationColumn(db);
     addAdoptionAmendmentDelayColumn(db);
-    // An adoption keeps its signer's kind: the table is rebuilt once to its definition, with every
-    // column the steps above added.
+    // An adoption names its signer: the table is rebuilt once to its definition, with every column
+    // the steps above added.
     rebuiltWhen("agreement_adoptions", migrateAdoptionSignerKind(db));
     after("agreement_adoptions");
     // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.

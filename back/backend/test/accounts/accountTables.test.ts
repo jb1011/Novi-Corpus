@@ -116,7 +116,7 @@ describe("the lists against the schema", () => {
     for (const name of accounts) expect(wallets.includes(name), name).toBe(false);
     for (const e of ACCOUNT_TABLES) expect(["session", "lower"], nameOf(e)).toContain(e.spelling);
     expect(accounts).toHaveLength(27);
-    expect(wallets).toHaveLength(15);
+    expect(wallets).toHaveLength(17);
   });
 });
 

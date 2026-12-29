@@ -589,6 +589,7 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
       fromVersion: 1,
       fromDigest: v1.digest,
       guardian: keyed.address,
+      signer: { kind: "key", key: keyed.address },
       issuedAt: AT,
       signature: `0x${"ab".repeat(65)}` as Hex,
       signedDigest: H("5"),
