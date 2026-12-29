@@ -3885,6 +3885,22 @@ const FOUNDER_SIGN_INS_DDL = `
   END;
 `;
 
+/** Whether the owner of the row `NEW` is one its account may not give. Only a ready sign-in names a
+ *  wallet; an unbound row has no company, so no exception. */
+const GUARDIAN_ACCOUNT_OWNER_REFUSED = `(NEW.owner_kind = 'owner_wallet'
+      AND NOT EXISTS (SELECT 1 FROM reserved_owner_wallets
+                       WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id))
+    OR (NEW.owner_kind = 'sign_in_wallet'
+      AND (NOT EXISTS (SELECT 1 FROM account_wallets
+                        WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id)
+        OR EXISTS (SELECT 1 FROM reserved_owner_wallets WHERE lower(wallet) = lower(NEW.owner))
+        OR (EXISTS (SELECT 1 FROM founder_sign_ins
+                     WHERE lower(sign_in_wallet) = lower(NEW.owner))
+          AND NOT EXISTS (SELECT 1 FROM guardian_accounts
+                           WHERE company_id = NEW.company_id AND account_id = NEW.account_id
+                             AND owner_kind = 'sign_in_wallet'
+                             AND lower(owner) = lower(NEW.owner)))))`;
+
 /**
  * A FOUNDER'S RECOVERY KIT AND THE GUARDIAN ACCOUNTS OF THEIR COMPANIES, in four tables
  * (`src/founder/recoveryKit.ts`, `src/founder/guardianAccounts.ts`):
@@ -3903,8 +3919,9 @@ const FOUNDER_SIGN_INS_DDL = `
  *    put away frees both and one on chain never does. A company has one row in use, and an account
  *    one that no company has yet. An `owner_wallet` is one kept for the row's account; a
  *    `sign_in_wallet` is a wallet the account holds or held, neither one kept for a founder nor the
- *    one that signs in with Face ID. A company that had that wallet as its owner before the wallet
- *    became one of Face ID keeps it, under another kit too.
+ *    one that signs in with Face ID. That is asked when the row is written and again when a company
+ *    takes it, for a wallet may have become one of Face ID between the two. A company that had that
+ *    wallet as its owner before keeps it, under another kit too.
  *  - `guardian_account_sends`: one row per signed creation, stored before it is sent, so born with
  *    no time of a broadcast or of its end. It is written for a planned account in use, of a company
  *    that is not abandoned. While its `dead_at` is null it can still land: nothing else is signed for
@@ -4080,22 +4097,9 @@ const GUARDIAN_ACCOUNTS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: an address has another role');
   END;
-  -- Only a ready sign-in names a wallet. An unbound row has no company, so no exception.
   CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_owner
   BEFORE INSERT ON guardian_accounts FOR EACH ROW
-  WHEN (NEW.owner_kind = 'owner_wallet'
-      AND NOT EXISTS (SELECT 1 FROM reserved_owner_wallets
-                       WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id))
-    OR (NEW.owner_kind = 'sign_in_wallet'
-      AND (NOT EXISTS (SELECT 1 FROM account_wallets
-                        WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id)
-        OR EXISTS (SELECT 1 FROM reserved_owner_wallets WHERE lower(wallet) = lower(NEW.owner))
-        OR (EXISTS (SELECT 1 FROM founder_sign_ins
-                     WHERE lower(sign_in_wallet) = lower(NEW.owner))
-          AND NOT EXISTS (SELECT 1 FROM guardian_accounts
-                           WHERE company_id = NEW.company_id AND account_id = NEW.account_id
-                             AND owner_kind = 'sign_in_wallet'
-                             AND lower(owner) = lower(NEW.owner)))))
+  WHEN ${GUARDIAN_ACCOUNT_OWNER_REFUSED}
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: the owner is not one its account may give');
   END;
@@ -4143,6 +4147,13 @@ const GUARDIAN_ACCOUNTS_DDL = `
                        AND lower(tenant_id) = lower(NEW.account_id))
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: a company is one of its own account');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_owner_bound
+  BEFORE UPDATE ON guardian_accounts FOR EACH ROW
+  WHEN OLD.company_id IS NULL AND NEW.company_id IS NOT NULL
+    AND (${GUARDIAN_ACCOUNT_OWNER_REFUSED})
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: the owner is not one its account may give');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_guardian_accounts_live_send
   BEFORE UPDATE ON guardian_accounts FOR EACH ROW

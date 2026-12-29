@@ -23,6 +23,7 @@ import type {
   LegalBodyCreated,
 } from "../../src/adapters/arc/legalBodyChain";
 import { DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS, loadConfig } from "../../src/config/env";
+import type { AccountCreationDeps } from "../../src/founder/accountCreation";
 import {
   type ChangeNoticeDeps,
   NOTICE_HEAD_MARGIN_BLOCKS,
@@ -746,6 +747,58 @@ describe("the factory's changes", () => {
     expect(
       db.prepare("SELECT COUNT(*) AS n FROM legal_body_notice_cursor").get() as { n: number },
     ).toEqual({ n: 0 });
+  });
+});
+
+// ── The guardian accounts ───────────────────────────────────────────────────────────────────
+
+describe("the guardian accounts", () => {
+  /** A leg that looks for its due rows and finds none, or fails there. What one row's pass does is
+   *  test/founder/accountCreation.test.ts. */
+  function accounts(listDue: () => never[]) {
+    const list = vi.fn((_chainId: number, _nowMs: number, _limit: number) => listDue());
+    const deps = {
+      accounts: { listDue: list },
+      chainId: CHAIN_ID,
+    } as unknown as AccountCreationDeps;
+    return { list, deps };
+  }
+
+  test("every tick looks for the accounts due, `maxPerTick` at most, after the binding checks and before the housekeeping", async () => {
+    pointAt(deployedOrder(clock));
+    const { list, deps } = accounts(() => []);
+    const sw = sweeper({ guardianAccounts: deps, maxPerTick: 3 });
+    await sw.tick();
+    expect(list.mock.calls).toEqual([[CHAIN_ID, clock, 3]]);
+    const [bindingRead] = chain.linkedLegalBody.mock.invocationCallOrder;
+    const [looked] = list.mock.invocationCallOrder;
+    const [housekeepingRun] = expireEvidence.mock.invocationCallOrder;
+    expect(bindingRead).toBeLessThan(looked as number);
+    expect(looked).toBeLessThan(housekeepingRun as number);
+    clock += 30_000;
+    await sw.tick();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  test("a look that throws does not stop the tick, nor the next one", async () => {
+    const { list, deps } = accounts(() => {
+      throw new DiskFault();
+    });
+    const sw = sweeper({ guardianAccounts: deps });
+    await sw.tick();
+    expect(linesNamed("legal_body_sweep_failed")).toEqual([
+      expect.objectContaining({ level: "warn", leg: "guardian_accounts", errorName: "DiskFault" }),
+    ]);
+    expect(lines.join("\n")).not.toContain("hidden-location");
+    expect(expireEvidence).toHaveBeenCalledTimes(1);
+    await sw.tick();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  test("without the setting, the table of the accounts is never read", async () => {
+    db.exec("ALTER TABLE guardian_accounts RENAME TO guardian_accounts_gone");
+    await sweeper().tick();
+    expect(linesNamed("legal_body_sweep_failed")).toEqual([]);
   });
 });
 

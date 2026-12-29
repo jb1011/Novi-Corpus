@@ -35,6 +35,7 @@ import { withKeyedLock } from "../../src/payments/keyedMutex";
 import type { CompanyCheckResult } from "../../src/persistence/companyCheckRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
+import { listedOnly } from "../helpers/accessFixtures";
 import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
@@ -460,6 +461,30 @@ describe("createOrder", () => {
     expect(eventCount()).toBe(0);
     // At most two orphan files, named by an id no row holds.
     expect(s.docStore.files.size).toBe(2);
+  });
+
+  test("where a company's Guardian is an account of its own, no order is taken yet: right after the access list, before anything is read or written", () => {
+    const companyId = company(tenant);
+    const closed = orderDeps({ ordersNotOpen: true, world: undefined });
+    const err = refused(
+      () => createOrder(closed, legacyCaller(tenant), { companyId }),
+      "orders_not_open",
+      503,
+    );
+    expect(err.message).toBe("Your agent's agreement cannot be prepared here yet.");
+    refused(
+      () => createOrder({ ...closed, access: listedOnly([]) }, legacyCaller(tenant), { companyId }),
+      "access_by_invitation",
+      403,
+    );
+    expect([rowCount(), eventCount(), s.docStore.files.size]).toEqual([0, 0, 0]);
+    // Off, the same order passes as ever.
+    for (const ordersNotOpen of [false, undefined])
+      expect(
+        createOrder(orderDeps({ ordersNotOpen }), legacyCaller(tenant), {
+          companyId: company(tenant),
+        }).id,
+      ).toMatch(/^lb_/);
   });
 });
 

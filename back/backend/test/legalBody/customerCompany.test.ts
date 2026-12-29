@@ -45,9 +45,11 @@ import {
   SqliteCompanyRepository,
 } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteGuardianAccountRepository } from "../../src/persistence/guardianAccountRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
+import { SqliteRecoveryKitRepository } from "../../src/persistence/recoveryKitRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -69,6 +71,7 @@ import {
   sandboxCustomerCompanyDeps,
   worldFor as worldOf,
 } from "../helpers/customerCompanyFixtures";
+import { KIT_CHAIN, kit } from "../helpers/founderKits";
 
 /**
  * The two doors as their routes run them, through the door checks, which answer clear on the
@@ -328,6 +331,39 @@ test("the exact values: the provider, the placeholder, the sandbox declarant and
   expect(CUSTOMER_COMPANY_PLACEHOLDER).toBe("not applicable: an existing company");
   expect(SYNTHETIC_DECLARANT).toEqual({ name: "Novi Sandbox Declarant", title: "Manager" });
   expect(CUSTOMER_COMPANIES_PER_TENANT_PER_DAY).toBe(5);
+});
+
+test("a founder who has a guardian account planned declares a company as ever: it has none, and theirs stays free", async () => {
+  const accountId = seedLegacyAccount(db, owner.address);
+  const { hash, addresses } = kit(0);
+  const kept = new SqliteRecoveryKitRepository(db).keep({
+    accountId,
+    addressesHash: hash,
+    addresses,
+    at: nowMs,
+  });
+  const accounts = new SqliteGuardianAccountRepository(db);
+  const planned = accounts.plan({
+    accountId,
+    companyId: null,
+    chainId: KIT_CHAIN,
+    address: OTHER_FACTORY,
+    owner: owner.address,
+    ownerKind: "sign_in_wallet",
+    kitId: kept.kitId,
+    kitIndex: 0,
+    kitAddress: addresses[0] as Address,
+    saltNonce: "1",
+    plannedAt: nowMs,
+  });
+  const { created, companyId } = await createCustomerCompany(
+    deps(),
+    owner.address,
+    await signed(TYPED),
+  );
+  expect(created).toBe(true);
+  expect(accounts.inUseOf(companyId)).toBeUndefined();
+  expect(accounts.list(accountId)).toEqual([planned]);
 });
 
 describe("on a production deployment, with the wording approved", () => {

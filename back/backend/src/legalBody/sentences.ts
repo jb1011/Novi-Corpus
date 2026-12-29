@@ -449,6 +449,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …and every wallet kept with a Face ID sign-in owns an account.
   owner_wallet_needed:
     "This sign-in has no wallet left for one more company. Write to support@novicorpus.com.",
+  // An order, while the Guardian of a company is to be its own account and no order names it yet.
+  orders_not_open: "Your agent's agreement cannot be prepared here yet.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

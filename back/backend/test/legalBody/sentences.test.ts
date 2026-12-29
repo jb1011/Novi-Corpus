@@ -209,6 +209,7 @@ const NAMED_CODES = [
   "kit_not_accepted",
   "kit_in_use",
   "owner_wallet_needed",
+  "orders_not_open",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";

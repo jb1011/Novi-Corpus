@@ -2583,6 +2583,25 @@ CREATE TRIGGER trg_guardian_accounts_company_bound
   BEGIN
     SELECT RAISE(ABORT, 'guardian_accounts: a company is one of its own account');
   END;
+CREATE TRIGGER trg_guardian_accounts_owner_bound
+  BEFORE UPDATE ON guardian_accounts FOR EACH ROW
+  WHEN OLD.company_id IS NULL AND NEW.company_id IS NOT NULL
+    AND ((NEW.owner_kind = 'owner_wallet'
+      AND NOT EXISTS (SELECT 1 FROM reserved_owner_wallets
+                       WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id))
+    OR (NEW.owner_kind = 'sign_in_wallet'
+      AND (NOT EXISTS (SELECT 1 FROM account_wallets
+                        WHERE lower(wallet) = lower(NEW.owner) AND account_id = NEW.account_id)
+        OR EXISTS (SELECT 1 FROM reserved_owner_wallets WHERE lower(wallet) = lower(NEW.owner))
+        OR (EXISTS (SELECT 1 FROM founder_sign_ins
+                     WHERE lower(sign_in_wallet) = lower(NEW.owner))
+          AND NOT EXISTS (SELECT 1 FROM guardian_accounts
+                           WHERE company_id = NEW.company_id AND account_id = NEW.account_id
+                             AND owner_kind = 'sign_in_wallet'
+                             AND lower(owner) = lower(NEW.owner))))))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_accounts: the owner is not one its account may give');
+  END;
 CREATE TRIGGER trg_guardian_accounts_live_send
   BEFORE UPDATE ON guardian_accounts FOR EACH ROW
   WHEN NEW.state = 'planned' AND NEW.out_of_use_at IS NOT NULL
@@ -2673,6 +2692,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798565648215');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798565648215');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798565648232');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798568699009');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798568699009');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798568699025');

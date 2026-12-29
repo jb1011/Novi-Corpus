@@ -535,8 +535,9 @@ export class ArcAdapter {
 
   /**
    * The gas `call` needs, and its simulation: the exact bytes, from the platform's address. A
-   * revert throws `DirectCallRevertedError`; a transport failure is rethrown untouched, and viem's
-   * message then spells out the call's data, so a caller logs its `shortMessage` at most.
+   * revert throws `DirectCallRevertedError`, and a call that runs out of the node's own gas
+   * `DirectCallOutOfGasError`; a transport failure is rethrown untouched, and viem's message then
+   * spells out the call's data, so a caller logs its `shortMessage` at most.
    *
    * Asked with the ADDRESS and not the account: viem then sends one `eth_estimateGas` with no fee
    * in it, so what the platform holds does not shape the answer and a revert is the contract's.
@@ -1153,13 +1154,16 @@ export class ArcAdapter {
    * advanced without that transaction, which (after a second receipt read) is what makes it
    * `dropped` rather than merely slow. Same rule, same reason, as `submitterNonce()` in the
    * AgentBook registrar.
+   *
+   * With `blockNumber`, the count at that block: for a caller that reads something else at the same
+   * block and must not compare two moments.
    */
-  async platformNonce(): Promise<number> {
+  async platformNonce(blockNumber?: bigint): Promise<number> {
     const account = this.d.managerWallet.account;
     if (!account) throw new Error("ArcAdapter: manager wallet has no account");
     return this.d.publicClient.getTransactionCount({
       address: account.address,
-      blockTag: "latest",
+      ...(blockNumber === undefined ? { blockTag: "latest" } : { blockNumber }),
     });
   }
 

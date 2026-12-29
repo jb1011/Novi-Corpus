@@ -61,6 +61,8 @@ export interface FounderDeps {
   kitBucket: (accountId: string) => Pick<TokenBucket, "take">;
   /** Asked each time an account has its next guardian account planned at the door. */
   planBucket: (accountId: string) => Pick<TokenBucket, "take">;
+  /** Asked each time an account reads one of its guardian accounts on chain. */
+  readingBucket: (accountId: string) => Pick<TokenBucket, "take">;
   /** The checks of the wallets that will own an account. */
   screening: ScreeningDeps;
   /** Absent, Face ID is not offered, and a founder who signs in with it cannot be checked. */

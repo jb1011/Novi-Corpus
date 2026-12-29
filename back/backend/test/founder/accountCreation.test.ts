@@ -1,0 +1,1162 @@
+/**
+ * A company's guardian account created on chain by our relay: when it is, what is signed for it,
+ * what a pass that breaks off leaves, and what makes a row `created`. The platform pays for each
+ * creation, so a signature is asked for once the company is cleared and never twice for one
+ * account; and only the chain says that an account is there.
+ *
+ * The database, the tables' rules and the founders are the real ones; the chain and the platform's
+ * key are in memory (`helpers/accountCreationFakes.ts`).
+ */
+import { type Address, decodeFunctionData, getAddress } from "viem";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+  type DirectCall,
+  DirectCallOutOfGasError,
+  DirectCallRevertedError,
+} from "../../src/adapters/arc/directCall";
+import { resetSenderNonces, withSenderLock } from "../../src/adapters/arc/senderLock";
+import { abandonFormedCompany } from "../../src/formation/abandonFormed";
+import {
+  ACCOUNT_CREATE_GAS_CEILING,
+  ACCOUNT_CREATE_MAX_FEE_WEI,
+  ACCOUNT_REBROADCAST_AFTER_MS,
+  ACCOUNT_SENDS_PER_ROW_PER_DAY,
+  type AccountCreationDeps,
+  companyCleared,
+  settleDueAccounts,
+  settleGuardianAccount,
+} from "../../src/founder/accountCreation";
+import { guardianAccountInUse, planGuardianAccount } from "../../src/founder/guardianAccounts";
+import {
+  createAccountCall,
+  guardianAccountInitializer,
+  proxyFactoryAbi,
+} from "../../src/guardianAccount/safeAccount";
+import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
+import { alertOf } from "../../src/observability/criticalAlerts";
+import {
+  type CompanyCheckResult,
+  SqliteCompanyCheckRepository,
+} from "../../src/persistence/companyCheckRepository";
+import {
+  type CompanyStatus,
+  SqliteCompanyRepository,
+} from "../../src/persistence/companyRepository";
+import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import type { GuardianAccountRow } from "../../src/persistence/guardianAccountRepository";
+import { SqliteGuardianAccountSendRepository } from "../../src/persistence/guardianAccountSendRepository";
+import { abandonFormation } from "../../src/workflow/formationStep";
+import {
+  ESTIMATE,
+  type FakeAccountNode,
+  RELAY,
+  fakeAccountNode,
+} from "../helpers/accountCreationFakes";
+import { type FounderHarness, deferred, founderHarness } from "../helpers/founderFakes";
+import { KIT_CHAIN, type TestFounder, founderKits, kit } from "../helpers/founderKits";
+import { appendCheck } from "../helpers/legalBodyFixtures";
+import { clearScreening, clearedAtDoor } from "../helpers/screeningFixtures";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+let h: FounderHarness;
+let k: ReturnType<typeof founderKits>;
+let n: FakeAccountNode;
+let deps: AccountCreationDeps;
+let companies: SqliteCompanyRepository;
+let checks: SqliteCompanyCheckRepository;
+
+function start(p: Parameters<typeof founderHarness>[0] = {}) {
+  h = founderHarness({ invitationRequired: false, ...p });
+  k = founderKits(h);
+  h.founder.planBucket = () => ({ take: () => true });
+  n = fakeAccountNode(KIT_CHAIN);
+  companies = new SqliteCompanyRepository(h.db);
+  checks = new SqliteCompanyCheckRepository(h.db);
+  deps = {
+    accounts: h.founder.guardianAccounts,
+    sends: new SqliteGuardianAccountSendRepository(h.db),
+    companies,
+    checks,
+    chain: n.chain,
+    relay: n.relay,
+    chainId: KIT_CHAIN,
+    offered: () => h.gate.offered,
+    maxCreatesPerDay: 20,
+    screening: h.founder.screening,
+    transaction: (fn) => h.db.transaction(fn).immediate(),
+  };
+}
+beforeEach(() => {
+  resetSenderNonces();
+  start();
+});
+afterEach(() => h.close());
+
+/** The kit of a founder, kept without its doors: a hundred signatures are another file's subject. */
+function keepKit(who: TestFounder, i = 0): void {
+  const { hash, addresses } = kit(i);
+  h.founder.kits.keep({
+    accountId: who.accountId,
+    addressesHash: hash,
+    addresses,
+    at: h.clock.ms,
+  });
+}
+const rowOf = (id: string): GuardianAccountRow => {
+  const row = h.founder.guardianAccounts.find(id);
+  if (row === undefined) throw new Error(`no row ${id}`);
+  return row;
+};
+const clear = (who: TestFounder, address: Address) =>
+  clearedAtDoor(h.founder.screening, who.accountId, [{ kind: "wallet", address }]);
+
+interface Bound {
+  who: TestFounder;
+  id: string;
+  companyId: string;
+}
+/** The founder's next account, bound to a new company, with its owner's clear verdict. */
+function bindNext(who: TestFounder, status: CompanyStatus = "ready"): Bound {
+  const row = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+  const companyId = k.company(who.accountId, status);
+  expect(h.founder.guardianAccounts.bind(row.guardianAccountId, companyId, h.clock.ms)).toBe(true);
+  clear(who, row.owner);
+  return { who, id: row.guardianAccountId, companyId };
+}
+/** A founder with a kit and a wallet of their own, and the account of their company. */
+async function bound(status: CompanyStatus = "ready", i = 0): Promise<Bound> {
+  const who = await k.ownWallet();
+  keepKit(who, i);
+  return bindNext(who, status);
+}
+const settle = (id: string) => settleGuardianAccount(deps, rowOf(id), h.clock.ms);
+const tick = (limit = 5) => settleDueAccounts(deps, h.clock.ms, limit);
+const due = () => deps.accounts.listDue(KIT_CHAIN, h.clock.ms, 50).map((r) => r.guardianAccountId);
+const sends = () => k.rows("guardian_account_sends");
+const inMs = (id: string) => rowOf(id).nextCheckAt - h.clock.ms;
+const critical = () => h.lines.filter((line) => line.severity === "CRITICAL");
+/** The next creation of the relay is refused by the node. */
+const failSends = (err: Error = new Error("the node did not answer")) => {
+  n.before.sendRawDirectCall = () => {
+    throw err;
+  };
+};
+
+/** A company its owner declared, bound to the founder's next account. */
+function bindDeclared(who: TestFounder, results: CompanyCheckResult[] = []): Bound {
+  const made = bindNext(who);
+  h.db
+    .prepare("UPDATE companies SET provider = ? WHERE company_id = ?")
+    .run(CUSTOMER_PROVIDER, made.companyId);
+  for (const result of results) appendCheck(checks, made.companyId, result);
+  return made;
+}
+
+/** The two ways a company is abandoned once it is paid: by its founder, and by the sweeper or an
+ *  operator's own process after a filing that was refused. */
+const ABANDONS: [string, (b: Bound) => void][] = [
+  [
+    "by its founder",
+    ({ who, companyId }) =>
+      abandonFormedCompany(
+        {
+          companies,
+          parties: new SqliteFormationPartyRepository(h.db),
+          requests: new SqliteFormationRepository(h.db),
+          transaction: (fn) => h.db.transaction(fn)(),
+        },
+        who.accountId,
+        companyId,
+      ),
+  ],
+  [
+    "after its filing failed",
+    ({ companyId }) => {
+      const requests = new SqliteFormationRepository(h.db);
+      requests.claimAllSteps(companyId);
+      requests.transition(companyId, "create_provider", "pending", "failed", { error: "refused" });
+      expect(
+        abandonFormation(requests, companies, companyId, "operator abandon", {
+          transaction: (fn) => h.db.transaction(fn)(),
+        }),
+      ).toBe(true);
+    },
+  ],
+];
+
+// ---------------------------------------------------------------------------------------------
+// The company is cleared
+// ---------------------------------------------------------------------------------------------
+
+describe("a company is cleared", () => {
+  /** What the latest check may be, after others that no longer count. */
+  const HISTORIES: CompanyCheckResult[][] = [
+    [],
+    ["passed"],
+    ["failed"],
+    ["passed", "failed"],
+    ["failed", "passed"],
+    ["passed", "revoked"],
+    ["passed", "revoked", "reinstated"],
+    ["passed", "revoked", "reinstated", "passed"],
+  ];
+
+  test("one we form: ready, and its latest check is no revocation; a declared one: its latest check passed; an abandoned one never. The list of the due rows says the same", async () => {
+    const who = await k.ownWallet();
+    keepKit(who);
+    for (const provider of ["doola", CUSTOMER_PROVIDER])
+      for (const status of ["draft", "ready", "abandoned"] as const)
+        for (const history of HISTORIES) {
+          const latest = history.at(-1);
+          const expected =
+            status !== "abandoned" &&
+            (provider === CUSTOMER_PROVIDER
+              ? latest === "passed"
+              : status === "ready" && latest !== "revoked");
+          const { id, companyId } = bindNext(who);
+          for (const result of history) appendCheck(checks, companyId, result);
+          h.db
+            .prepare("UPDATE companies SET provider = ?, status = ? WHERE company_id = ?")
+            .run(provider, status, companyId);
+          const what = `${provider} ${status} ${history.join(",")}`;
+          expect(companyCleared(deps, companyId), what).toBe(expected);
+          // A row of an abandoned company is in the list too: it is put away there.
+          expect(due(), what).toEqual(expected || status === "abandoned" ? [id] : []);
+          k.putAway(id);
+        }
+    expect(companyCleared(deps, "co_none")).toBe(false);
+  });
+
+  test("a company nobody paid for costs no pass and no schedule: paid three hours later, its account is sent at the next tick", async () => {
+    const { id, companyId } = await bound("draft");
+    const before = rowOf(id);
+    for (let i = 0; i < 6; i += 1) {
+      h.clock.ms += HOUR / 2;
+      await tick();
+      expect(await settle(id)).toBe("waiting");
+    }
+    expect(rowOf(id)).toEqual(before);
+    expect([n.sent, n.calls().filter((call) => call !== "read")]).toEqual([[], []]);
+    companies.setStatus(companyId, "draft", "ready");
+    await tick();
+    expect(n.sent).toHaveLength(1);
+  });
+
+  test("a declared company's account is sent only once its check passed", async () => {
+    const who = await k.ownWallet();
+    keepKit(who);
+    const { id, companyId } = bindDeclared(who);
+    await tick();
+    expect(await settle(id)).toBe("waiting");
+    appendCheck(checks, companyId, "failed");
+    await tick();
+    expect(await settle(id)).toBe("waiting");
+    expect(n.sent).toEqual([]);
+    appendCheck(checks, companyId, "passed");
+    await tick();
+    expect(n.sent).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The creation
+// ---------------------------------------------------------------------------------------------
+
+describe("the creation", () => {
+  test("is estimated, then prepared, then signed, then stored, then sent, and only the last three hold the send lock", async () => {
+    const { id } = await bound();
+    const seen: unknown[] = [];
+    n.before.signDirectCall = () => seen.push(sends());
+    n.before.sendRawDirectCall = () => seen.push(sends());
+    expect(await settle(id)).toBe("sent");
+    expect(n.asked).toEqual([
+      { call: "read", locked: false },
+      { call: "estimateDirectCall", locked: false },
+      { call: "prepareDirectCall", locked: false },
+      { call: "signDirectCall", locked: true },
+      { call: "sendRawDirectCall", locked: true },
+    ]);
+    const stored = {
+      tx_hash: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+      guardian_account_id: id,
+      nonce: 5,
+      raw_tx: n.sent[0],
+      gas: Number((ESTIMATE * 125n) / 100n),
+      signed_at: h.clock.ms,
+      last_broadcast_at: null,
+      dead_at: null,
+    };
+    // Nothing is stored at the signature; the whole row is, before the bytes leave.
+    expect(seen).toEqual([[], [stored]]);
+    expect(sends()).toEqual([{ ...stored, last_broadcast_at: h.clock.ms }]);
+    // Signed is not created.
+    expect(rowOf(id)).toMatchObject({ state: "planned", createdAt: null, outOfUseAt: null });
+    expect(inMs(id)).toBe(MINUTE);
+    expect(h.lines).toEqual([]);
+  });
+
+  test("is the call the row's owner, kit address and salt give, to the factory", async () => {
+    const { id } = await bound();
+    await settle(id);
+    const { owner, kitAddress, saltNonce } = rowOf(id);
+    const initializer = guardianAccountInitializer(n.table, { owner, kit: kitAddress });
+    const [call] = n.signed;
+    expect(call).toMatchObject(createAccountCall(n.table, initializer, BigInt(saltNonce)));
+    expect(decodeFunctionData({ abi: proxyFactoryAbi, data: call?.data ?? "0x" }).args).toEqual([
+      n.table.safeSingleton,
+      initializer,
+      BigInt(saltNonce),
+    ]);
+    // What the prepared transaction carries is what was simulated: nobody can write into it.
+    const carried = n.prepared[0]?.call as DirectCall;
+    expect(() => Object.assign(carried, { to: RELAY })).toThrow(TypeError);
+    expect(() => Object.assign(carried, { data: "0xdead" })).toThrow(TypeError);
+  });
+
+  test("the chain shows the account: created, with the block it was read at and our transaction, and its address is asked about at once", async () => {
+    const { id, who } = await bound();
+    await settle(id);
+    const hash = sends()[0]?.tx_hash as `0x${string}`;
+    const row = rowOf(id);
+    const from = n.create(row);
+    n.receipts.set(hash, "success");
+    const block = n.nextBlock();
+    expect(block).toBeGreaterThan(from);
+    h.clock.ms += MINUTE;
+    await tick();
+    expect(rowOf(id)).toEqual({
+      ...row,
+      state: "created",
+      createdAt: h.clock.ms,
+      createdBlock: Number(block),
+      createTxHash: hash,
+    });
+    expect(
+      h.founder.screening.repo.latestScreened(
+        { tenantId: who.accountId, kind: "wallet", key: row.address },
+        "production",
+      ),
+    ).toMatchObject({ moment: "recheck", at: h.clock.ms, result: "clear" });
+    // And that is the end of it: nothing more is read or sent, asked for or not.
+    const asked = n.asked.length;
+    h.clock.ms += HOUR;
+    expect(due()).toEqual([]);
+    await tick();
+    expect(await settle(id)).toBe("created");
+    expect([n.asked.length, n.sent.length]).toEqual([asked, 1]);
+  });
+
+  test("a receipt creates nothing: the row waits until the account is read as planned", async () => {
+    const { id } = await bound();
+    await settle(id);
+    n.receipts.set(sends()[0]?.tx_hash as `0x${string}`, "success");
+    h.clock.ms += MINUTE;
+    expect(await settle(id)).toBe("waiting");
+    expect(rowOf(id).state).toBe("planned");
+  });
+
+  test("somebody else created the very account first: it is created, with no transaction of ours and nothing sent", async () => {
+    const { id } = await bound();
+    n.create(rowOf(id));
+    expect(await settle(id)).toBe("created");
+    expect(rowOf(id)).toMatchObject({ state: "created", createTxHash: null });
+    expect(n.calls()).toEqual(["read"]);
+  });
+
+  test("somebody else created it while ours was on its way: ours is not the one that did", async () => {
+    const { id } = await bound();
+    await settle(id);
+    n.create(rowOf(id));
+    n.receipts.set(sends()[0]?.tx_hash as `0x${string}`, "reverted");
+    expect(await settle(id)).toBe("created");
+    expect(rowOf(id).createTxHash).toBeNull();
+  });
+
+  test("another process puts the row away while the chain is read: it is not created over that", async () => {
+    const { id } = await bound();
+    n.create(rowOf(id));
+    n.before.read = () => deps.accounts.putOutOfUse(id, h.clock.ms);
+    expect(await settle(id)).toBe("out_of_use");
+    expect(rowOf(id)).toMatchObject({ state: "planned", createdAt: null, outOfUseAt: h.clock.ms });
+  });
+
+  test("another process marks it created while the chain is read: what that one wrote stays", async () => {
+    const { id } = await bound();
+    n.create(rowOf(id));
+    const theirs = { at: h.clock.ms - 1, block: 7, txHash: null, outOfUse: false };
+    n.before.read = () => deps.accounts.markCreated(id, theirs);
+    expect(await settle(id)).toBe("created");
+    expect(rowOf(id)).toMatchObject({ createdAt: theirs.at, createdBlock: 7 });
+  });
+
+  test("a row that changed since it was listed is read again before anything is asked", async () => {
+    const { id } = await bound();
+    const listed = rowOf(id);
+    deps.accounts.putOutOfUse(id, h.clock.ms);
+    expect(await settleGuardianAccount(deps, listed, h.clock.ms)).toBe("out_of_use");
+    expect(n.asked).toEqual([]);
+  });
+
+  test("the contracts not verified: nothing is read, and the row keeps its schedule", async () => {
+    const { id } = await bound();
+    const before = rowOf(id);
+    h.gate.offered = false;
+    expect(await settle(id)).toBe("waiting");
+    await tick();
+    expect([rowOf(id), n.asked]).toEqual([before, []]);
+    h.gate.offered = true;
+    await tick();
+    expect(n.sent).toHaveLength(1);
+  });
+
+  test("a row no company has, or of another chain, is not worked on", async () => {
+    const who = await k.ownWallet();
+    keepKit(who);
+    const row = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+    expect(await settle(row.guardianAccountId)).toBe("waiting");
+    const { id } = bindNext(who);
+    deps.chainId = KIT_CHAIN + 1;
+    expect(await settle(id)).toBe("waiting");
+    expect([n.asked, deps.accounts.listDue(KIT_CHAIN + 1, h.clock.ms, 5)]).toEqual([[], []]);
+  });
+
+  test("two passes at once sign one creation", async () => {
+    const { id } = await bound();
+    expect((await Promise.all([settle(id), settle(id)])).sort()).toEqual(["sent", "waiting"]);
+    expect([n.signed.length, sends().length]).toEqual([1, 1]);
+  });
+});
+
+describe("an account that is not as planned", () => {
+  test.each([
+    [
+      "two add-ons",
+      { modules: ["m", "n"].map((_, i) => getAddress(`0x${`${i + 1}`.repeat(40)}`)) },
+      ["modules"],
+    ],
+    ["another owner", { owners: [getAddress(`0x${"3".repeat(40)}`)] }, ["owners"]],
+    ["other code", { codeHash: `0x${"4".repeat(64)}` as const }, ["other_code"]],
+  ])(
+    "%s: the row stays planned, one critical line says what differs, and it is looked at an hour later",
+    async (_, change, differences) => {
+      const { id } = await bound();
+      n.create(rowOf(id), change);
+      expect(await settle(id)).toBe("not_as_planned");
+      expect(rowOf(id)).toMatchObject({ state: "planned", outOfUseAt: null });
+      expect(inMs(id)).toBe(HOUR);
+      expect(h.lines).toEqual([
+        {
+          opslog: "guardian_account_not_as_planned",
+          at: expect.any(String),
+          level: "error",
+          severity: "CRITICAL",
+          guardianAccountId: id,
+          differences,
+        },
+      ]);
+      expect(n.calls()).toEqual(["read"]);
+      // The same row an hour later, and another row, are the same alert.
+      const [{ opslog, at, ...fields } = {} as Record<string, unknown>] = h.lines;
+      expect(alertOf(opslog as string, fields)?.key).toBe("guardian_account_not_as_planned");
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// What was sent
+// ---------------------------------------------------------------------------------------------
+
+describe("what was sent", () => {
+  test("a send that fails leaves its row, and a later pass sends the same bytes again: one creation in all", async () => {
+    const { id } = await bound();
+    failSends();
+    expect(await settle(id)).toBe("sent");
+    const [stored] = sends();
+    expect(stored).toMatchObject({ last_broadcast_at: null, dead_at: null });
+    expect(h.lines).toEqual([
+      {
+        opslog: "guardian_account_send_failed",
+        at: expect.any(String),
+        level: "warn",
+        guardianAccountId: id,
+        errorName: "Error",
+      },
+    ]);
+    n.before.sendRawDirectCall = undefined;
+    // Younger than ten minutes it waits, a minute at a time.
+    for (let waited = MINUTE; waited < ACCOUNT_REBROADCAST_AFTER_MS; waited += MINUTE) {
+      h.clock.ms += MINUTE;
+      expect(await settle(id)).toBe("waiting");
+      expect(inMs(id)).toBe(MINUTE);
+    }
+    expect(n.sent).toHaveLength(1);
+    h.clock.ms += MINUTE;
+    expect(await settle(id)).toBe("waiting");
+    expect(n.sent).toEqual([stored?.raw_tx, stored?.raw_tx]);
+    expect(sends()).toEqual([{ ...stored, last_broadcast_at: h.clock.ms }]);
+    expect([n.signed.length, inMs(id)]).toEqual([1, MINUTE]);
+    expect(n.asked.at(-1)).toEqual({ call: "sendRawDirectCall", locked: true });
+    // Ten minutes are counted from that one.
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS - 1;
+    await settle(id);
+    expect(n.sent).toHaveLength(2);
+  });
+
+  test("a node that has the bytes already is no failure", async () => {
+    const { id } = await bound();
+    await settle(id);
+    failSends(new Error("already known"));
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("waiting");
+    expect(sends()[0]?.last_broadcast_at).toBe(h.clock.ms);
+    expect(h.lines).toEqual([]);
+  });
+
+  test("a node that does not take them leaves the row as it was, with one line", async () => {
+    const { id } = await bound();
+    await settle(id);
+    const before = sends();
+    failSends();
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("waiting");
+    expect([sends(), inMs(id)]).toEqual([before, MINUTE]);
+    expect(h.linesOf("guardian_account_send_failed")).toHaveLength(1);
+  });
+
+  test("its nonce passed and no account is there, both read at the block of the reading: it is dead, and a new one is signed at once", async () => {
+    const { id } = await bound();
+    await settle(id);
+    const [first] = sends();
+    const block = n.nextBlock(1);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    n.reads.length = 0;
+    expect(await settle(id)).toBe("sent");
+    const { address } = rowOf(id);
+    expect(n.reads).toEqual([
+      { call: "read", address, block },
+      { call: "platformNonce", block },
+      { call: "codeHash", address, block },
+    ]);
+    expect(sends()).toHaveLength(2);
+    expect(sends().find((s) => s.tx_hash === first?.tx_hash)?.dead_at).toBe(h.clock.ms);
+    expect(n.sent).toHaveLength(2);
+    expect(n.signed.map((s) => s.nonce)).toEqual([5, 6]);
+    // The same creation, signed anew.
+    expect(n.signed[1]?.data).toBe(n.signed[0]?.data);
+  });
+
+  test("a nonce that is the next one, or passed after that block, or an account at that block: not dead", async () => {
+    const { id } = await bound();
+    await settle(id);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("waiting");
+    // Mined while the pass runs, in a block after the one that was read.
+    n.before.read = () => {
+      n.nextBlock(1);
+    };
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("waiting");
+    // The account's own reading came from a node that is behind: the code at the block says more.
+    n.before.read = undefined;
+    const block = n.create(rowOf(id));
+    const { read } = n.chain;
+    n.chain.read = async (account) => ({ ...(await read(account, block - 1n)), block });
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("waiting");
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]?.dead_at).toBeNull();
+    n.chain.read = read;
+    expect(await settle(id)).toBe("created");
+  });
+
+  test("three a day for one account; the fourth waits, with one critical line", async () => {
+    const { id } = await bound();
+    for (let i = 0; i < ACCOUNT_SENDS_PER_ROW_PER_DAY; i += 1) {
+      expect(await settle(id), `${i}`).toBe("sent");
+      n.nextBlock(1);
+      h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    }
+    const asked = n.calls().length;
+    expect(await settle(id)).toBe("capped");
+    expect(n.sent).toHaveLength(3);
+    expect(sends().filter((s) => s.dead_at === null)).toEqual([]);
+    // Nothing is asked for a creation that will not be signed.
+    expect(n.calls().slice(asked)).toEqual(["read", "platformNonce", "codeHash"]);
+    expect(inMs(id)).toBe(HOUR);
+    expect(critical()).toEqual([
+      {
+        opslog: "guardian_account_creates_capped",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        kind: "account",
+        guardianAccountId: id,
+      },
+    ]);
+    // A day after the first one there is room again.
+    h.clock.ms += 24 * HOUR - 3 * ACCOUNT_REBROADCAST_AFTER_MS;
+    expect(await settle(id)).toBe("capped");
+    h.clock.ms += 1;
+    expect(await settle(id)).toBe("sent");
+  });
+
+  test("so many a day in all, whoever's; the line comes once an hour, not once a row", async () => {
+    deps.maxCreatesPerDay = 2;
+    const rows = [await bound("ready", 0), await bound("ready", 1), await bound("ready", 2)];
+    const who = rows[2]?.who as TestFounder;
+    rows.push(bindNext(who));
+    const outcomes = [];
+    for (const { id } of rows) outcomes.push(await settle(id));
+    expect(outcomes).toEqual(["sent", "sent", "capped", "capped"]);
+    expect(h.linesOf("guardian_account_creates_capped")).toMatchObject([{ kind: "all" }]);
+    h.clock.ms += HOUR;
+    await tick();
+    expect(h.linesOf("guardian_account_creates_capped")).toHaveLength(2);
+    expect(n.signed).toHaveLength(2);
+  });
+
+  test("one that is dead was signed all the same: it counts, and it is dead once", async () => {
+    deps.maxCreatesPerDay = 1;
+    const { id } = await bound();
+    await settle(id);
+    n.nextBlock(1);
+    h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    const at = h.clock.ms;
+    expect(await settle(id)).toBe("capped");
+    expect(critical()).toMatchObject([{ kind: "all" }]);
+    const [send] = deps.sends.list(id);
+    expect(deps.sends.markDead(send?.txHash ?? "0x", at + 1)).toBe(false);
+    expect(sends()).toMatchObject([{ dead_at: at }]);
+  });
+
+  test("the caps are counted again where the send is stored", async () => {
+    deps.maxCreatesPerDay = 1;
+    const [one, two] = [await bound("ready", 0), await bound("ready", 1)];
+    // Another process stores one between our count and our signature.
+    n.before.signDirectCall = () => {
+      k.send(two.id);
+    };
+    expect(await settle(one.id)).toBe("waiting");
+    expect([sends().length, n.sent]).toEqual([1, []]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The checks of the wallets
+// ---------------------------------------------------------------------------------------------
+
+describe("the checks of the wallets", () => {
+  /** What the screener answers of a wallet, and whom it was asked about. */
+  let verdict: "clear" | "hit" | "error";
+  let asked: string[];
+  const watched = () => {
+    h.close();
+    verdict = "clear";
+    asked = [];
+    start({
+      screening: (db, now) => ({
+        ...clearScreening(db, now),
+        wallets: {
+          provider: "sandbox",
+          scope: null,
+          screenWallet: async (address: string) => {
+            asked.push(address.toLowerCase());
+            return { verdict, matches: [], partial: false };
+          },
+        },
+      }),
+    });
+  };
+  /** Bound with no verdict of its owner. */
+  const unchecked = async () => {
+    const who = await k.ownWallet();
+    keepKit(who);
+    const row = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+    k.bind(row.guardianAccountId, k.company(who.accountId, "ready"));
+    asked.length = 0;
+    return { who, id: row.guardianAccountId };
+  };
+
+  test("an owner with no verdict is held and asked about: a minute, then twice as long each time, an hour at most", async () => {
+    watched();
+    const { id, who } = await unchecked();
+    verdict = "error";
+    const waits: number[] = [];
+    for (let i = 0; i < 9; i += 1) {
+      expect(await settle(id)).toBe("held");
+      waits.push(inMs(id) / MINUTE);
+      h.clock.ms += inMs(id);
+    }
+    expect(waits).toEqual([1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    expect(asked).toEqual(waits.map(() => who.key.address.toLowerCase()));
+    expect(n.calls().every((call) => call === "read")).toBe(true);
+    // The answer comes with the next question; the pass after it goes on, and counts anew.
+    verdict = "clear";
+    expect(await settle(id)).toBe("held");
+    expect(await settle(id)).toBe("sent");
+    expect(rowOf(id).checks).toBe(0);
+  });
+
+  test("a verdict past its age is asked for again; within it nobody is", async () => {
+    watched();
+    const { id, who } = await unchecked();
+    clear(who, who.key.address);
+    // Older than a door takes it, and at its age exactly, it is still good.
+    h.clock.ms += 7 * 24 * HOUR;
+    n.node.estimate = 9_000_000n;
+    expect(await settle(id)).toBe("waiting");
+    n.node.estimate = ESTIMATE;
+    expect(asked).toEqual([]);
+    h.clock.ms += 1;
+    expect(await settle(id)).toBe("held");
+    expect(asked).toHaveLength(1);
+    h.clock.ms += 6 * 24 * HOUR;
+    expect(await settle(id)).toBe("sent");
+    expect(asked).toHaveLength(1);
+  });
+
+  test("an account on hold for another subject is held, though its owner is clear", async () => {
+    const { id, who } = await bound();
+    h.founder.screening.repo.appendScreened({
+      tenantId: who.accountId,
+      kind: "company_name",
+      key: "example works",
+      moment: "door",
+      provider: "sandbox",
+      providerScope: null,
+      result: "hit",
+      matches: [],
+      partial: false,
+      environment: "production",
+      at: h.clock.ms,
+    });
+    expect(await settle(id)).toBe("held");
+    expect(n.sent).toEqual([]);
+  });
+
+  test("a test deployment that checks nobody holds nobody; a production one with nothing that checks holds everybody", async () => {
+    watched();
+    const { id } = await unchecked();
+    const { screening } = deps;
+    deps.screening = { ...screening, enforce: false };
+    expect(await settle(id)).toBe("held");
+    deps.screening = { ...screening, enforce: false, environment: "sandbox" };
+    expect(await settle(id)).toBe("sent");
+    expect(asked).toEqual([]);
+  });
+
+  test("an account that is there is created whatever its founder's checks say", async () => {
+    watched();
+    const { id } = await unchecked();
+    verdict = "hit";
+    n.create(rowOf(id));
+    expect(await settle(id)).toBe("created");
+    expect(asked).toEqual([rowOf(id).address.toLowerCase()]);
+    expect(h.linesOf("screening_hit")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// What a creation may cost
+// ---------------------------------------------------------------------------------------------
+
+describe("a creation that is not signed", () => {
+  /** Nothing signed, one critical line with `code`, next look in an hour. */
+  const notSigned = async (id: string, code: string) => {
+    expect(await settle(id)).toBe("waiting");
+    expect([n.signed, n.sent, sends()]).toEqual([[], [], []]);
+    expect(h.lines).toEqual([
+      {
+        opslog: "guardian_account_not_created",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        code,
+        guardianAccountId: id,
+      },
+    ]);
+    expect(inMs(id)).toBe(HOUR);
+    const [{ opslog, at, ...fields } = {} as Record<string, unknown>] = h.lines;
+    // One alert an hour for each reason, however many rows.
+    expect(alertOf(opslog as string, fields)?.key).toBe(
+      `guardian_account_not_created|code=${code}`,
+    );
+  };
+
+  test("its gas above the ceiling; at the ceiling it is", async () => {
+    const { id } = await bound();
+    n.node.feePerGas = 1n;
+    n.node.estimate = 480_001n;
+    await notSigned(id, "gas_too_high");
+    expect(n.calls()).toEqual(["read", "estimateDirectCall"]);
+    n.node.estimate = 480_000n;
+    expect(await settle(id)).toBe("sent");
+    expect(n.signed[0]?.gas).toBe(ACCOUNT_CREATE_GAS_CEILING);
+  });
+
+  test("its fee above what we pay; at that it is", async () => {
+    const { id } = await bound();
+    n.node.estimate = 400_000n;
+    const most = ACCOUNT_CREATE_MAX_FEE_WEI / 500_000n;
+    n.node.feePerGas = most + 1n;
+    await notSigned(id, "fee_too_high");
+    n.node.feePerGas = most;
+    expect(await settle(id)).toBe("sent");
+  });
+
+  test("a transaction with no fee to bound is not signed", async () => {
+    const { id } = await bound();
+    n.node.feePerGas = undefined;
+    await expect(settle(id)).rejects.toThrow(/no fee/);
+    expect([n.signed, sends()]).toEqual([[], []]);
+  });
+
+  test.each([
+    ["reverts", new DirectCallRevertedError("create_guardian_account", "no"), "reverted"],
+    [
+      "runs out of the node's own gas",
+      new DirectCallOutOfGasError("create_guardian_account"),
+      "out_of_gas",
+    ],
+  ])("a simulation that %s", async (_, err, code) => {
+    const { id } = await bound();
+    n.before.estimateDirectCall = () => {
+      throw err;
+    };
+    await notSigned(id, code);
+  });
+
+  test.each(["estimateDirectCall", "prepareDirectCall"] as const)(
+    "a node that does not answer at %s says nothing of the creation: the row waits a minute, and the line names the error only",
+    async (call) => {
+      const { id } = await bound();
+      const { owner, kitAddress } = rowOf(id);
+      n.before[call] = () => {
+        // As an empty platform wallet shows, with the call's bytes in the message.
+        throw Object.assign(new Error(`insufficient funds ${owner} ${kitAddress}`), {
+          name: "EstimateGasExecutionError",
+        });
+      };
+      await tick();
+      expect(inMs(id)).toBe(MINUTE);
+      expect(h.lines).toEqual([
+        {
+          opslog: "legal_body_sweep_row_failed",
+          at: expect.any(String),
+          level: "warn",
+          guardianAccountId: id,
+          leg: "guardian_accounts",
+          errorName: "EstimateGasExecutionError",
+          rescheduled: true,
+        },
+      ]);
+      n.before[call] = undefined;
+      h.clock.ms += MINUTE;
+      await tick();
+      expect(n.sent).toHaveLength(1);
+    },
+  );
+
+  test("the row's facts no longer give its address", async () => {
+    const { id } = await bound();
+    const { find } = deps.accounts;
+    deps.accounts.find = (which) => {
+      const row = find.call(deps.accounts, which);
+      return row && { ...row, saltNonce: "7" };
+    };
+    await notSigned(id, "other_address");
+    expect(n.calls()).toEqual(["read"]);
+  });
+
+  test.each<[string, (p: FakeAccountNode["prepared"][number]) => void]>([
+    [
+      "both gas limits",
+      (p) => {
+        p.gas = 3_000_000n;
+        Object.assign(p.request, { gas: 3_000_000n });
+      },
+    ],
+    ["the fee", (p) => Object.assign(p.request, { maxFeePerGas: 10n ** 12n })],
+    ["the call", (p) => Object.assign(p, { call: { ...p.call, data: "0xdead" } })],
+  ])("%s changed between the check and the signature", async (_, change) => {
+    const { id } = await bound();
+    const [prepared, release] = [deferred<void>(), deferred<void>()];
+    n.before.prepareDirectCall = () => prepared.resolve();
+    // Another send of the platform is on its way, so the signature waits its turn.
+    const other = withSenderLock(RELAY, () => release.promise);
+    const settling = settle(id);
+    await prepared.promise;
+    // The prepared transaction is made just after, and checked before it waits.
+    while (n.prepared.length === 0) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    change(n.prepared[0] as FakeAccountNode["prepared"][number]);
+    release.resolve();
+    await other;
+    await expect(settling).rejects.toThrow(/changed since/);
+    expect([n.signed, n.sent, sends()]).toEqual([[], [], []]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The company is abandoned, the kit replaced
+// ---------------------------------------------------------------------------------------------
+
+describe.each(ABANDONS)("a company abandoned %s", (_, abandon) => {
+  test("before anything was sent: its account goes out of use at the next tick", async () => {
+    const made = await bound();
+    abandon(made);
+    await tick();
+    expect(rowOf(made.id)).toMatchObject({ state: "planned", outOfUseAt: h.clock.ms });
+    expect(n.calls()).toEqual(["read"]);
+    expect(guardianAccountInUse(h.founder.guardianAccounts, made.companyId)).toBeUndefined();
+    expect(await settle(made.id)).toBe("out_of_use");
+    expect(due()).toEqual([]);
+  });
+
+  test("or as soon as its founder plans again", async () => {
+    const who = await k.faceId();
+    keepKit(who);
+    const made = bindNext(who);
+    abandon(made);
+    const next = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+    expect(rowOf(made.id).outOfUseAt).toBe(h.clock.ms);
+    expect(next).toMatchObject({ owner: rowOf(made.id).owner, kitIndex: 0 });
+  });
+
+  test("with a creation on its way: nothing more is sent, and it ends created and out of use", async () => {
+    const made = await bound();
+    await settle(made.id);
+    abandon(made);
+    for (let i = 0; i < 3; i += 1) {
+      h.clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+      expect(await settle(made.id)).toBe("waiting");
+      expect(inMs(made.id)).toBe(MINUTE);
+    }
+    expect([n.sent.length, rowOf(made.id).outOfUseAt]).toEqual([1, null]);
+    n.create(rowOf(made.id));
+    n.receipts.set(sends()[0]?.tx_hash as `0x${string}`, "success");
+    await tick();
+    h.clock.ms += MINUTE;
+    await tick();
+    expect(rowOf(made.id)).toMatchObject({
+      state: "created",
+      createTxHash: sends()[0]?.tx_hash,
+      createdAt: rowOf(made.id).outOfUseAt,
+    });
+    expect(due()).toEqual([]);
+  });
+
+  test("or its bytes are dead, at whatever age: dead and out of use together, and nothing new is signed", async () => {
+    const made = await bound();
+    await settle(made.id);
+    abandon(made);
+    n.nextBlock(1);
+    h.clock.ms += MINUTE;
+    expect(await settle(made.id)).toBe("out_of_use");
+    expect(sends()).toMatchObject([{ dead_at: h.clock.ms }]);
+    expect(rowOf(made.id)).toMatchObject({ state: "planned", outOfUseAt: h.clock.ms });
+    expect(n.signed).toHaveLength(1);
+  });
+
+  test("between the signature and the store of the send: the bytes are dropped, and the next company may take the same wallet", async () => {
+    const who = await k.faceId();
+    keepKit(who);
+    const made = bindNext(who);
+    n.before.signDirectCall = () => abandon(made);
+    expect(await settle(made.id)).toBe("waiting");
+    expect([sends(), n.sent, n.signed.length]).toEqual([[], [], 1]);
+    n.before.signDirectCall = undefined;
+    await tick();
+    expect(rowOf(made.id).outOfUseAt).toBe(h.clock.ms);
+    const next = bindNext(who);
+    expect(rowOf(next.id).owner).toBe(rowOf(made.id).owner);
+    await tick();
+    expect(sends()).toMatchObject([{ guardian_account_id: next.id }]);
+  });
+
+  test("while its founder is not cleared, or the check is out: it is put away all the same", async () => {
+    const made = await bound();
+    abandon(made);
+    deps.screening = { ...deps.screening, enforce: false };
+    expect(await settle(made.id)).toBe("out_of_use");
+  });
+});
+
+test("a company revoked between the signature and the store of the send: the bytes are dropped", async () => {
+  const { id, companyId } = await bound();
+  n.before.signDirectCall = () => appendCheck(checks, companyId, "revoked");
+  const before = rowOf(id);
+  expect(await settle(id)).toBe("waiting");
+  expect([sends(), n.sent]).toEqual([[], []]);
+  expect(rowOf(id)).toEqual(before);
+});
+
+test("an account another process found created between the signature and the store of the send: the bytes are dropped", async () => {
+  const { id } = await bound();
+  const theirs = { at: h.clock.ms, block: 7, txHash: null, outOfUse: false };
+  n.before.signDirectCall = () => deps.accounts.markCreated(id, theirs);
+  expect(await settle(id)).toBe("waiting");
+  expect([sends(), n.sent]).toEqual([[], []]);
+});
+
+describe("a kit replaced", () => {
+  test("by another process between the signature and the store of the send: the bytes are dropped, and the row in its place is sent", async () => {
+    const { id, who, companyId } = await bound();
+    n.before.signDirectCall = () => {
+      n.before.signDirectCall = undefined;
+      const { owner, ownerKind, kitId } = rowOf(id);
+      deps.accounts.putOutOfUse(id, h.clock.ms);
+      h.founder.kits.replace(kitId, h.clock.ms);
+      keepKit(who, 1);
+      const free = h.founder.kits.firstFree(h.founder.kits.current(who.accountId)?.kitId ?? "");
+      if (free === undefined) throw new Error("no number of the kit is free");
+      deps.accounts.plan({
+        ...rowOf(id),
+        companyId,
+        address: getAddress(`0x${"9".repeat(40)}`),
+        owner,
+        ownerKind,
+        kitId: h.founder.kits.current(who.accountId)?.kitId ?? "",
+        kitIndex: free.kitIndex,
+        kitAddress: free.address,
+      });
+    };
+    expect(await settle(id)).toBe("waiting");
+    expect([sends(), n.sent]).toEqual([[], []]);
+    expect(await settle(id)).toBe("out_of_use");
+    expect(due()).toEqual([
+      guardianAccountInUse(h.founder.guardianAccounts, companyId)?.guardianAccountId,
+    ]);
+  });
+
+  test("at its door while the creation is signed waits, and then finds the kit in use", async () => {
+    const { id, who } = await bound();
+    const [signing, release] = [deferred<void>(), deferred<void>()];
+    n.before.signDirectCall = async () => {
+      signing.resolve();
+      await release.promise;
+    };
+    const settling = settle(id);
+    await signing.promise;
+    const keeping = k.keep(who, kit(1));
+    let kept = false;
+    void keeping.then(() => {
+      kept = true;
+    });
+    // Long enough for the door's hundred signatures.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(kept).toBe(false);
+    release.resolve();
+    expect(await settling).toBe("sent");
+    const { status, body } = await keeping;
+    expect([status, body.error.code]).toEqual([409, "kit_in_use"]);
+    expect(rowOf(id)).toMatchObject({ state: "planned", outOfUseAt: null });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The pass over the due rows
+// ---------------------------------------------------------------------------------------------
+
+describe("the pass over the due rows", () => {
+  test("takes so many, the soonest first, and one that throws stops none of the others", async () => {
+    const rows = [await bound("ready", 0), await bound("ready", 1), await bound("ready", 2)];
+    const [a, b, c] = rows.map((r) => r.id) as [string, string, string];
+    deps.accounts.schedule(a, { nextCheckAt: h.clock.ms - 1, checks: 0 });
+    deps.accounts.schedule(b, { nextCheckAt: h.clock.ms - 3, checks: 0 });
+    deps.accounts.schedule(c, { nextCheckAt: h.clock.ms - 2, checks: 0 });
+    expect(due()).toEqual([b, c, a]);
+    n.before.read = () => {
+      n.before.read = undefined;
+      throw new Error(`rpc https://node.invalid/secret ${rowOf(b).kitAddress}`);
+    };
+    await tick(2);
+    expect(sends()).toMatchObject([{ guardian_account_id: c }]);
+    // The one that threw goes behind the others.
+    expect(inMs(b)).toBe(MINUTE);
+    expect(h.lines).toEqual([
+      {
+        opslog: "legal_body_sweep_row_failed",
+        at: expect.any(String),
+        level: "warn",
+        guardianAccountId: b,
+        leg: "guardian_accounts",
+        errorName: "Error",
+        rescheduled: true,
+      },
+    ]);
+    expect(due()).toEqual([a]);
+    // A row is due at its time, not before.
+    h.clock.ms += MINUTE - 1;
+    expect(due()).toEqual([a]);
+    h.clock.ms += 1;
+    // Two that are due at the same moment come by their ids, which are drawn at random.
+    expect(due()).toEqual([a, ...[b, c].sort()]);
+  });
+
+  test("a schedule that cannot be moved is told, and the pass goes on", async () => {
+    const [a, b] = [await bound("ready", 0), await bound("ready", 1)];
+    const { schedule } = deps.accounts;
+    deps.accounts.schedule = () => {
+      deps.accounts.schedule = schedule;
+      throw new Error("the disk is full");
+    };
+    n.before.read = () => {
+      n.before.read = undefined;
+      throw new Error("the node did not answer");
+    };
+    await tick();
+    expect(h.linesOf("legal_body_sweep_row_failed")).toMatchObject([{ rescheduled: false }]);
+    expect(sends()).toHaveLength(1);
+    expect([a.id, b.id]).toContain(sends()[0]?.guardian_account_id);
+  });
+
+  test("the first one after a start finds what the last process left: stored bytes that never left", async () => {
+    const { id } = await bound();
+    failSends();
+    await settle(id);
+    const [stored] = sends();
+    // The server is started again: another process, the same rows.
+    const { clock, db, turnkey } = h;
+    n.before.sendRawDirectCall = undefined;
+    h = founderHarness({ invitationRequired: false, after: { db, clock, turnkey } });
+    deps = { ...deps, accounts: h.founder.guardianAccounts, screening: h.founder.screening };
+    clock.ms += ACCOUNT_REBROADCAST_AFTER_MS;
+    await tick();
+    expect(n.sent).toEqual([stored?.raw_tx, stored?.raw_tx]);
+    expect(n.signed).toHaveLength(1);
+  });
+
+  test("no line of a whole life names an address, a kit's number, a salt or the bytes", async () => {
+    const { id } = await bound();
+    failSends();
+    await settle(id);
+    n.create(rowOf(id), { kits: [] });
+    h.clock.ms += HOUR;
+    await tick();
+    const { address, owner, kitAddress, saltNonce } = rowOf(id);
+    const text = JSON.stringify(h.lines).toLowerCase();
+    expect(h.lines).toHaveLength(2);
+    for (const secret of [address, owner, kitAddress, saltNonce, n.sent[0] ?? "none"])
+      expect(text).not.toContain(secret.toLowerCase());
+  });
+});
+
+test("every order of a company finds one account, and a second one in use is refused", async () => {
+  const { id, companyId, who } = await bound();
+  for (let i = 0; i < 3; i += 1)
+    expect(guardianAccountInUse(h.founder.guardianAccounts, companyId)?.guardianAccountId).toBe(id);
+  const next = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+  expect(() =>
+    h.founder.guardianAccounts.bind(next.guardianAccountId, companyId, h.clock.ms),
+  ).toThrow(/never written over/);
+  // A bind is once: a row a company has is lost to another one, and says so.
+  const other = k.company(who.accountId);
+  expect(h.founder.guardianAccounts.bind(id, other, h.clock.ms)).toBe(false);
+  k.putAway(next.guardianAccountId);
+  expect(h.founder.guardianAccounts.bind(next.guardianAccountId, other, h.clock.ms)).toBe(false);
+  expect(rowOf(id).companyId).toBe(companyId);
+});

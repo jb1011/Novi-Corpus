@@ -371,7 +371,7 @@ const MAX_CAUSE_HOPS = 8;
  * with the words in `details`. So each error's `details`, `shortMessage` and `message` are read,
  * down the cause chain.
  */
-function nodeAlreadyHasBytes(err: unknown): boolean {
+export function nodeAlreadyHasBytes(err: unknown): boolean {
   for (let e: unknown = err, hops = 0; e instanceof Error && hops < MAX_CAUSE_HOPS; hops++) {
     const { details, shortMessage } = e as { details?: unknown; shortMessage?: unknown };
     for (const text of [details, shortMessage, e.message])

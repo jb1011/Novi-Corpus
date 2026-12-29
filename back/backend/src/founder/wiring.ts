@@ -26,6 +26,8 @@ const BURST = 10;
 const KIT_BURST = 6;
 /** How often one account may ask for its next guardian account, at once and a minute. */
 const PLAN_BURST = 6;
+/** How often one account may have one of its guardian accounts read on chain, at once and a minute. */
+const READING_BURST = 6;
 
 export function founderDepsOf(
   db: Database.Database,
@@ -58,6 +60,7 @@ export function founderDepsOf(
     signInBucket: bucketsByKey(BURST, BURST / 60),
     kitBucket: bucketsByKey(KIT_BURST, KIT_BURST / 60),
     planBucket: bucketsByKey(PLAN_BURST, PLAN_BURST / 60),
+    readingBucket: bucketsByKey(READING_BURST, READING_BURST / 60),
     now,
   };
 }

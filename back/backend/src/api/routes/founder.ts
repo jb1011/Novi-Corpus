@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { z } from "zod";
 import { callerOf } from "../../accounts/caller";
+import type { GuardianAccountChainPort } from "../../adapters/arc/guardianAccountChain";
 import { type AuthVars, requireAuth, sessionAuthOf } from "../../auth/middleware";
 import { openSession } from "../../auth/session";
 import { founderConfig, giveChallenge, registerPasskey } from "../../founder/faceIdDoors";
@@ -11,6 +12,7 @@ import {
   assertAccountsOpen,
   guardianAccountsOf,
   planForCaller,
+  readingForCaller,
 } from "../../founder/guardianAccounts";
 import { currentKit, keepKit, kitMessage } from "../../founder/recoveryKit";
 import { nameOf } from "../../founder/turnkeyLimits";
@@ -49,9 +51,11 @@ const KitBody = z.object({
 /** What the founder doors take beside the sign-in's own deps. */
 export interface FounderDoorDeps {
   /** Whether this process has verified the contracts a guardian account is built from. The page
-   *  reads it. While it is false no kit is kept and no account is planned; the sign-up and the two
-   *  doors that read do not depend on it. */
+   *  reads it. While it is false no kit is kept, no account is planned and none is read on chain;
+   *  the sign-up and the two doors that read our own rows do not depend on it. */
   guardianAccountsOffered: () => boolean;
+  /** The chain the reading door reads an account from. */
+  accountChain: GuardianAccountChainPort;
 }
 
 /**
@@ -160,6 +164,12 @@ export function mountFounderRoutes(
   app.get("/founder/guardian-accounts", ...session, (c) =>
     founderDoor("founder_accounts_read", () =>
       c.json({ accounts: guardianAccountsOf(founder, callerOf(c).accountId) }),
+    ),
+  );
+
+  app.get("/founder/guardian-accounts/:id/reading", ...session, open, (c) =>
+    founderDoor("founder_account_reading", async () =>
+      c.json(await readingForCaller(founder, doors.accountChain, callerOf(c), c.req.param("id"))),
     ),
   );
 }

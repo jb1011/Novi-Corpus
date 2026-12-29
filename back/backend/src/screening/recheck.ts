@@ -1,11 +1,12 @@
 import { type Address, zeroAddress } from "viem";
-import { accountIdFromStored } from "../accounts/accountId";
+import { type AccountId, accountIdFromStored } from "../accounts/accountId";
 import { type Config, screeningEnvironmentOf } from "../config/env";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { opsLog } from "../observability/opsLog";
 import type { AccountRepository } from "../persistence/accountRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import type { CompanyRepository } from "../persistence/companyRepository";
+import type { GuardianAccountRepository } from "../persistence/guardianAccountRepository";
 import type { LegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import type {
   BindingState,
@@ -27,15 +28,17 @@ import type { ScreeningDeps } from "./wiring";
  *   environment, not abandoned; for each of its legal bodies of this deployment (its chain and its
  *   factory) that is reserved, deployed or linked and not revoked, the identity's owner, the
  *   agent's wallet as the registry names it now, and the pot while a declared note of it is the
- *   body's latest; and, while the account has one such company or body, each wallet the account
- *   holds now, read from the wallet table (`currentWallets`). An account with no wallet there
- *   gets no wallet subject, and the run counts it (`accountsWithoutWallets`); above zero, one
- *   CRITICAL line, `screening_accounts_without_wallets`, with the count only. No person is a
- *   subject here: the Guardian's name is checked at the identity check and at each renewal of it.
- *   A registry read that fails is counted (`unread`) and the rest is still returned; so is an
- *   account whose read throws. The accounts are those with a row of this deployment in the table
- *   (`tenants`, in lower case); the source tables keep a legacy one checksummed, so every read
- *   goes through `accountIdFromStored`.
+ *   body's latest; where a company's Guardian is a guardian account, for each of those in use, the
+ *   wallet that owns it, and its own address once it is created; and, while the account has one
+ *   such company or body, each wallet the account holds now, read from the wallet table
+ *   (`currentWallets`). An account with no wallet there gets no wallet subject, and the run counts
+ *   it (`accountsWithoutWallets`); above zero, one CRITICAL line,
+ *   `screening_accounts_without_wallets`, with the count only. No person is a subject here: the
+ *   Guardian's name is checked at the identity check and at each renewal of it. A registry read
+ *   that fails is counted (`unread`) and the rest is still returned; so is an account whose read
+ *   throws. The accounts are those with a row of this deployment in the table (`tenants`, in lower
+ *   case); the source tables keep a legacy one checksummed, so every read goes through
+ *   `accountIdFromStored`.
  * - A run takes the subjects in use whose latest verdict is absent or not younger than their
  *   kind's period (`recheckMs`, names or wallets) and that are not held, the oldest first, at most
  *   `SCREENING_RECHECK_LIMIT`, and checks them at the moment `recheck`, account by account. It
@@ -81,6 +84,8 @@ export interface RecheckDeps {
   agentWallet: (agentId: bigint) => Promise<Address>;
   /** The wallets each account holds now: its Guardian's wallets. */
   accounts: Pick<AccountRepository, "currentWallets">;
+  /** The guardian accounts of each founder's companies. Absent, none is read. */
+  guardianAccounts?: Pick<GuardianAccountRepository, "list">;
 }
 
 /** What a run did, for the `job_ran` line. */
@@ -201,6 +206,12 @@ export async function subjectsInUse(
     }
     const pot = deps.pots.latest(b.legalBodyId);
     if (pot?.act === "declared") subjects.push({ kind: "wallet", address: pot.address });
+  }
+
+  const guardianAccounts = deps.guardianAccounts?.list(tenant as AccountId) ?? [];
+  for (const g of guardianAccounts.filter((g) => g.outOfUseAt === null)) {
+    subjects.push({ kind: "wallet", address: g.owner });
+    if (g.state === "created") subjects.push({ kind: "wallet", address: g.address });
   }
 
   // The account's own wallets, while it has something in use: each wallet it holds now.

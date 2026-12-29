@@ -1,9 +1,12 @@
 import type { Address } from "viem";
 import type { AccountId } from "../accounts/accountId";
 import type { Caller } from "../accounts/caller";
+import type { GuardianAccountChainPort } from "../adapters/arc/guardianAccountChain";
 import { AuthError } from "../auth/siwe";
 import {
+  type GuardianAccountReading,
   accountAddresses,
+  differencesFromPlan,
   guardianAccountInitializer,
   newSaltNonce,
   predictGuardianAccount,
@@ -24,10 +27,12 @@ import { signInBehind } from "./signInCheck";
 /**
  * THE GUARDIAN ACCOUNT PLANNED FOR A FOUNDER'S NEXT COMPANY. Its address follows from its owner, its
  * kit address and its salt, so all three are fixed here, before anything is on chain, and only the
- * founder's own wallets can change what they gave. The owner is a wallet this very session proves
- * the founder holds: one kept with their Face ID sign-in, which serves one company, or the wallet of
- * their own they signed in with, which may own all their accounts. The kit address is the first of
- * their current kit that no account has.
+ * founder's own wallets can change what they gave. The owner is a wallet the session that planned it
+ * proved the founder holds: one kept with their Face ID sign-in, which serves one company, or the
+ * wallet of their own they signed in with, which may own all their accounts. A row a company has
+ * already, planned again because its founder replaced the kit, keeps the owner it had, whichever
+ * wallet of theirs signed that in. The kit address is the first of their current kit that no account
+ * has.
  *
  * An account has one planned row no company has yet, and it is answered as long as its owner is
  * still one the caller can have. What it decides on is read in the transaction that writes. No
@@ -260,4 +265,40 @@ export async function planForCaller(
 export function guardianAccountsOf(deps: FounderDeps, accountId: AccountId): GuardianAccountView[] {
   const repo = deps.guardianAccounts;
   return repo.list(accountId).map((row) => guardianAccountView(repo, row));
+}
+
+/** What the chain says of an account, as its founder reads it: its numbers as text, and nothing of
+ *  its kit but how many of them a recovery needs. */
+export type GuardianAccountReadingView = Omit<
+  GuardianAccountReading,
+  "block" | "threshold" | "nonce" | "kits" | "kitThreshold"
+> & { block: string; threshold: string; nonce: string; kitThreshold: string };
+
+/** The reading door: `rate_limited` first of all, then one of the founder's own accounts read on
+ *  chain now, and whether it is as planned. It settles nothing. */
+export async function readingForCaller(
+  deps: FounderDeps,
+  chain: GuardianAccountChainPort,
+  caller: Caller,
+  guardianAccountId: string,
+): Promise<{ reading: GuardianAccountReadingView; asPlanned: boolean }> {
+  const { accountId } = caller;
+  if (!deps.readingBucket(accountId).take()) throw refusal("rate_limited", 429);
+  const row = deps.guardianAccounts.findOwned(accountId, guardianAccountId);
+  if (row === undefined) throw refusal("not_found", 404);
+  const contracts = accountAddresses(row.chainId);
+  if (contracts === null) throw new Error("no contracts are pinned for the account's chain");
+  const read = await chain.read(row.address);
+  const plan = { owner: row.owner, kit: row.kitAddress };
+  const { block, threshold, nonce, kitThreshold, kits: _, ...rest } = read;
+  return {
+    reading: {
+      ...rest,
+      block: block.toString(),
+      threshold: threshold.toString(),
+      nonce: nonce.toString(),
+      kitThreshold: kitThreshold.toString(),
+    },
+    asPlanned: differencesFromPlan(contracts, plan, read).length === 0,
+  };
 }

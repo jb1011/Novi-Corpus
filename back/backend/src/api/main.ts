@@ -24,7 +24,7 @@ import {
   sendClientFor,
   walletClientForKey,
 } from "../adapters/arc/clients";
-import { assertAccountContracts } from "../adapters/arc/guardianAccountChain";
+import { GuardianAccountChain, assertAccountContracts } from "../adapters/arc/guardianAccountChain";
 import { LegalBodyChain } from "../adapters/arc/legalBodyChain";
 import { SafePotChain, assertPotContracts } from "../adapters/arc/safePotChain";
 import { readUsdcDomain } from "../adapters/arc/usdcToken";
@@ -140,6 +140,7 @@ import { SqliteFormationPaymentRepository } from "../persistence/formationPaymen
 import { SqliteFormationRepository } from "../persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../persistence/grantNoticeLinkRepository";
 import { SqliteGrantPresenceCheckRepository } from "../persistence/grantPresenceCheckRepository";
+import { SqliteGuardianAccountSendRepository } from "../persistence/guardianAccountSendRepository";
 import { SqliteGuardianEmailRepository } from "../persistence/guardianEmailRepository";
 import { SqliteGuardianWorldSessionRepository } from "../persistence/guardianWorldSessionRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
@@ -405,6 +406,10 @@ async function main() {
     }
   }
 
+  // The contracts a guardian account is built from, only where the setting is on; the configuration
+  // refuses it on a chain with no table. The one that creates an account is the only contract the
+  // platform calls itself.
+  const accountTable = cfg.guardianAccounts?.on ? accountAddresses(cfg.chainId) : null;
   const arc = new ArcAdapter({
     publicClient,
     managerWallet: managerWalletClient(cfg),
@@ -414,6 +419,7 @@ async function main() {
     factory: factoryAddress,
     identityRegistry: cfg.identityRegistry,
     controller: cfg.controllerAddress,
+    ...(accountTable ? { directCallTargets: [accountTable.proxyFactory] } : {}),
   });
   const operatorSigner = await buildOperatorSigner(cfg);
   // S5: the platform-wide outflow brake — one meter, shared by every path in this process.
@@ -824,43 +830,6 @@ async function main() {
       );
   }
 
-  const companyDeps = formationDeployment
-    ? {
-        companies,
-        parties: formationParties,
-        requests: formationRequests,
-        pin: formationDeployment,
-        sandboxSyntheticPii: formationCfg.sandboxSyntheticPii,
-        maxPerTenant: formationCfg.maxPerTenant,
-        dailyCeiling: formationCfg.dailyCeiling,
-        // FORMATION_MAX_TOTAL, the formed door's total cap on production. The config's formed
-        // door reads it from here too (`formation.companyDeps`), so the two cannot differ.
-        maxTotal: formationCfg.maxTotal,
-        // The SSN keyring (§4.2). Absent everywhere except production doola, where it is a boot
-        // invariant — and its absence makes the door REFUSE the field, never store it in clear.
-        pii: formationCfg.pii,
-        world: worldId,
-        // The formed door's gates (`createCompany` step 0): the guardian identity record built
-        // above, and the network's environment, which with doola's pin decides the door's own
-        // (`formedDoorEnvironment`). The access list built above is its first gate and the party
-        // intake's; where it is not required, a production formed door refuses.
-        identity,
-        access,
-        legalBodyEnvironment: legalBodyEnvironment(cfg),
-        // The formed door's draft gate reads the agreement of the pair the order doors serve, and
-        // the formed door and the party doors its needs.
-        legalTexts,
-        // Where the Guardian lives: the record and the switch the identity check reads. The formed
-        // door and the party doors ask the declaration where the pair's needs and the switch say.
-        guardianScope: identityGuardianScope,
-        // With payment on, `createCompany` lands the company `draft` and writes its quote in the
-        // same transaction. Absent = the beta shape, where every company lands `ready`.
-        payment: formationPayment,
-        // The door checks: the formed create, its edit of the names and the settle gate on them.
-        screening,
-      }
-    : undefined;
-
   /**
    * THE LEGAL-BODY FLOW's dependencies, built ONCE and only where the feature is on: the factory
    * set, and the controller every call to it is relayed through (the config refuses the first
@@ -995,6 +964,9 @@ async function main() {
           screening,
           // The access list built above: the order's first gate.
           access,
+          // An order still names the session's wallet as the Guardian, which is not a company's
+          // guardian account: none is taken where companies have one.
+          ordersNotOpen: accountTable !== null,
         }
       : undefined;
 
@@ -1083,15 +1055,16 @@ async function main() {
 
   /**
    * WHETHER THIS PROCESS OFFERS GUARDIAN ACCOUNTS: the same check of pinned contracts, for the seven
-   * an account is built from, started only where the setting is on. The configuration refuses the
-   * setting on a chain with no table.
+   * an account is built from, started only where the setting is on.
    */
-  const accountTable = cfg.guardianAccounts?.on ? accountAddresses(cfg.chainId) : null;
   const accountGate = accountTable
     ? startAccountGate({
         check: () => assertAccountContracts(publicClient, accountTable),
         chainId: cfg.chainId,
       })
+    : undefined;
+  const accountChain = accountTable
+    ? new GuardianAccountChain({ publicClient, addresses: accountTable, chainId: cfg.chainId })
     : undefined;
 
   /**
@@ -1113,6 +1086,45 @@ async function main() {
     chainId: cfg.chainId,
     screening,
   });
+
+  const companyDeps = formationDeployment
+    ? {
+        companies,
+        parties: formationParties,
+        requests: formationRequests,
+        pin: formationDeployment,
+        sandboxSyntheticPii: formationCfg.sandboxSyntheticPii,
+        maxPerTenant: formationCfg.maxPerTenant,
+        dailyCeiling: formationCfg.dailyCeiling,
+        // FORMATION_MAX_TOTAL, the formed door's total cap on production. The config's formed
+        // door reads it from here too (`formation.companyDeps`), so the two cannot differ.
+        maxTotal: formationCfg.maxTotal,
+        // The SSN keyring (§4.2). Absent everywhere except production doola, where it is a boot
+        // invariant — and its absence makes the door REFUSE the field, never store it in clear.
+        pii: formationCfg.pii,
+        world: worldId,
+        // The formed door's gates (`createCompany` step 0): the guardian identity record built
+        // above, and the network's environment, which with doola's pin decides the door's own
+        // (`formedDoorEnvironment`). The access list built above is its first gate and the party
+        // intake's; where it is not required, a production formed door refuses.
+        identity,
+        access,
+        legalBodyEnvironment: legalBodyEnvironment(cfg),
+        // The formed door's draft gate reads the agreement of the pair the order doors serve, and
+        // the formed door and the party doors its needs.
+        legalTexts,
+        // Where the Guardian lives: the record and the switch the identity check reads. The formed
+        // door and the party doors ask the declaration where the pair's needs and the switch say.
+        guardianScope: identityGuardianScope,
+        // With payment on, `createCompany` lands the company `draft` and writes its quote in the
+        // same transaction. Absent = the beta shape, where every company lands `ready`.
+        payment: formationPayment,
+        // The door checks: the formed create, its edit of the names and the settle gate on them.
+        screening,
+        // GUARDIAN_ACCOUNTS: the formed door binds an account to each company it creates.
+        ...(accountGate ? { guardianAccounts: { founder, offered: accountGate.offered } } : {}),
+      }
+    : undefined;
 
   /**
    * THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are: the record the adoption
@@ -1379,7 +1391,10 @@ async function main() {
    * for, not turned into a skipped busy error. The same housekeeping clears the Guardians' previous
    * email addresses whose seven days are over, on the sweeper's clock.
    *
-   * Every tick, after the binding checks, it reads the factory's changes and tells each body's
+   * Where guardian accounts are on, every tick after the binding checks creates and reads back those
+   * that are due: over the founders' own rows, through the platform key's adapter.
+   *
+   * Every tick, after that, it reads the factory's changes and tells each body's
    * Guardian of them, on every deployment with a legal-body factory, with no setting: through the
    * order doors' repository, the one chain and the same document store, the notice's queue the
    * change doors use (none without an email system: the notice is skipped with its line, a
@@ -1393,6 +1408,22 @@ async function main() {
         ...legalBodyOrders,
         intervalMs: legalBodySweepMs,
         maxPerTick: LEGAL_BODY_SWEEP_MAX_PER_TICK,
+        guardianAccounts:
+          accountGate && accountChain && cfg.guardianAccounts
+            ? {
+                accounts: founder.guardianAccounts,
+                sends: new SqliteGuardianAccountSendRepository(db),
+                companies,
+                checks: companyChecks,
+                chain: accountChain,
+                relay: arc,
+                chainId: cfg.chainId,
+                offered: accountGate.offered,
+                maxCreatesPerDay: cfg.guardianAccounts.maxCreatesPerDay,
+                screening,
+                transaction: legalBodyOrders.transaction,
+              }
+            : undefined,
         changeNotices: legalBodyChain
           ? {
               repo: legalBodyOrders.repo,
@@ -1447,6 +1478,7 @@ async function main() {
           deployment: legalBodyOrders.deployment,
           agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
           accounts,
+          ...(accountTable ? { guardianAccounts: founder.guardianAccounts } : {}),
         }
       : undefined;
   /**
@@ -1731,7 +1763,10 @@ async function main() {
     sessions: new SqliteSessionStore(db),
     newAccountLimiter: limitNewAccounts,
     founder,
-    founderDoors: accountGate ? { guardianAccountsOffered: accountGate.offered } : undefined,
+    founderDoors:
+      accountGate && accountChain
+        ? { guardianAccountsOffered: accountGate.offered, accountChain }
+        : undefined,
     // The funnel's first stage: every box records an account's first sign-in.
     tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     // The funnel's last stage, only where FUNNEL_SALT is set: without the salt no statement read

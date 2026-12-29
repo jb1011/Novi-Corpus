@@ -808,6 +808,29 @@ describe("guardian_accounts", () => {
       signedUp(me, at(1));
       expect(() => planned(0, mine)).toThrow(REFUSED);
     });
+
+    test("the same is asked again when a company takes the row, and never after", () => {
+      const own = planned(0);
+      const kept = bound(1);
+      signedUp(me, at(1));
+      // Planned while the wallet was the founder's own; it is the one of their Face ID now.
+      expect(() => s.bind(own, s.company(me))).toThrow(REFUSED);
+      expect(s.account(own)).toMatchObject({ company_id: null, bound_at: null });
+      s.putAway(own);
+      // One a company has already goes on.
+      expect(change(kept, "checks = 1")).toBe(1);
+      expect(s.created(kept)).toBe(1);
+    });
+
+    test("an owner wallet the row's account no longer keeps takes no company", () => {
+      reserve(me, 8);
+      const id = planned(0, owned(8));
+      drop("trg_reserved_owner_wallets_account_moves");
+      update("reserved_owner_wallets", `account_id = '${other}'`);
+      expect(() => s.bind(id, s.company(me))).toThrow(REFUSED);
+      update("reserved_owner_wallets", `account_id = '${me}'`);
+      expect(s.bind(id, s.company(me))).toBe(1);
+    });
   });
 
   test("no wallet is an account or a kit address, and no kit address owns one", () => {

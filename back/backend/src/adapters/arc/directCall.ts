@@ -57,6 +57,19 @@ export class DirectCallRevertedError extends Error {
   }
 }
 
+/**
+ * The simulation ran out of gas before the call ended: the node answers "gas required exceeds
+ * allowance" at its own ceiling for one call. An estimate here carries no fee, so the sender's
+ * balance has no part in it. No size of transaction we would sign makes the call, so a caller stops
+ * as it does at a revert. viem's own error is not carried, for the same reason.
+ */
+export class DirectCallOutOfGasError extends Error {
+  constructor(readonly label: string) {
+    super(`${label} ran out of gas in simulation`);
+    this.name = "DirectCallOutOfGasError";
+  }
+}
+
 /** Throws unless `call` is one this server may send itself: real data, to a listed contract that
  *  is neither the zero address nor the controller, listed or not. */
 export function assertDirectCallAllowed(
@@ -98,18 +111,20 @@ export function assertRequestIsTheCall(prepared: PreparedDirectCall, chainId: nu
 }
 
 /**
- * What a failed simulation throws. A revert becomes a `DirectCallRevertedError`; anything else is
- * a node that answered nothing about the call, and goes on exactly as viem threw it.
+ * What a failed simulation throws. A revert becomes a `DirectCallRevertedError`, a call that ran
+ * out of the node's gas a `DirectCallOutOfGasError`; anything else is a node that answered nothing
+ * about the call, and goes on exactly as viem threw it.
  *
  * A revert needs no data to be one: the Safe proxy factory reverts with none when an account's
- * setup fails. viem gives its revert class to "gas required exceeds allowance" as well, which is
- * about the sender's balance and not the contract, so that answer is not a revert here.
+ * setup fails. viem gives its revert class to "gas required exceeds allowance" as well, where the
+ * contract said nothing, so that answer is told apart by its words.
  */
 export function directCallError(err: unknown, label: string): unknown {
   if (!(err instanceof BaseError)) return err;
   const revert = err.walk((e) => e instanceof ExecutionRevertedError);
   if (!(revert instanceof ExecutionRevertedError)) return err;
-  if (/gas required exceeds allowance/i.test(revert.details)) return err;
+  if (/gas required exceeds allowance/i.test(revert.details))
+    return new DirectCallOutOfGasError(label);
   return new DirectCallRevertedError(label, shortReason(revertData(err)));
 }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Address } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
 import type { Caller } from "../accounts/caller";
 import {
@@ -40,6 +41,8 @@ import {
   truncateTenant,
   warnIfNearLimit,
 } from "../formation";
+import type { FounderDeps } from "../founder/finishSignIn";
+import { assertAccountsOpen, ownerToPlan, planGuardianAccount } from "../founder/guardianAccounts";
 import {
   type GuardianScopeDoorDeps,
   type ResidenceDeclaration,
@@ -60,7 +63,7 @@ import type {
 import { parseDetail } from "../persistence/formationRepository";
 import type { GuardianIdentityCheck } from "../persistence/identityRepository";
 import type { FormationPartyInput } from "../policy/agentSpec";
-import { assertCountryServed, assertScreeningClear } from "../screening/screen";
+import { ScreeningPending, assertCountryServed, assertScreeningClear } from "../screening/screen";
 import { type Subject, formedNamesOf } from "../screening/subjects";
 import type { ScreeningDeps } from "../screening/wiring";
 import {
@@ -110,6 +113,14 @@ import { findRestrictedWord } from "./wyRestrictedWords";
  * forbids `src/workflow` → `src/api`; this is `src/formation`, which is the door layer's own
  * domain module.
  */
+
+/** What the formed door needs where a company's Guardian is an account of its own, planned for its
+ *  founder (`src/founder/guardianAccounts.ts`). */
+export interface CompanyAccounts {
+  founder: FounderDeps;
+  /** Whether this process has verified the contracts such an account is built from. */
+  offered: () => boolean;
+}
 
 export interface CreateCompanyDeps {
   companies: CompanyRepository;
@@ -197,6 +208,12 @@ export interface CreateCompanyDeps {
    * Absent: a sandbox door checks nothing, and a production one answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /**
+   * GUARDIAN_ACCOUNTS: the formed door binds a guardian account to each company it creates, in the
+   * transaction that creates it, on the database of `founder`. Absent: nothing of an account is
+   * read or written. A company for agents never has one.
+   */
+  guardianAccounts?: CompanyAccounts;
   /** False on a deployment without the full product (no FACTORY_ADDRESS): a company for agents is
    *  refused there, since no agent can ever be attached to it. Absent reads as true. */
   fullProductAvailable?: boolean;
@@ -257,9 +274,12 @@ export interface CompanyIntakeInput {
  * and the caller needs the typed data to put in front of the guardian's wallet. With payment off
  * the field does not exist at all rather than being null — an optional that is always absent is
  * the shape a reader mistakes for a live capability (A3's own `/config` finding).
+ *
+ * `guardianAccount` is there exactly when an account was bound to the company: its address, which
+ * may be another one than the page showed before.
  */
 export type CreateCompanyResult =
-  | { companyId: string; quote?: import("./payment").FormationQuote }
+  | { companyId: string; quote?: import("./payment").FormationQuote; guardianAccount?: Address }
   | { error: string };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -280,6 +300,17 @@ class PartyBindLost extends Error {}
  */
 class CapReached extends Error {}
 
+/** The planned account was no longer free when the company took it: thrown so the company rolls back
+ *  with it. Private to this module; the door answers `recovery_kit_required`. */
+class AccountBindLost extends Error {}
+
+/** The wallet that will own the account of the caller's next company, or the refusal: the contracts
+ *  not verified, no kit kept, no wallet left. Reads only. */
+export function companyAccountOwner(accounts: CompanyAccounts, caller: Caller): Address {
+  assertAccountsOpen(accounts.offered());
+  return ownerToPlan(accounts.founder, caller);
+}
+
 export function createCompany(
   deps: CreateCompanyDeps,
   caller: Caller,
@@ -296,6 +327,9 @@ export function createCompany(
   //    too).
   //     a. The access list, first (`assertListed`): where it is required, an account not on it is
   //        refused before World ID or anything else is read. Not required: nothing is read.
+  //    a2. Where the Guardian is to be an account of its own, that one can be planned
+  //        (`companyAccountOwner`): the contracts verified, the founder's kit kept, a wallet left to
+  //        own it. Elsewhere nothing is read.
   //     b. A REAL human, whatever the enforcement switch says: a waiver is refused on both
   //        environments, and a box with no World block answers 503 rather than filing.
   //     c. The per-human company cap, counted as the agent door counts it.
@@ -314,8 +348,11 @@ export function createCompany(
   //    step 1 and before anything is written.
   const formed = intake.for === "legal_body";
   const door = formedDoorEnvironmentOf(deps);
+  let accountOwner: Address | undefined;
   if (formed) {
     assertListed(deps.access, tenantId);
+    if (deps.guardianAccounts !== undefined)
+      accountOwner = companyAccountOwner(deps.guardianAccounts, caller);
     const verification = assertRealHuman(deps.world, tenantId, door);
     assertHumanCompanyCap(deps.world, verification);
     assertIdentityVerified(deps.identity, deps.world, tenantId, door);
@@ -409,13 +446,14 @@ export function createCompany(
   const built = validated.intake;
 
   // 7b. THE CHECKS, for a company that will stand behind a legal body: the Guardian's wallet (the
-  //     caller's, recorded under the account) and each candidate as it would be filed, in one
-  //     gate, before anything is minted. Synchronous: the doors run this function through
-  //     `withScreening`, which asks the screeners between its two passes. Nothing above writes,
-  //     so a second pass repeats nothing.
+  //     caller's, recorded under the account), the wallet that will own the company's account where
+  //     it is to have one, and each candidate as it would be filed, in one gate, before anything is
+  //     minted. Synchronous: the doors run this function through `withScreening`, which asks the
+  //     screeners between its two passes. Nothing above writes, so a second pass repeats nothing.
   if (formed)
     assertScreeningClear(deps.screening, door, tenantId, [
       { kind: "wallet", address: caller.wallet },
+      ...(accountOwner === undefined ? [] : [{ kind: "wallet" as const, address: accountOwner }]),
       ...formedNameSubjects(built.nameOptions),
     ]);
 
@@ -436,6 +474,7 @@ export function createCompany(
   const paying = deps.payment?.required === true;
   const status: CompanyStatus = paying ? "draft" : "ready";
   let companyId: string;
+  let guardianAccount: Address | undefined;
   let paymentId: string | undefined;
   try {
     companyId = deps.transaction(() => {
@@ -456,6 +495,8 @@ export function createCompany(
         intakeSynthesized: built.synthesized,
         purposeKind: formed ? "legal_body" : "agent",
       });
+      if (deps.guardianAccounts !== undefined && accountOwner !== undefined)
+        guardianAccount = bindAccount(deps.guardianAccounts, caller, accountOwner, id, now());
       // THROWN, not returned. better-sqlite3 rolls a transaction back on an EXCEPTION and on
       // nothing else: a callback that returns `false` COMMITS, and the company row it just
       // inserted survives — orphaned, with no party, counting against the tenant's quota and
@@ -486,6 +527,7 @@ export function createCompany(
     });
   } catch (e) {
     if (e instanceof PartyBindLost) return { error: formationPartyUnavailableMessage() };
+    if (e instanceof AccountBindLost) throw refusal("recovery_kit_required", 409);
     if (e instanceof CapReached) {
       logFormedCapReached(deps.companies, deps.maxTotal, "mint");
       throw refusal("formation_cap_reached", 409);
@@ -520,6 +562,7 @@ export function createCompany(
   // trip it would read as blame for a platform-wide condition.
   warnIfNearLimit("formation_ceiling_warning", inWindow + 1, deps.dailyCeiling, {});
 
+  const made = { companyId, ...(guardianAccount === undefined ? {} : { guardianAccount }) };
   if (paying && deps.payment && paymentId) {
     const payment = deps.payment.payments.find(paymentId);
     // Defensive rather than expected: the row was inserted in the transaction that just
@@ -538,14 +581,35 @@ export function createCompany(
         validBefore: payment.validBefore,
       });
       return {
-        companyId,
+        ...made,
         // Non-null by the boot invariant: a deployment that charges reads the token's domain at
         // boot or does not start (§6.1).
         quote: quoteOf(payment, deps.payment.domain as TransferAuthorizationDomain),
       };
     }
   }
-  return { companyId };
+  return made;
+}
+
+/**
+ * Gives the company just created the founder's planned guardian account, in the caller's
+ * transaction, and answers its address. The plan is made again here, since it reads whether its
+ * owner is still one the caller can have; `checked` is the wallet the door's checks passed, so with
+ * another one the company rolls back and that wallet is asked about first.
+ */
+function bindAccount(
+  { founder }: CompanyAccounts,
+  caller: Caller,
+  checked: Address,
+  companyId: string,
+  nowMs: number,
+): Address {
+  const { guardianAccountId, owner, address } = planGuardianAccount(founder, caller, nowMs);
+  if (owner.toLowerCase() !== checked.toLowerCase())
+    throw new ScreeningPending([{ kind: "wallet", address: owner }]);
+  if (!founder.guardianAccounts.bind(guardianAccountId, companyId, nowMs))
+    throw new AccountBindLost();
+  return address;
 }
 
 /** Each candidate as it would be filed (`formedNamesOf`), as a subject of the door's checks. */

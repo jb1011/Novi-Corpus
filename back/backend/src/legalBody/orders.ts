@@ -136,6 +136,10 @@ export interface LegalBodyOrderDeps {
    * answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /** True where a company's Guardian is an account of its own (GUARDIAN_ACCOUNTS): no new order is
+   *  taken, since an order still names the session's wallet, and a legal body keeps the Guardian it
+   *  is born with. Absent or false: orders are taken. */
+  ordersNotOpen?: boolean;
   /** The access list (`src/access/access.ts`): where it is required, a new order is refused for an
    *  account not on it, first. Only the order reads it: the later steps of an order never do.
    *  Absent or not required: nothing is read. */
@@ -417,6 +421,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Every rule below reads the account (`caller.accountId`). In this order:
  *  0. where the access list is required, the account is on it (`assertListed`), before anything
  *     else is read;
+ *  0a. orders are taken here (`deps.ordersNotOpen`);
  *  1. a real human: a verified credential, never a waiver;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
@@ -464,6 +469,9 @@ export function createOrder(
 
   // 0.
   assertListed(deps.access, tenantId);
+
+  // 0a.
+  if (deps.ordersNotOpen === true) throw refusal("orders_not_open", 503);
 
   // 1.
   assertRealHuman(deps.world, tenantId, deps.environment);

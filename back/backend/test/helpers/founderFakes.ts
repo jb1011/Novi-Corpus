@@ -15,6 +15,7 @@ import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 
 import { createSiweMessage } from "viem/siwe";
 import { vi } from "vitest";
 import { accessDepsOf } from "../../src/access/access";
+import type { GuardianAccountChainPort } from "../../src/adapters/arc/guardianAccountChain";
 import type { FounderClient } from "../../src/adapters/turnkey/founderOrg";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -264,6 +265,12 @@ export function passkeyFor(
   };
 }
 
+/** A chain nothing answers from. */
+const NO_CHAIN: GuardianAccountChainPort = {
+  read: async () => Promise.reject(new TypeError("fetch failed")),
+  codeHash: async () => Promise.reject(new TypeError("fetch failed")),
+};
+
 type Reply = {
   status: number;
   // biome-ignore lint/suspicious/noExplicitAny: a test reads the fields it knows.
@@ -279,7 +286,8 @@ type From = string | Record<string, string>;
  * list is required, Face ID is configured with five keys, every network may open accounts, and
  * the wallets are checked as in production by a screener that answers clear.
  * `clock.ms` is the server's time; `ip` in a call says who it comes from (`From`), read as an API
- * with no secret reads it unless `callerAddress` is given.
+ * with no secret reads it unless `callerAddress` is given. `accountChain` is what the reading door
+ * reads an account from; without it nothing answers. `api` adds deps of the app's other doors.
  *
  * With `after`, the server that comes back once the one of that harness stopped: the same
  * database, Turnkey and clock, and nothing of what the process held.
@@ -294,6 +302,12 @@ export function founderHarness(
     callerAddress?: ApiDeps["callerAddress"];
     /** The checks at the doors; by default every answer is clear. */
     screening?: (db: Database.Database, now: () => number) => ScreeningDeps;
+    accountChain?: GuardianAccountChainPort;
+    api?: (made: {
+      db: Database.Database;
+      founder: FounderDeps;
+      gate: { offered: boolean };
+    }) => Partial<ApiDeps>;
     after?: { db: Database.Database; clock: { ms: number }; turnkey: FakeFounderTurnkey };
   } = {},
 ) {
@@ -341,7 +355,15 @@ export function founderHarness(
     tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     founder,
     ...(p.callerAddress === undefined ? {} : { callerAddress: p.callerAddress }),
-    ...(p.doors === false ? {} : { founderDoors: { guardianAccountsOffered: () => gate.offered } }),
+    ...(p.doors === false
+      ? {}
+      : {
+          founderDoors: {
+            guardianAccountsOffered: () => gate.offered,
+            accountChain: p.accountChain ?? NO_CHAIN,
+          },
+        }),
+    ...p.api?.({ db, founder, gate }),
   } as never);
 
   const lines: Record<string, unknown>[] = [];

@@ -325,6 +325,46 @@ describe("the subjects in use", () => {
     expect(registry.reads).toEqual([42n]);
   });
 
+  test("a founder's guardian accounts in use: the wallet that owns each, and the account's own address once it is created", async () => {
+    const subjects = accountInUse();
+    const account = (
+      n: number,
+      state: "planned" | "created",
+      outOfUseAt: number | null = null,
+    ) => ({
+      owner: getAddress(`0x${`b${n}`.repeat(20)}`),
+      address: getAddress(`0x${`c${n}`.repeat(20)}`),
+      kitAddress: getAddress(`0x${`d${n}`.repeat(20)}`),
+      state,
+      outOfUseAt,
+    });
+    const [planned, created, away, gone] = [
+      account(1, "planned"),
+      account(2, "created"),
+      account(3, "planned", NOW),
+      account(4, "created", NOW),
+    ] as const;
+    const list = vi.fn(() => [planned, created, away, gone]);
+    const guardianAccounts = { list } as unknown as RecheckDeps["guardianAccounts"];
+
+    const read = await subjectsInUse({ ...deps, guardianAccounts }, T.toLowerCase(), NOW);
+    expect(list).toHaveBeenCalledWith(T);
+    expect(keysOf(read.subjects)).toEqual(
+      keysOf([...subjects, wallet(planned.owner), wallet(created.owner), wallet(created.address)]),
+    );
+    // Without the setting: today's subjects.
+    expect(keysOf((await subjectsInUse(deps, T, NOW)).subjects)).toEqual(keysOf(subjects));
+  });
+
+  test("an account planned before any company adds the wallet that will own it, and nothing else", async () => {
+    const owner = getAddress(`0x${"b1".repeat(20)}`);
+    const list = () => [{ owner, address: NEW_WALLET, state: "planned", outOfUseAt: null }];
+    const guardianAccounts = { list } as unknown as RecheckDeps["guardianAccounts"];
+    const read = await subjectsInUse({ ...deps, guardianAccounts }, T, NOW);
+    expect(keysOf(read.subjects)).toEqual(keysOf([wallet(owner)]));
+    expect(read.withoutWallets).toBe(false);
+  });
+
   test("an account with nothing alive is not checked at all", async () => {
     company(T, COMPANY_NAME, { status: "abandoned" });
     // The account's wallet was checked long ago at a door: it has a row, so it is read.

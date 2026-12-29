@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { assertListed } from "../../access/access";
 import { callerOf } from "../../accounts/caller";
 import type { GuardianPasskey } from "../../adapters/turnkey/provisioner";
 import type { AuthVars } from "../../auth/middleware";
@@ -11,6 +12,7 @@ import {
   truncateTenant,
 } from "../../formation";
 import {
+  companyAccountOwner,
   createCompany,
   createFormationParty,
   refuseTypedPartyNames,
@@ -19,6 +21,7 @@ import {
 } from "../../formation/company";
 import { FORMATION_PRODUCT, paymentView } from "../../formation/payment";
 import { deriveFormationStatus, hasLivePayment } from "../../formation/status";
+import { writeForOwners } from "../../founder/guardianAccounts";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
 import {
@@ -162,7 +165,8 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // Run through the door checks' two passes (`withScreening`): a legal-body create whose
     // wallet or names have no verdict younger than a day asks the screeners, then runs again.
     const companyDeps = deps.formation.companyDeps;
-    const result = await withScreening(companyDeps.screening, tenantId, () =>
+    const caller = callerOf(c);
+    const create = () =>
       createCompany(
         // The composition root's ONE dependency set; this door supplies only its transaction, the
         // entity repository's, an IMMEDIATE one: the mint reads (the total cap's re-check) before
@@ -174,7 +178,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           transaction: (fn) => deps.repo.transaction(fn),
           fullProductAvailable: deps.fullProductAvailable,
         },
-        callerOf(c),
+        caller,
         {
           partyId: body.data.partyId,
           names: body.data.names,
@@ -184,17 +188,36 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           synthetic: body.data.synthetic === true ? true : undefined,
           for: body.data.for,
         },
-      ),
+      );
+    // Where the company is born with a guardian account, the wallet that will own it is checked
+    // before the transaction and compared again inside it: another request of the same founder may
+    // take it meanwhile, and the door then starts over with the next one (`writeForOwners`).
+    const accounts = body.data.for === "legal_body" ? companyDeps.guardianAccounts : undefined;
+    const result = await withScreening(companyDeps.screening, tenantId, () =>
+      accounts === undefined
+        ? create()
+        : writeForOwners(accounts.founder, caller, {
+            owners: () => {
+              // The formed door's first gate, before anything of an account is read.
+              assertListed(companyDeps.access, tenantId);
+              return [companyAccountOwner(accounts, caller)];
+            },
+            write: create,
+          }),
     );
     if ("error" in result) throw new ApiError("validation_error", 400, result.error);
     // The companyId and — when payment is on — the QUOTE (§6.1). Never the intake: echoing it
     // back would put the SSN in a response body, in any client that persists responses, and in
     // any proxy log along the way. A quote is the opposite kind of thing: an amount, a payee, a
-    // nonce and an expiry, all of which the guardian is about to publish by signing them.
+    // nonce and an expiry, all of which the guardian is about to publish by signing them. So is
+    // the address of the guardian account bound to the company, where one is.
+    const { companyId, guardianAccount, quote } = result;
     return c.json(
-      result.quote
-        ? { companyId: result.companyId, payment: result.quote }
-        : { companyId: result.companyId },
+      {
+        companyId,
+        ...(guardianAccount === undefined ? {} : { guardianAccount }),
+        ...(quote ? { payment: quote } : {}),
+      },
       201,
     );
   });

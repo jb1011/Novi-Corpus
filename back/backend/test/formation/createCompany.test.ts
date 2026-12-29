@@ -10,7 +10,7 @@
  * Everything refuses BEFORE a row is minted, and the mint itself is one transaction.
  */
 import type DatabaseType from "better-sqlite3";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DOOLA_DESCRIPTION_MAX_LENGTH } from "../../src/adapters/doola/types";
 import { ApiError } from "../../src/api/errors";
 import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId";
@@ -42,6 +42,7 @@ import { type CreateCompanyDeps, createCompany } from "../../src/formation/compa
 import { DEFAULT_INDUSTRY, NAME_MAX_LENGTH, PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
 import { decryptSsn, parsePiiKey } from "../../src/formation/pii";
 import { hasLivePayment } from "../../src/formation/status";
+import { planGuardianAccount } from "../../src/founder/guardianAccounts";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -50,6 +51,8 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { ScreeningPending } from "../../src/screening/screen";
+import { listedOnly } from "../helpers/accessFixtures";
 import { callerOfTenant, legacyCaller } from "../helpers/accounts";
 import {
   identityOver,
@@ -57,7 +60,10 @@ import {
   recordIdentity,
   worldFor,
 } from "../helpers/customerCompanyFixtures";
+import { type FounderHarness, founderHarness } from "../helpers/founderFakes";
+import { type TestFounder, founderKits, kit } from "../helpers/founderKits";
 import { legalTextsWithStatus } from "../helpers/legalBodyFixtures";
+import { runWithClearChecks } from "../helpers/screeningFixtures";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const OTHER = "0x000000000000000000000000000000000000000B";
@@ -955,4 +961,247 @@ test("hasLivePayment is FALSE until B1 writes a row, and true for a live quote o
   expect(hasLivePayment(companies, id)).toBe(false);
   // …and an absent reader answers false rather than throwing (the pre-B1 shape).
   expect(hasLivePayment(undefined, id)).toBe(false);
+});
+
+// ── the account its Guardian will be ───────────────────────────────────────────────────────
+
+describe("where a company's Guardian is an account of its own", () => {
+  let h: FounderHarness;
+  let k: ReturnType<typeof founderKits>;
+  let of: { companies: SqliteCompanyRepository; parties: SqliteFormationPartyRepository };
+
+  beforeEach(() => {
+    h = founderHarness({ invitationRequired: false });
+    k = founderKits(h);
+    of = {
+      companies: new SqliteCompanyRepository(h.db),
+      parties: new SqliteFormationPartyRepository(h.db),
+    };
+  });
+  afterEach(() => h.close());
+
+  /** The founders' database, every gate of the formed door met, the setting on. */
+  function accountDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
+    return deps({
+      ...of,
+      requests: new SqliteFormationRepository(h.db),
+      transaction: (fn) => h.db.transaction(fn)(),
+      world: worldFor(new SqliteWorldStore(h.db)),
+      legalTexts: octoberLegalTexts(),
+      screening: h.founder.screening,
+      now: () => h.clock.ms,
+      guardianAccounts: { founder: h.founder, offered: () => h.gate.offered },
+      ...over,
+    });
+  }
+  let humans = 0;
+  /** A founder who is a real human, their kit kept, with no door's plan of an account. */
+  async function founder(kept = true, how: "faceId" | "ownWallet" = "faceId") {
+    const who = await k[how]();
+    humans += 1;
+    recordHuman(new SqliteWorldStore(h.db), who.accountId, `h${humans}`, h.clock.ms);
+    if (kept) {
+      const { hash, addresses } = kit(0);
+      const { accountId } = who;
+      h.founder.kits.keep({ accountId, addressesHash: hash, addresses, at: h.clock.ms });
+    }
+    return who;
+  }
+  const party = (who: TestFounder) =>
+    of.parties.create({
+      tenantId: who.accountId,
+      legalFirstName: "Ada",
+      legalLastName: "Example",
+      email: "ada@example.com",
+      phone: "+12125550100",
+      line1: "1 Example Way",
+      line2: null,
+      city: "Cheyenne",
+      region: "WY",
+      postalCode: "82001",
+      country: "USA",
+      synthetic: false,
+    });
+  const legalBody = (partyId: string) =>
+    intake(partyId, { for: "legal_body", names: BARE_NAMES }) as Parameters<
+      typeof createCompany
+    >[2];
+  const create = (who: TestFounder, d = accountDeps(), partyId = party(who)) =>
+    runWithClearChecks(d.screening, who.accountId, () =>
+      createCompany(d, who.caller, legalBody(partyId)),
+    ) as { companyId: string; guardianAccount?: string };
+  const rows = () => h.founder.guardianAccounts;
+  const refusalOf = (run: () => unknown): unknown => {
+    try {
+      run();
+    } catch (err) {
+      return err;
+    }
+    throw new Error("expected a refusal");
+  };
+  const refused = (code: string, status: number) => ({
+    code,
+    status,
+    message: LEGAL_BODY_SENTENCES[code as keyof typeof LEGAL_BODY_SENTENCES],
+  });
+
+  test("the company is born with its account bound to it, and the answer carries the account's address", async () => {
+    const who = await founder();
+    const made = create(who);
+    const row = rows().inUseOf(made.companyId);
+    expect(row).toMatchObject({
+      companyId: made.companyId,
+      accountId: who.accountId,
+      state: "planned",
+      boundAt: h.clock.ms,
+      ownerKind: "owner_wallet",
+      kitIndex: 0,
+    });
+    expect(made).toEqual({ companyId: made.companyId, guardianAccount: row?.address });
+    // The wallet that owns it was checked, though it is not the one that signed in.
+    expect(row?.owner).not.toBe(who.caller.wallet);
+    expect(
+      h.founder.screening.repo.latestScreened(
+        { tenantId: who.accountId, kind: "wallet", key: row?.owner ?? "" },
+        "production",
+      )?.result,
+    ).toBe("clear");
+  });
+
+  test("the account planned before is the one bound, and a second company has a second one with no door of the kit called", async () => {
+    const who = await founder(false);
+    const { planned } = (await k.keep(who, kit(0))).body;
+    const first = create(who);
+    expect(first.guardianAccount).toBe(planned.guardianAccount);
+    const second = create(who, accountDeps({ maxPerTenant: 9 }));
+    const [one, two] = [first, second].map((c) => rows().inUseOf(c.companyId));
+    expect(two).toMatchObject({ companyId: second.companyId, kitIndex: 1 });
+    expect(two?.address).toBe(second.guardianAccount);
+    expect(two?.owner).not.toBe(one?.owner);
+    expect(rows().list(who.accountId)).toHaveLength(2);
+  });
+
+  test("a founder with a wallet of their own: that wallet owns it", async () => {
+    const who = await founder(true, "ownWallet");
+    const made = create(who);
+    expect(rows().inUseOf(made.companyId)).toMatchObject({
+      owner: who.caller.wallet,
+      ownerKind: "sign_in_wallet",
+    });
+  });
+
+  test("no kit, no wallet left, or contracts not verified: refused before a row is written, the access list first", async () => {
+    const none = await founder(false);
+    const partyId = party(none);
+    const attempt = (who: TestFounder, d = accountDeps()) =>
+      refusalOf(() => createCompany(d, who.caller, legalBody(partyId)));
+    expect(attempt(none)).toMatchObject(refused("recovery_kit_required", 409));
+
+    h.gate.offered = false;
+    expect(attempt(none)).toMatchObject(refused("guardian_accounts_closed", 503));
+    // An account that is not on the list is told of the list and of nothing else, and World ID
+    // comes after the kit.
+    expect(attempt(none, accountDeps({ access: listedOnly([]) }))).toMatchObject(
+      refused("access_by_invitation", 403),
+    );
+    h.gate.offered = true;
+    expect(attempt(none, accountDeps({ world: undefined }))).toMatchObject(
+      refused("recovery_kit_required", 409),
+    );
+
+    const full = await founder(false);
+    const { hash, addresses } = kit(1);
+    h.founder.kits.keep({
+      accountId: full.accountId,
+      addressesHash: hash,
+      addresses,
+      at: h.clock.ms,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      const { body } = await k.plan(full);
+      k.bind(body.id, k.company(full.accountId));
+    }
+    expect(attempt(full)).toMatchObject(refused("owner_wallet_needed", 409));
+    expect(of.companies.listByTenant(none.accountId)).toEqual([]);
+    expect(of.parties.findOwned(none.accountId, partyId)?.companyId).toBeNull();
+    expect(rows().list(none.accountId)).toEqual([]);
+  });
+
+  test("the wallet that will own it is checked with the one that signed in, before a row is written", async () => {
+    const who = await founder();
+    const d = accountDeps();
+    const pending = refusalOf(() => createCompany(d, who.caller, legalBody(party(who))));
+    expect(pending).toBeInstanceOf(ScreeningPending);
+    const keys = (pending as ScreeningPending).subjects.flatMap((s) =>
+      s.kind === "wallet" ? [s.address] : [],
+    );
+    // Both the session's wallet and the one that will own the account.
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(who.caller.wallet);
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(rows().list(who.accountId)).toEqual([]);
+  });
+
+  test("a bind that is lost rolls the company back with it, and asks for the kit", async () => {
+    const who = await founder();
+    const partyId = party(who);
+    const { bind } = rows();
+    rows().bind = () => false;
+    expect(refusalOf(() => create(who, accountDeps(), partyId))).toMatchObject(
+      refused("recovery_kit_required", 409),
+    );
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
+    expect(rows().list(who.accountId)).toEqual([]);
+    rows().bind = bind;
+    expect(create(who, accountDeps(), partyId).guardianAccount).toMatch(/^0x/);
+  });
+
+  test("another wallet than the one that was checked: rolled back, and that one is to be checked", async () => {
+    const who = await founder();
+    const partyId = party(who);
+    // Between the checks and the transaction, another company of theirs takes the first wallet.
+    const taken: string[] = [];
+    const d = accountDeps({
+      transaction: (fn) =>
+        h.db.transaction(() => {
+          const other = k.company(who.accountId);
+          const row = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+          rows().bind(row.guardianAccountId, other, h.clock.ms);
+          taken.push(row.owner);
+          return fn();
+        })(),
+    });
+    const err = refusalOf(() => create(who, d, partyId));
+    expect(err).toBeInstanceOf(ScreeningPending);
+    const [subject, ...more] = (err as ScreeningPending).subjects;
+    expect(more).toEqual([]);
+    expect(subject).toMatchObject({ kind: "wallet" });
+    expect(taken).not.toContain((subject as { address: string }).address);
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
+  });
+
+  test("with the setting off nothing of an account is read or written, and the answer is today's", async () => {
+    const who = await founder(false);
+    const made = create(who, accountDeps({ guardianAccounts: undefined }));
+    expect(made).toEqual({ companyId: made.companyId });
+    expect(rows().list(who.accountId)).toEqual([]);
+  });
+
+  test("nor for a company for agents, with the setting on", async () => {
+    const who = await founder(false);
+    h.gate.offered = false;
+    const unread = new Proxy({} as FounderHarness["founder"], {
+      get: () => {
+        throw new Error("nothing of an account is read");
+      },
+    });
+    const d = accountDeps({
+      guardianAccounts: { founder: unread, offered: () => unread.kits && true },
+    });
+    const made = createCompany(d, who.caller, intake(party(who)));
+    expect(made).toEqual({ companyId: expect.any(String) });
+    expect(rows().list(who.accountId)).toEqual([]);
+  });
 });

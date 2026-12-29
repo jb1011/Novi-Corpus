@@ -32,7 +32,10 @@ import {
   type PreparedDirectCall,
   type PreparedPlatformTx,
 } from "../../../src/adapters/arc/arcAdapter";
-import { DirectCallRevertedError } from "../../../src/adapters/arc/directCall";
+import {
+  DirectCallOutOfGasError,
+  DirectCallRevertedError,
+} from "../../../src/adapters/arc/directCall";
 import type { LocalSendClient } from "../../../src/adapters/arc/localSend";
 import {
   nextSenderNonce,
@@ -242,15 +245,34 @@ describe.each(MODES)("direct call, $name", (mode) => {
   test.each([
     { what: "code 3", code: 3 },
     { what: "code -32000", code: -32000 },
-  ])("a sender that cannot pay for the gas is not a revert ($what)", async ({ code }) => {
-    // viem raises this answer as `ExecutionRevertedError` too. It says nothing about the contract.
-    const n = mode.make({
-      preflight: { error: { code, message: "gas required exceeds allowance (21000)" } },
-    });
-    const err = await failureOf(adapterOver(n).estimateDirectCall(CALL));
-    expect(err).not.toBeInstanceOf(DirectCallRevertedError);
-    expect(causeChain(err)[0]).toBe("EstimateGasExecutionError");
-    expect(causeChain(err)).toContain("ExecutionRevertedError");
+  ])(
+    "a call that runs out of the node's own gas is a DirectCallOutOfGasError ($what)",
+    async ({ code }) => {
+      // viem raises this answer as `ExecutionRevertedError` too, and the contract said nothing. No
+      // fee is in the estimate, so it is not the sender's balance that ran out either.
+      const n = mode.make({
+        preflight: { error: { code, message: "gas required exceeds allowance (50000000)" } },
+      });
+      const err = await failureOf(adapterOver(n).estimateDirectCall(CALL));
+      expect(err).toBeInstanceOf(DirectCallOutOfGasError);
+      expect(err).not.toBeInstanceOf(DirectCallRevertedError);
+      expect(err).toMatchObject({ label: "test_call" });
+      expect((err as Error).message).not.toContain(DATA.slice(2, 20));
+      expect(causeChain(err)).toEqual(["DirectCallOutOfGasError"]);
+    },
+  );
+
+  test("the platform's mined nonce is read at the block it is asked at, else at the latest", async () => {
+    const n = node();
+    const adapter = adapterOver(n);
+    await adapter.platformNonce(77n);
+    await adapter.platformNonce();
+    expect(
+      n.requests.filter((r) => r.method === "eth_getTransactionCount").map((r) => r.params),
+    ).toEqual([
+      [PLATFORM.address, "0x4d"],
+      [PLATFORM.address, "latest"],
+    ]);
   });
 
   test("prepareDirectCall keeps the given gas, picks no nonce, and holds no lock", async () => {
