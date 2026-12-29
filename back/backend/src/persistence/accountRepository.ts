@@ -76,13 +76,16 @@ export interface AccountRepository {
     wallet: Address,
     atMs: number,
   ): { account: Account; opened: boolean } | { refused: "wallet_retired" };
-  /** The account of a wallet an operator names: found (ever), or opened. */
+  /** The account of a wallet an operator names: found (ever), or opened. It does not look whether
+   *  the address holds a contract's code: the caller must, before it opens an account. */
   openForOperator(wallet: Address, atMs: number): { account: Account; opened: boolean };
   /**
    * Ends a current wallet of the account, as `retired`, `recovery` or `screening`: true once, false
-   * for a wallet the account does not hold now. The account's last current wallet can end as
-   * `screening`, and the account then holds none; as `retired` or `recovery` it throws the table's
-   * own error, `account_wallets: an account keeps one wallet that can sign in`, and ends nothing.
+   * for a wallet the account does not hold now. A wallet ends as `screening` once an operator has
+   * confirmed that it fails the sanctions screening: a first hit ends nothing. The account's last
+   * current wallet can end as `screening`, and the account then holds none; as `retired` or
+   * `recovery` it throws the table's own error, `account_wallets: an account keeps one wallet that
+   * can sign in`, and ends nothing.
    */
   endWallet(
     accountId: AccountId,

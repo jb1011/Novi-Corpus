@@ -33,8 +33,10 @@ import {
  * Each row names who made its signature (`signer`, `guardianSigner.ts`): the guardian's own key,
  * the only signer the door takes, or the single owner of a guardian that is a contract account,
  * with the block at which the account answered for the signature. An adoption that does not name
- * its signer is refused. The check from the row alone reads a key's signature: that a contract
- * account answered for its owner's is the chain's to say, at the row's block.
+ * its signer is refused. The check from the row alone (`storedAdoptionChecks`) reads a key's
+ * signature only and answers false for a contract's row, until it reads `signer`: so it changes
+ * before anything writes a contract's row. That a contract account answered for its owner's
+ * signature is the chain's to say, at the row's block.
  *
  * An adoption in the factory's own form (`legalBody/factoryAdoption.ts`) holds five more values
  * (`factory`): the agent, its key, the version of the legal body's code the body starts on, that

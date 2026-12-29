@@ -2201,10 +2201,14 @@ const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
  * the guardian is the contract account, which answered for the signature on chain at
  * `signature_checked_block`, a block set exactly on a contract's row. `signer_key`, in lower case
  * and never zero, is the single key that signed: the guardian itself for a `key`; for a `contract`
- * the account's owner at that block, never the guardian. All are CHECKs, and so is one more on a
- * contract's row: the agent's wallet (`agent_key`) is not that owner, since the guardian answers
- * for the agent. That an agent's wallet is not the guardian itself is the adoption door's rule.
- * Nothing in this build writes a contract's row.
+ * the account's owner at that block, never the guardian. The CHECKs hold the shapes (65 bytes for a
+ * key's signature included), that a contract's row has its block and a key's has none, that a row
+ * is a key's exactly when its signer is its guardian, and that the agent's wallet (`agent_key`) of
+ * a contract's row is not its signer, since the guardian answers for the agent. They cannot hold
+ * what only the chain knows: that a contract's `signer_key` was its owner at that block, and that
+ * the contract answered for the signature, are the writer's to prove before it writes the row. That
+ * an agent's wallet is not the guardian itself is the adoption door's rule. Nothing in this build
+ * writes a contract's row.
  *
  * `statement` holds the words, when the adoption was signed in the form that carries them, and is
  * null otherwise. `guardian_notice_version` holds the version of the Guardian's notice the screen
@@ -2483,10 +2487,11 @@ const CHARTER_PUBLICATIONS_DDL = `
  * Guardian is an address in lower case. The times are unix SECONDS. The signature and its signer's
  * three columns are held as `agreement_adoptions` holds them, none with a DEFAULT: 65 bytes for a
  * `key`, whose `signer_key` is the Guardian; 65 to 65,536 for a `contract`, which carries the block
- * it was checked at and whose `signer_key` is the account's owner then, never the Guardian. The
- * words are ASCII (their length in bytes is their length in characters), of 1 to 2000 characters. A
- * table made before those columns is rebuilt in place to this definition
- * (`migrateGrantChangeSignerKind`), every row a key's, signed by its Guardian.
+ * it was checked at and whose `signer_key` is never the Guardian. As there, that this key was the
+ * account's owner at that block, and that the account answered for the signature, are the writer's
+ * to prove, not the table's. The words are ASCII (their length in bytes is their length in
+ * characters), of 1 to 2000 characters. A table made before those columns is rebuilt in place to
+ * this definition (`migrateGrantChangeSignerKind`), every row a key's, signed by its Guardian.
  */
 const CHARTER_GRANT_CHANGES_DDL = `
   CREATE TABLE IF NOT EXISTS charter_grant_changes (
@@ -3396,9 +3401,9 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  *    its owner. An address does not say which of the two it is, so this is a rule for whatever
  *    writes a row, not a check of the table. `proven_by` says how the wallet was shown to be the
  *    account's. A row is born current, and only ends, once: `ended_at` and `end_reason` are set
- *    together and nothing else ever moves. It ends as `screening` when the wallet failed its
- *    sanctions screening, and as `account_closed` only when its account is closed; no row starts
- *    under a closed account.
+ *    together and nothing else ever moves. It ends as `screening` once an operator has confirmed
+ *    that the wallet fails the sanctions screening (a first hit ends nothing), and as
+ *    `account_closed` only when its account is closed; no row starts under a closed account.
  *    A wallet is current in at most one row (a unique index on its lower-case form), and belongs to
  *    one account: its latest row (the highest `wallet_row_id`) decides. No row of it starts under
  *    another account while that latest row is current there, or ended there as `retired`, `recovery`
@@ -3408,8 +3413,8 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  *    written, and no row of it starts before the previous row of it ended, so its history never
  *    shows it in two accounts at once. The rule is read AFTER the insert, where the row's id is its
  *    real one. A wallet ends as `retired` or `recovery` only while its account holds another
- *    current one, so neither ever takes an account's last wallet that can sign in; one that failed
- *    its screening leaves even as the last, and closing the account ends them all. The rule is read
+ *    current one, so neither ever takes an account's last wallet that can sign in; one that ends as
+ *    `screening` leaves even as the last, and closing the account ends them all. The rule is read
  *    when a row ends. A wallet is stored checksummed and compared in lower case; the zero address
  *    is never one. Times are unix MILLISECONDS.
  *  - `auth_sessions`: one row per session, naming its account and the wallet it was made with,

@@ -111,7 +111,7 @@ function legacyAccount(address: Address, createdAt = T): AccountId {
 }
 
 /**
- * `w` held twice by a new account beside a second key wallet, `other`: retired, started again
+ * `w` held twice by a new account beside a second wallet, `other`: retired, started again
  * there, then the account closed, which ends both current wallets as `account_closed`. Its latest
  * row frees it; an older row of it was retired.
  */
@@ -401,7 +401,7 @@ describe("account_wallets: a row only ends, once, and is never removed", () => {
     expect(() =>
       db.prepare("UPDATE account_wallets SET wallet = wallet WHERE wallet_row_id = ?").run(row),
     ).toThrow(ONLY_ENDS);
-    // On the account's only key wallet too: what is refused there is the change, not the end.
+    // On the account's only wallet too: what is refused there is the change, not the end.
     const only = rowOf(other, W3);
     expect(() =>
       db
@@ -470,7 +470,7 @@ describe("account_wallets: a row only ends, once, and is never removed", () => {
     const first = rowOf(id, W1);
     for (const reason of ["retired", "recovery"])
       expect(() => endRow(first, reason), reason).toThrow(KEEPS_ONE);
-    // With a second key wallet current, the first may end.
+    // With a second wallet current, the first may end.
     const second = addWallet(id, W3);
     endRow(first, "retired");
     expect(() => endRow(second, "recovery")).toThrow(KEEPS_ONE);

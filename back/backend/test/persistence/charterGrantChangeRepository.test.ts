@@ -169,10 +169,11 @@ const rawInsert = (over: Record<string, unknown> = {}, verb = "INSERT") =>
     .prepare(
       `${verb} INTO charter_grant_changes
          (legal_body_id, grant_number, from_version, kind, from_digest, to_digest, guardian,
-          issued_at, signature, signed_digest, statement, changed_at, signer_kind, signer_key)
+          issued_at, signature, signed_digest, statement, changed_at, signer_kind,
+          signature_checked_block, signer_key)
        VALUES (@legal_body_id, @grant_number, @from_version, @kind, @from_digest, @to_digest,
                @guardian, @issued_at, @signature, @signed_digest, @statement, @changed_at,
-               @signer_kind, @signer_key)`,
+               @signer_kind, @signature_checked_block, @signer_key)`,
     )
     .run({
       legal_body_id: id,
@@ -188,6 +189,7 @@ const rawInsert = (over: Record<string, unknown> = {}, verb = "INSERT") =>
       statement: STATEMENT,
       changed_at: AT,
       signer_kind: "key",
+      signature_checked_block: null,
       signer_key: GUARDIAN,
       ...over,
     });
@@ -605,7 +607,13 @@ describe("charter_grant_changes", () => {
       // A revocation makes no version, so it names none.
       { to_digest: H("e") },
       { guardian: guardian.address },
-      { guardian: "0x01" },
+      // A contract's row, whose signer is not its guardian: the guardian's shape alone refuses it.
+      {
+        guardian: "0x01",
+        signer_kind: "contract",
+        signature_checked_block: 7,
+        signer_key: OWNER.toLowerCase(),
+      },
       { issued_at: (AT - 30) * 1000 },
       { issued_at: AT + 0.5 },
       { signature: SIG.toUpperCase().replace("0X", "0x") },

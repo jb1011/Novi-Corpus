@@ -28,8 +28,10 @@ import { SqliteLegalBodyRepository } from "./legalBodyRepository";
  * Each row names who made its signature (`signer`, `guardianSigner.ts`): the Guardian's own key,
  * the only signer the doors take, or the single owner of a Guardian that is a contract account,
  * with the block at which the account answered for the signature. A change that does not name its
- * signer is refused. The check from the row alone reads a key's signature: that a contract account
- * answered for its owner's is the chain's to say, at the row's block.
+ * signer is refused. The check from the row alone (`storedGrantChangeChecks`) reads a key's
+ * signature only and answers false for a contract's row, until it reads `signer`: so it changes
+ * before anything writes a contract's row. That a contract account answered for its owner's
+ * signature is the chain's to say, at the row's block.
  *
  * A narrowing is also the grant's next version, a row of `charter_grants`; a revocation is a row
  * here only, since a grant that allows nothing cannot be built. Each is written with the

@@ -146,7 +146,7 @@ describe("a wallet row is born current", () => {
     account(Y);
     hold(X, W);
     hold(X, W2, { provenBy: "statement" });
-    // Both key wallets ended in one statement: the whole statement is undone.
+    // Both wallets ended in one statement: the whole statement is undone.
     expect(() => end("account_id = ?", "retired", T, X)).toThrow(KEEPS_ONE);
     end("wallet = ?", "retired", T, W);
     expect(() => hold(Y, W, { provenBy: "statement" })).toThrow(ONE_ACCOUNT);
@@ -219,7 +219,7 @@ describe("closing an account", () => {
     ]);
   });
 
-  test("an account with one wallet loses it when closed: the rule of the last key wallet does not stop it", () => {
+  test("an account with one wallet loses it when closed: the rule of the last wallet does not stop it", () => {
     account(X);
     hold(X, W);
     close(X, T + 1);
