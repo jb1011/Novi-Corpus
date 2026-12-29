@@ -44,6 +44,12 @@ const TARGETS: Record<string, string> = {
   // The logic contract behind every body the factory creates, a contract of its own. Its ABI
   // carries the ERC-1967 `Upgraded` event a body emits when its code moves.
   legalBodyAbi: "LegalBody.sol/LegalBody.json",
+  // The 2.0 contracts: the record of each legal body's treasury, agent key and grants (with the
+  // store of published texts), the record of its company, and the creator of the address its agent
+  // is paid at.
+  treasuryRecordAbi: "TreasuryRecord.sol/TreasuryRecord.json",
+  companyRecordAbi: "CompanyRecord.sol/CompanyRecord.json",
+  agentReceiverFactoryAbi: "AgentReceiverFactory.sol/AgentReceiverFactory.json",
   // Test-only doubles (used by anvil integration tests):
   mockIdentityRegistryAbi: "MockIdentityRegistry.sol/MockIdentityRegistry.json",
   mockUsdcAbi: "MockUSDC.sol/MockUSDC.json",
