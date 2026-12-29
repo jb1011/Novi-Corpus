@@ -1939,10 +1939,12 @@ function buildEmail(e: Env, env: Record<string, string | undefined>): Config["em
 /**
  * Face ID sign-in, wired only when the founders' Turnkey organization is configured.
  *
- * Its organization and key are never the older product's: that organization's key acts on the
- * agents' vaults, and this one must hold founders only. Compared with those settings as written,
- * not with `cfg.turnkey`, which is absent when its own block is not complete. Each origin's host is
- * exactly the RP id, as the check of a passkey's client data requires. Values are never echoed.
+ * Its organization and key are never the older product's, whose two keys act on the agents' vaults:
+ * this organization must hold founders only. Compared with those settings as written, not with
+ * `cfg.turnkey`, which is absent when its own block is not complete. The keys' form is checked here
+ * because the Turnkey SDK writes a private key it cannot read, whole, in the error of the first
+ * call. Each origin's host is exactly the RP id, as the check of a passkey's client data requires.
+ * Values are never echoed.
  */
 function buildFounderSignIn(e: Env): Config["founderSignIn"] {
   const organizationId = e.TURNKEY_FOUNDER_ORGANIZATION_ID;
@@ -1961,10 +1963,20 @@ function buildFounderSignIn(e: Env): Config["founderSignIn"] {
       `Invalid config: the founders' Turnkey organization is set in part: missing ${missing.join(" and ")} (set all three TURNKEY_FOUNDER_* or none)`,
     );
   }
+  if (!/^[0-9a-f]{64}$/i.test(apiPrivateKey))
+    throw new Error(
+      "Invalid config: TURNKEY_FOUNDER_API_PRIVATE_KEY must be exactly 64 hex characters, with no 0x in front",
+    );
+  if (!/^0[23][0-9a-f]{64}$/i.test(apiPublicKey))
+    throw new Error(
+      "Invalid config: TURNKEY_FOUNDER_API_PUBLIC_KEY must be exactly 66 hex characters that start with 02 or 03, with no 0x in front",
+    );
   const shared = [
     ["TURNKEY_FOUNDER_ORGANIZATION_ID", organizationId, "TURNKEY_ORGANIZATION_ID"],
     ["TURNKEY_FOUNDER_API_PUBLIC_KEY", apiPublicKey, "TURNKEY_API_PUBLIC_KEY"],
     ["TURNKEY_FOUNDER_API_PRIVATE_KEY", apiPrivateKey, "TURNKEY_API_PRIVATE_KEY"],
+    ["TURNKEY_FOUNDER_API_PUBLIC_KEY", apiPublicKey, "TURNKEY_DELEGATED_API_PUBLIC_KEY"],
+    ["TURNKEY_FOUNDER_API_PRIVATE_KEY", apiPrivateKey, "TURNKEY_DELEGATED_API_PRIVATE_KEY"],
   ] as const;
   for (const [name, value, older] of shared)
     if (value.toLowerCase() === e[older]?.trim().toLowerCase())

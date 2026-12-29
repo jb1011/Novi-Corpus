@@ -36,7 +36,6 @@ export type FounderClient = Pick<
 type Answer<K extends keyof FounderClient> = Awaited<ReturnType<FounderClient[K]>>;
 type ApiKey = Answer<"getUsers">["users"][number]["apiKeys"][number];
 type Wallet = Answer<"getWallets">["wallets"][number];
-type WalletAccount = Answer<"getWalletAccounts">["accounts"][number];
 type Attestation = Parameters<
   FounderClient["createSubOrganization"]
 >[0]["rootUsers"][number]["authenticators"][number]["attestation"];
@@ -62,6 +61,20 @@ export interface FounderOrg {
   keys: Address[];
   /** The passkeys of the founder's user, as Turnkey writes their ids. */
   credentialIds: string[];
+  /** Turnkey marks the wallet exported or imported: its keys may be held outside Turnkey too. False
+   *  proves less, since the export of a single account sets no flag on the wallet. An account found
+   *  with it is not to be linked. `founderLoginState` does not read it: a founder may take their own
+   *  wallet out later, and that must not lock them out. */
+  keysKnownOutside: boolean;
+}
+
+/** An answer this module does not accept, in its own words: they name our ids and counts only. Any
+ *  other error comes from the SDK or the network, and its text is not to be shown or logged. */
+export class FounderOrgError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FounderOrgError";
+  }
 }
 
 /** Turnkey answered and refused the passkey: nothing was made. */
@@ -79,12 +92,28 @@ const NOT_FOUND = 5;
 const isTurnkeyError = (err: unknown, code: number): boolean =>
   err instanceof TurnkeyRequestError && err.code === code;
 
+/** The most objects Turnkey puts on one page; it puts 10 unless asked for more. A full page may have
+ *  another behind it, so it is not read as the whole. */
+const PAGE = 100;
+const wholePage = { paginationOptions: { limit: String(PAGE) } };
+
 const KEY_PATH = /^m\/44'\/60'\/0'\/0\/(\d{1,10})$/;
 
 /** A list from Turnkey's answer. One that is missing throws. */
 function listOf<T>(list: readonly T[] | undefined, what: string, org: string): readonly T[] {
-  if (!Array.isArray(list)) throw new Error(`Turnkey's answer for ${org} has no list of ${what}`);
+  if (!Array.isArray(list))
+    throw new FounderOrgError(`Turnkey's answer for ${org} has no list of ${what}`);
   return list;
+}
+
+/** The same for a list Turnkey gives in pages. A full page throws. */
+function pageOf<T>(list: readonly T[] | undefined, what: string, org: string): readonly T[] {
+  const page = listOf(list, what, org);
+  if (page.length >= PAGE)
+    throw new FounderOrgError(
+      `Turnkey's answer for ${org} is a full page of ${what}: there may be more`,
+    );
+  return page;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -155,12 +184,14 @@ export async function createFounderOrganization(
   if (status === "ACTIVITY_STATUS_FAILED" || status === "ACTIVITY_STATUS_REJECTED")
     throw new FounderOrgRefusedError(`Turnkey refused the passkey: ${status}`);
   if (status !== "ACTIVITY_STATUS_COMPLETED")
-    throw new Error(`Turnkey has not finished making the account: ${status}`);
+    throw new FounderOrgError(`Turnkey has not finished making the account: ${status}`);
 
   const id = made.subOrganizationId;
   const addresses = new Set(made.wallet?.addresses.map((address) => address.toLowerCase()));
   if (made.wallet?.addresses.length !== p.keySlots || addresses.size !== p.keySlots)
-    throw new Error(`The new account ${id} does not hold ${p.keySlots} different addresses`);
+    throw new FounderOrgError(
+      `The new account ${id} does not hold ${p.keySlots} different addresses`,
+    );
 
   // Read back for the paths: the answer's list of addresses promises no order, and `keys[0]` is the
   // one that signs in.
@@ -169,12 +200,16 @@ export async function createFounderOrganization(
     org?.keys.length !== p.keySlots ||
     org.keys.some((address) => !addresses.has(address.toLowerCase()))
   )
-    throw new Error(`The new account ${id} does not read back with the addresses it was made with`);
+    throw new FounderOrgError(
+      `The new account ${id} does not read back with the addresses it was made with`,
+    );
   if (org.credentialIds.length !== 1 || org.credentialIds[0] !== attestation.credentialId)
-    throw new Error(`The new account ${id} does not read back with its one passkey`);
+    throw new FounderOrgError(`The new account ${id} does not read back with its one passkey`);
+  if (org.keysKnownOutside)
+    throw new FounderOrgError(`The new account ${id} has a wallet marked as known outside Turnkey`);
   const state = await founderLoginState(c, org);
   if (!state.clean)
-    throw new Error(`The new account ${id} is not clean: ${state.reasons.join(", ")}`);
+    throw new FounderOrgError(`The new account ${id} is not clean: ${state.reasons.join(", ")}`);
   return org;
 }
 
@@ -198,17 +233,27 @@ export async function findFounderOrganizations(
     "wallet" in by
       ? ["WALLET_ACCOUNT_ADDRESS", getAddress(by.wallet)]
       : ["CREDENTIAL_ID", by.credentialId];
-  const answer = await c.getSubOrgIds({ organizationId: parentId, filterType, filterValue });
-  const ids = listOf(answer.organizationIds, "organizations", parentId);
+  const answer = await c.getSubOrgIds({
+    organizationId: parentId,
+    filterType,
+    filterValue,
+    ...wholePage,
+  });
+  const ids = pageOf(answer.organizationIds, "organizations", parentId);
   if ("wallet" in by && ids.length > 1)
-    throw new Error(`Turnkey names ${ids.length} accounts for one wallet: ${ids.join(", ")}`);
+    throw new FounderOrgError(
+      `Turnkey names ${ids.length} accounts for one wallet: ${ids.join(", ")}`,
+    );
   const found: FounderOrg[] = [];
   for (const id of ids) {
-    const org = await readFounderOrganization(c, id);
-    const held: readonly string[] = ("wallet" in by ? org?.keys : org?.credentialIds) ?? [];
-    if (org === null || !held.includes(filterValue))
-      throw new Error(`Turnkey names the account ${id}, which does not hold what was asked for`);
-    found.push(org);
+    const read = await readAccount(c, id);
+    const held: readonly string[] =
+      ("wallet" in by ? read?.addresses : read?.org.credentialIds) ?? [];
+    if (read === null || !held.includes(filterValue))
+      throw new FounderOrgError(
+        `Turnkey names the account ${id}, which does not hold what was asked for`,
+      );
+    found.push(read.org);
   }
   return found;
 }
@@ -221,6 +266,15 @@ export async function readFounderOrganization(
   c: FounderClient,
   subOrganizationId: string,
 ): Promise<FounderOrg | null> {
+  return (await readAccount(c, subOrganizationId))?.org ?? null;
+}
+
+/** The account, and every Ethereum address of its first wallet: `keys` stop at the first gap in the
+ *  paths, and an address past it is held all the same. */
+async function readAccount(
+  c: FounderClient,
+  subOrganizationId: string,
+): Promise<{ org: FounderOrg; addresses: Address[] } | null> {
   const at = { organizationId: subOrganizationId };
   let people: Answer<"getUsers">;
   try {
@@ -231,53 +285,61 @@ export async function readFounderOrganization(
   }
   const [user, ...others] = listOf(people.users, "users", subOrganizationId);
   if (user === undefined || others.length > 0)
-    throw new Error(`The account ${subOrganizationId} does not have exactly one user`);
+    throw new FounderOrgError(`The account ${subOrganizationId} does not have exactly one user`);
   const { wallets } = await c.getWallets(at);
-  const walletId = firstWallet(listOf(wallets, "wallets", subOrganizationId), subOrganizationId);
-  // A page holds 10 accounts unless asked for more; 100 is its most.
-  const { accounts } = await c.getWalletAccounts({
-    ...at,
-    walletId,
-    paginationOptions: { limit: "100" },
-  });
+  const wallet = firstWallet(listOf(wallets, "wallets", subOrganizationId), subOrganizationId);
+  if (typeof wallet.exported !== "boolean" || typeof wallet.imported !== "boolean")
+    throw new FounderOrgError(
+      `Turnkey's answer for ${subOrganizationId} does not say whether its wallet was exported or imported`,
+    );
+  const { walletId } = wallet;
+  const { accounts } = await c.getWalletAccounts({ ...at, walletId, ...wholePage });
+  const ethereum = pageOf(accounts, "wallet accounts", subOrganizationId)
+    .filter((account) => account.addressFormat === "ADDRESS_FORMAT_ETHEREUM")
+    .map((account) => ({ path: account.path, address: getAddress(account.address) }));
   return {
-    subOrganizationId,
-    userId: user.userId,
-    walletId,
-    keys: keysInPathOrder(
-      listOf(accounts, "wallet accounts", subOrganizationId),
+    org: {
       subOrganizationId,
-    ),
-    credentialIds: listOf(user.authenticators, "passkeys", subOrganizationId).map(
-      (passkey) => passkey.credentialId,
-    ),
+      userId: user.userId,
+      walletId,
+      keys: keysInPathOrder(ethereum, subOrganizationId),
+      credentialIds: listOf(user.authenticators, "passkeys", subOrganizationId).map(
+        (passkey) => passkey.credentialId,
+      ),
+      keysKnownOutside: wallet.exported || wallet.imported,
+    },
+    addresses: ethereum.map((account) => account.address),
   };
 }
 
 /** The wallet the account was made with: the oldest, since the founder may add others. */
-function firstWallet(wallets: readonly Wallet[], org: string): string {
+function firstWallet(wallets: readonly Wallet[], org: string): Wallet {
   const dated = wallets.map((wallet) => ({ wallet, at: millisecondsOf(wallet.createdAt) }));
   const [first, second] = dated.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
-  if (first === undefined) throw new Error(`The account ${org} has no wallet`);
+  if (first === undefined) throw new FounderOrgError(`The account ${org} has no wallet`);
   if (second !== undefined && (dated.some(({ at }) => at === null) || first.at === second.at))
-    throw new Error(`The first wallet of the account ${org} cannot be told`);
-  return first.wallet.walletId;
+    throw new FounderOrgError(`The first wallet of the account ${org} cannot be told`);
+  return first.wallet;
 }
 
 /** The keys on `m/44'/60'/0'/0/0`, `/1`, `/2` and so on, up to the first path the wallet does not
  *  hold, so that a place in the list is always its path. The founder's other accounts are not
  *  ours to count. */
-function keysInPathOrder(accounts: readonly WalletAccount[], org: string): Address[] {
+function keysInPathOrder(
+  accounts: readonly { path: string; address: Address }[],
+  org: string,
+): Address[] {
   const bySlot = new Map<number, Address>();
-  for (const account of accounts) {
-    const slot = KEY_PATH.exec(account.path)?.[1];
-    if (slot !== undefined && account.addressFormat === "ADDRESS_FORMAT_ETHEREUM")
-      bySlot.set(Number(slot), getAddress(account.address));
+  for (const { path, address } of accounts) {
+    const slot = KEY_PATH.exec(path)?.[1];
+    if (slot !== undefined) bySlot.set(Number(slot), address);
   }
   const keys: Address[] = [];
   for (let key = bySlot.get(0); key !== undefined; key = bySlot.get(keys.length)) keys.push(key);
   if (keys.length < 2 || new Set(keys).size !== keys.length)
-    throw new Error(`The account ${org} does not hold two different keys or more from path 0`);
+    throw new FounderOrgError(
+      `The account ${org} does not hold two different keys or more from path 0`,
+    );
   return keys;
 }
 
@@ -312,7 +374,8 @@ export type LoginReason =
   | "lasting_api_key"
   | "extra_user"
   | "policy_present"
-  | "quorum_changed";
+  | "quorum_changed"
+  | "no_passkey";
 
 /** `unknownFeatures`: names in neither list, as Turnkey writes them. They are for an operator to
  *  read, and close nothing. */
@@ -328,7 +391,7 @@ export const SESSION_KEY_MAX_SECONDS = 900;
 /**
  * Whether the founder's passkey is the only way into their account, read from Turnkey with the
  * parent's key. Every reason it is not is answered; it throws only when Turnkey cannot be read. A
- * second passkey of the same user is clean: the founder added it with the first.
+ * second passkey of the same user is accepted.
  */
 export async function founderLoginState(
   c: FounderClient,
@@ -342,13 +405,13 @@ export async function founderLoginState(
     c.getPolicies(at),
   ]);
   const features = listOf(configs.features, "features", id).map(({ name }) => {
-    if (!name) throw new Error(`Turnkey's answer for ${id} has a feature with no name`);
+    if (!name) throw new FounderOrgError(`Turnkey's answer for ${id} has a feature with no name`);
     return { name: name as string, known: name.replace(/^FEATURE_NAME_/, "") };
   });
   const { quorum } = configs;
-  if (quorum === undefined) throw new Error(`Turnkey's answer for ${id} has no quorum`);
+  if (quorum === undefined) throw new FounderOrgError(`Turnkey's answer for ${id} has no quorum`);
   const users = listOf(people.users, "users", id);
-  if (users.length === 0) throw new Error(`Turnkey's answer for ${id} has no user`);
+  if (users.length === 0) throw new FounderOrgError(`Turnkey's answer for ${id} has no user`);
   const policies = listOf(rules.policies, "policies", id);
 
   const isLogin = (name: string) => (LOGIN_FEATURES as readonly string[]).includes(name);
@@ -366,6 +429,9 @@ export async function founderLoginState(
     policy_present: policies.length > 0,
     quorum_changed:
       quorum.threshold !== 1 || quorum.userIds.length !== 1 || quorum.userIds[0] !== org.userId,
+    no_passkey: users.some(
+      (u) => u.userId === org.userId && listOf(u.authenticators, "passkeys", id).length === 0,
+    ),
   };
   const reasons = (Object.keys(found) as LoginReason[]).filter((reason) => found[reason]);
   const unknownFeatures = features

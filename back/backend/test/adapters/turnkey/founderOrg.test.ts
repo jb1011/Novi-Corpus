@@ -13,6 +13,7 @@ import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   type FounderClient,
+  FounderOrgError,
   FounderOrgRefusedError,
   LOGIN_FEATURES,
   type LoginReason,
@@ -27,6 +28,7 @@ import {
   readFounderOrganization,
 } from "../../../src/adapters/turnkey/founderOrg";
 import { type Config, loadConfig } from "../../../src/config/env";
+import { toSecret } from "../../../src/formation/pii";
 
 type Answer<K extends keyof FounderClient> = Awaited<ReturnType<FounderClient[K]>>;
 type User = Answer<"getUsers">["users"][number];
@@ -218,11 +220,12 @@ function fakeTurnkey(
     getOrganizationConfigs: async (input) => ({ configs: orgAt(input.organizationId).configs }),
     getUsers: async (input) => ({ users: orgAt(input?.organizationId).users }),
     getPolicies: async (input) => ({ policies: orgAt(input?.organizationId).policies }),
-    getSubOrgIds: async (input) => ({
-      organizationIds:
+    getSubOrgIds: async (input) => {
+      const ids =
         p.found ??
-        Object.keys(orgs).filter((id) => holds(orgAt(id), input?.filterType, input?.filterValue)),
-    }),
+        Object.keys(orgs).filter((id) => holds(orgAt(id), input?.filterType, input?.filterValue));
+      return { organizationIds: ids.slice(0, Number(input?.paginationOptions?.limit ?? "10")) };
+    },
     getWallets: async (input) => ({ wallets: orgAt(input?.organizationId).wallets }),
     getWalletAccounts: async (input) => {
       const { accounts } = orgAt(input.organizationId);
@@ -320,6 +323,7 @@ describe("the creation", () => {
       walletId: "made-wallet",
       keys: [0, 1, 2, 3, 4].map((slot) => addressOf(1, slot)),
       credentialIds: ["credential-1"],
+      keysKnownOutside: false,
     });
   });
 
@@ -386,6 +390,16 @@ describe("the creation", () => {
     two.users[0]!.authenticators.push(passkeyOf("credential-2"));
     for (const org of [other, two])
       expect((await failureOf(create(createdWith(() => {}, org)))).message).toContain("passkey");
+  });
+
+  test("throws when the new wallet is already marked exported or imported", async () => {
+    for (const mark of ["exported", "imported"] as const) {
+      const org = cleanOrg("made");
+      org.wallets[0]![mark] = true;
+      const failure = await failureOf(create(createdWith(() => {}, org)));
+      expect(failure, mark).not.toBeInstanceOf(FounderOrgRefusedError);
+      expect(failure.message, mark).toContain("outside");
+    }
   });
 
   test("an account that is not clean when read back is never handed over", async () => {
@@ -500,6 +514,29 @@ describe("the login state", () => {
   test("a second passkey on the same user is clean", async () => {
     expect(
       await stateOf((org) => org.users[0]!.authenticators.push(passkeyOf("credential-2"))),
+    ).toEqual(CLEAN);
+  });
+
+  test("no passkey on the founder's user closes: something else opens the account", async () => {
+    expect(
+      await stateOf((org) => {
+        org.users[0]!.authenticators = [];
+      }),
+    ).toEqual(notClean("no_passkey"));
+    // A second user's passkey does not stand for the founder's.
+    expect(
+      await stateOf((org) => {
+        org.users[0]!.authenticators = [];
+        org.users.push(userOf("second-user", { authenticators: [passkeyOf("credential-2")] }));
+      }),
+    ).toEqual(notClean("extra_user", "no_passkey"));
+  });
+
+  test("a wallet the founder took out later does not close: it is not read here", async () => {
+    expect(
+      await stateOf((org) => {
+        org.wallets[0]!.exported = true;
+      }),
     ).toEqual(CLEAN);
   });
 
@@ -656,6 +693,7 @@ describe("the login state", () => {
           userPhoneNumber: "+15555550100",
           oauthProviders: [GOOGLE],
           apiKeys: [apiKey(1)],
+          authenticators: [],
         };
         org.users.push(userOf("second-user"));
         org.policies = [POLICY];
@@ -670,6 +708,7 @@ describe("the login state", () => {
         "extra_user",
         "policy_present",
         "quorum_changed",
+        "no_passkey",
       ),
     );
   });
@@ -725,6 +764,9 @@ describe("the login state", () => {
       "no API key list": (org) => {
         org.users[0]!.apiKeys = undefined as never;
       },
+      "no passkey list": (org) => {
+        org.users[0]!.authenticators = undefined as never;
+      },
       "no policies list": (org) => {
         org.policies = undefined as never;
       },
@@ -749,10 +791,16 @@ describe("finding an account", () => {
         walletId: "two-wallet",
         keys: [0, 1, 2, 3, 4].map((slot) => addressOf(2, slot)),
         credentialIds: ["credential-2"],
+        keysKnownOutside: false,
       },
     ]);
     expect(turnkey.inputsOf("getSubOrgIds")).toEqual([
-      { organizationId: PARENT, filterType: "CREDENTIAL_ID", filterValue: "credential-2" },
+      {
+        organizationId: PARENT,
+        filterType: "CREDENTIAL_ID",
+        filterValue: "credential-2",
+        paginationOptions: { limit: "100" },
+      },
     ]);
   });
 
@@ -766,8 +814,44 @@ describe("finding an account", () => {
         organizationId: PARENT,
         filterType: "WALLET_ACCOUNT_ADDRESS",
         filterValue: addressOf(1, 3),
+        paginationOptions: { limit: "100" },
       },
     ]);
+  });
+
+  test("by a wallet past a gap in the paths: the first wallet holds it, though `keys` do not", async () => {
+    const org = cleanOrg("one", { slots: 3 });
+    org.accounts.push(
+      accountOf("one", "one-wallet", "m/44'/60'/0'/0/7", addressOf(1, 7)),
+      accountOf("one", "one-wallet", "m/44'/60'/1'/0/0", addressOf(1, 50)),
+    );
+    const { client } = fakeTurnkey({ one: org });
+    for (const slot of [7, 50]) {
+      const found = await findFounderOrganizations(client, PARENT, { wallet: addressOf(1, slot) });
+      expect(found, String(slot)).toHaveLength(1);
+      expect(found[0]?.keys, String(slot)).toEqual([0, 1, 2].map((i) => addressOf(1, i)));
+    }
+  });
+
+  test("a full page of answers throws: there may be more behind it", async () => {
+    const orgs = { one: cleanOrg("one") };
+    const search = (names: number) =>
+      findFounderOrganizations(
+        fakeTurnkey(orgs, { found: Array.from({ length: names }, () => "one") }).client,
+        PARENT,
+        { credentialId: "credential-1" },
+      );
+    expect(await search(99)).toHaveLength(99);
+    expect((await failureOf(search(100))).message).toContain("full page");
+  });
+
+  test("an account whose keys left Turnkey is answered, and says so", async () => {
+    const org = cleanOrg("one");
+    org.wallets[0]!.exported = true;
+    const [found] = await findFounderOrganizations(fakeTurnkey({ one: org }).client, PARENT, {
+      credentialId: "credential-1",
+    });
+    expect(found?.keysKnownOutside).toBe(true);
   });
 
   test("none is an empty list; an answer with no list throws", async () => {
@@ -873,6 +957,36 @@ describe("reading an account by its id", () => {
     expect((await read(org))?.keys).toEqual(
       Array.from({ length: 12 }, (_, slot) => addressOf(1, slot)),
     );
+  });
+
+  test("a full page of accounts throws: path 0 may be on the next one", async () => {
+    expect((await read(cleanOrg("one", { slots: 99 })))?.keys).toHaveLength(99);
+    expect((await failureOf(read(cleanOrg("one", { slots: 100 })))).message).toContain("full page");
+  });
+
+  test("says when its first wallet is marked exported or imported, and only the first", async () => {
+    const marked = (change: (wallets: Wallet[]) => void) => {
+      const org = cleanOrg("one");
+      change(org.wallets);
+      return read(org);
+    };
+    expect((await marked(() => {}))?.keysKnownOutside).toBe(false);
+    for (const mark of ["exported", "imported"] as const) {
+      const outside = await marked((wallets) => {
+        wallets[0]![mark] = true;
+      });
+      expect(outside?.keysKnownOutside, mark).toBe(true);
+      const later = await marked((wallets) => {
+        wallets.push({ ...walletOf("later-wallet", NOW - 10), [mark]: true });
+      });
+      expect(later?.keysKnownOutside, `${mark}, a later wallet`).toBe(false);
+      // A mark that is missing is a part missing from the answer, not a "no".
+      await failureOf(
+        marked((wallets) => {
+          wallets[0]![mark] = undefined as never;
+        }),
+      );
+    }
   });
 
   test("each place in the list is its own path: other accounts and those past a gap are left out", async () => {
@@ -1008,6 +1122,45 @@ describe("the client", () => {
     expect(JSON.parse(sent[0]!.body)).toEqual({ organizationId: PARENT });
     expect(JSON.parse(Buffer.from(sent[0]!.stamp, "base64url").toString()).publicKey).toBe(
       publicKey,
+    );
+  });
+
+  test("an error of the SDK is never taken for one of ours, whose text may be shown", async () => {
+    const ours = [
+      founderLoginState(fakeTurnkey({ one: { ...cleanOrg("one"), users: [] } }).client, {
+        subOrganizationId: "one",
+        userId: "one-user",
+      }),
+      findFounderOrganizations(fakeTurnkey({}, { found: ["gone"] }).client, PARENT, {
+        credentialId: "credential-1",
+      }),
+      readFounderOrganization(
+        fakeTurnkey({ one: { ...cleanOrg("one"), wallets: [] } }).client,
+        "one",
+      ),
+    ];
+    for (const work of ours) expect(await failureOf(work)).toBeInstanceOf(FounderOrgError);
+
+    // The settings refuse a key of this form at start. The SDK would write it whole in its error.
+    const malformed = `0x${"5e".repeat(32)}`;
+    const client = buildFounderClient({
+      founderSignIn: {
+        organizationId: PARENT,
+        apiPublicKey: publicKey,
+        apiPrivateKey: toSecret(malformed),
+        baseUrl: "https://turnkey.example",
+        keySlots: 5,
+        rpId: "app.example.com",
+        origins: ["https://app.example.com"],
+      },
+    } as Config);
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("nothing is sent");
+    });
+    const failure = await failureOf(parentOriginsState(client!, PARENT, []));
+    expect(failure.message.includes(malformed)).toBe(true);
+    expect(failure instanceof FounderOrgError || failure instanceof TurnkeyRequestError).toBe(
+      false,
     );
   });
 

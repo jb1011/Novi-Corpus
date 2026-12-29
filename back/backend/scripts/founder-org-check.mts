@@ -6,8 +6,9 @@
  *
  * With no id it reads the first five accounts Turnkey lists. Reads only: nothing is made, signed or
  * changed. It prints ids, feature names, counts and Turnkey's error codes, never a key, an address,
- * an email, a phone number or a name, and never Turnkey's own error text, which may hold one. No
- * test runs it.
+ * an email, a phone number or a name. Of an error it prints a code, a sentence of `founderOrg.ts`,
+ * or that there was one: the text of any other error may hold what was sent, or the key. No test
+ * runs it.
  */
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
@@ -15,6 +16,7 @@ import { TurnkeyRequestError } from "@turnkey/sdk-server";
 import {
   type FounderClient,
   type FounderOrg,
+  FounderOrgError,
   buildFounderClient,
   findFounderOrganizations,
   founderLoginState,
@@ -25,7 +27,7 @@ import { loadConfig } from "../src/config/env";
 
 const say = (line: string) => process.stdout.write(`${line}\n`);
 
-/** One read, or why it failed: a code, or our own sentence, which names ids only. */
+/** One read, or why it failed. Only our own sentences are printed: they name ids and counts. */
 async function tell(what: string, read: () => Promise<string>): Promise<void> {
   try {
     say(`${what}: ${await read()}`);
@@ -33,7 +35,9 @@ async function tell(what: string, read: () => Promise<string>): Promise<void> {
     const why =
       err instanceof TurnkeyRequestError
         ? `Turnkey's error code ${err.code}`
-        : (err as Error).message;
+        : err instanceof FounderOrgError
+          ? err.message
+          : "an error that is neither Turnkey's nor ours (a lost connection, or an answer of another form); its text is not printed";
     say(`${what}: FAILED, ${why}`);
   }
 }
@@ -78,7 +82,9 @@ async function checkAccount(c: FounderClient, parentId: string, id: string): Pro
   let org: FounderOrg | null = null;
   await tell("  read as a founder's account", async () => {
     org = await readFounderOrganization(c, id);
-    return org ? `${org.keys.length} keys in path order` : "Turnkey has none of this id";
+    return org
+      ? `${org.keys.length} keys in path order, marked as known outside Turnkey: ${org.keysKnownOutside ? "YES" : "no"}`
+      : "Turnkey has none of this id";
   });
   // Assigned in the callback above, which the compiler does not follow.
   const found = org as FounderOrg | null;

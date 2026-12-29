@@ -3,7 +3,8 @@
  * (`cfg.guardianAccounts`). The founders' Turnkey organization is a block of its own: all three of
  * its settings or none, never the older product's organization or key, and always with the site the
  * passkeys belong to. The guardian accounts are off unless written on, and on only where a creation
- * could succeed. Every refusal names its setting and never repeats a value.
+ * could succeed. Every refusal names its setting and never repeats a value: a key of the wrong form
+ * is refused here, because the Turnkey SDK would write it whole in an error at the first call.
  *
  * Every key here is a placeholder or one of anvil's published test accounts.
  */
@@ -48,12 +49,14 @@ const MAINNET = {
   FUNNEL_SALT: "0f".repeat(32),
 };
 
-const PRIVATE_KEY = "founder-private-placeholder";
+/** Plainly fake keys of the right form: 32 bytes, and a compressed point's 33. */
+const PRIVATE_KEY = "5e".repeat(32);
+const PUBLIC_KEY = `02${"ab".repeat(32)}`;
 
 /** The founders' organization and its key. */
 const TURNKEY_FOUNDER = {
   TURNKEY_FOUNDER_ORGANIZATION_ID: "founders-org",
-  TURNKEY_FOUNDER_API_PUBLIC_KEY: "founder-public-placeholder",
+  TURNKEY_FOUNDER_API_PUBLIC_KEY: PUBLIC_KEY,
   TURNKEY_FOUNDER_API_PRIVATE_KEY: PRIVATE_KEY,
 };
 
@@ -99,7 +102,7 @@ describe("the founders' Turnkey organization", () => {
     });
     expect(cfg.founderSignIn).toMatchObject({
       organizationId: "founders-org",
-      apiPublicKey: "founder-public-placeholder",
+      apiPublicKey: PUBLIC_KEY,
       baseUrl: "https://turnkey.example",
       keySlots: 5,
       rpId: "app.example.com",
@@ -123,22 +126,62 @@ describe("the founders' Turnkey organization", () => {
     }
   });
 
+  test("a private key that is not 64 hex characters is refused, and never repeated", () => {
+    const load = (key: string) =>
+      loadConfig({ ...BASE, ...FOUNDER, TURNKEY_FOUNDER_API_PRIVATE_KEY: key });
+    const wrong = [
+      `0x${PRIVATE_KEY}`,
+      `${PRIVATE_KEY};`,
+      `${PRIVATE_KEY}5e`,
+      PRIVATE_KEY.slice(1),
+      `${PRIVATE_KEY.slice(0, 63)}g`,
+      `${PRIVATE_KEY}\n${PRIVATE_KEY}`,
+    ];
+    for (const key of wrong) {
+      const message = refusalOf({ ...BASE, ...FOUNDER, TURNKEY_FOUNDER_API_PRIVATE_KEY: key });
+      expect(message, key).toContain("TURNKEY_FOUNDER_API_PRIVATE_KEY must be");
+      expect(message, key).not.toContain(PRIVATE_KEY.slice(0, 16));
+    }
+    // Upper case is hex too, and spaces around a value are not part of it.
+    for (const key of [PRIVATE_KEY.toUpperCase(), ` ${PRIVATE_KEY} `])
+      expect(load(key).founderSignIn?.apiPrivateKey.reveal()).toBe(key.trim());
+  });
+
+  test("a public key that is not a compressed point's 66 hex characters is refused", () => {
+    const wrong = [
+      `0x${PUBLIC_KEY}`,
+      `${PUBLIC_KEY}.`,
+      PUBLIC_KEY.slice(2),
+      `04${"ab".repeat(32)}`,
+      `04${"ab".repeat(64)}`,
+      PRIVATE_KEY,
+    ];
+    for (const key of wrong) {
+      const message = refusalOf({ ...BASE, ...FOUNDER, TURNKEY_FOUNDER_API_PUBLIC_KEY: key });
+      expect(message, key).toContain("TURNKEY_FOUNDER_API_PUBLIC_KEY must be");
+      expect(message, key).not.toContain(key.slice(4, 20));
+    }
+    const odd = `03${"ab".repeat(32)}`;
+    expect(
+      loadConfig({ ...BASE, ...FOUNDER, TURNKEY_FOUNDER_API_PUBLIC_KEY: odd }).founderSignIn
+        ?.apiPublicKey,
+    ).toBe(odd);
+  });
+
   test("the older product's organization and keys are refused, in any letter case", () => {
-    const shared: [string, string][] = [
+    const shared: [older: string, founder: keyof typeof TURNKEY_FOUNDER][] = [
       ["TURNKEY_ORGANIZATION_ID", "TURNKEY_FOUNDER_ORGANIZATION_ID"],
       ["TURNKEY_API_PUBLIC_KEY", "TURNKEY_FOUNDER_API_PUBLIC_KEY"],
       ["TURNKEY_API_PRIVATE_KEY", "TURNKEY_FOUNDER_API_PRIVATE_KEY"],
+      ["TURNKEY_DELEGATED_API_PUBLIC_KEY", "TURNKEY_FOUNDER_API_PUBLIC_KEY"],
+      ["TURNKEY_DELEGATED_API_PRIVATE_KEY", "TURNKEY_FOUNDER_API_PRIVATE_KEY"],
     ];
     // The older setting alone, so its own block is not complete and `cfg.turnkey` is absent.
     for (const [older, founder] of shared) {
-      const message = refusalOf({
-        ...BASE,
-        ...FOUNDER,
-        [older]: " ABcd-01 ",
-        [founder]: "abCD-01",
-      });
-      expect(message, founder).toContain(`${founder} must not equal ${older}`);
-      expect(message.toLowerCase(), founder).not.toContain("abcd-01");
+      const value = TURNKEY_FOUNDER[founder];
+      const message = refusalOf({ ...BASE, ...FOUNDER, [older]: ` ${value.toUpperCase()} ` });
+      expect(message, older).toContain(`${founder} must not equal ${older}`);
+      expect(message.toLowerCase(), older).not.toContain(value);
     }
   });
 
