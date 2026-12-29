@@ -8,11 +8,12 @@ import type { Hex } from "viem";
  * written by `GET /legal-bodies/by-agent/:agentId` with INSERT OR IGNORE for every answer that is
  * the body's signed statement: a second read by the same caller the same day writes nothing.
  *
- * The caller is the per-client limiter's key (the last X-Forwarded-For entry, or `direct`), and it
- * is stored only as `callerDayHash`: sha256 of the key, the day and FUNNEL_SALT. The key itself, a
- * client's network address, is never stored, and a new day gives the same caller a new hash, so
- * the rows of two days cannot be joined by caller. A deployment without FUNNEL_SALT records no read
- * at all: an unsalted hash of an address is the address, to anyone who can enumerate addresses.
+ * The caller is the per-client limiter's key (the caller's address as `callerAddress` reads it, or
+ * `direct`), and it is stored only as `callerDayHash`: sha256 of the key, the day and FUNNEL_SALT.
+ * The key itself, a client's network address, is never stored, and a new day gives the same caller
+ * a new hash, so the rows of two days cannot be joined by caller. A deployment without FUNNEL_SALT
+ * records no read at all: an unsalted hash of an address is the address, to anyone who can
+ * enumerate addresses.
  *
  * Not `statement_log`, which skips a statement whose claims did not change and would count a
  * second read as nothing. The table is `statement_reads` in db.ts; nothing but the funnel reads it.
