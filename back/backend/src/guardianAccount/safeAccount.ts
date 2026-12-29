@@ -112,6 +112,11 @@ export const recoveryModuleAbi = parseAbi([
   "function threshold(address _wallet) view returns (uint256)",
 ]);
 
+/** Multicall3: the block a call runs at, asked beside the reads it answers for. */
+export const multicall3BlockAbi = parseAbi([
+  "function getBlockNumber() view returns (uint256 blockNumber)",
+]);
+
 // ---------------------------------------------------------------------------------------------
 // The creation
 // ---------------------------------------------------------------------------------------------

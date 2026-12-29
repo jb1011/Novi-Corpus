@@ -1,12 +1,4 @@
-import {
-  type Address,
-  type Hex,
-  type PublicClient,
-  getAddress,
-  isAddress,
-  keccak256,
-  zeroAddress,
-} from "viem";
+import { type Address, type Hex, type PublicClient, keccak256, zeroAddress } from "viem";
 import {
   POT_CODE_HASHES,
   type PotAddresses,
@@ -19,6 +11,7 @@ import {
   erc20Abi,
   safeAbi,
 } from "../../legalBody/safePot";
+import { addressInWord, checksummed, firstPinnedCodeFault } from "./pinnedCode";
 
 /**
  * The company's pot on chain, as the server reads it: a pot's raw facts at one block (`readPot`),
@@ -43,27 +36,6 @@ export interface SafePotChainPort {
 /** The first page of the Safe's module list, and of the module's delegates: ten, as the real run
  *  read them. A page that is not the end says so (`next`), and the rules refuse it. */
 const PAGE = 10;
-/** A storage word: 32 bytes, written out in full. */
-const WORD = /^0x[0-9a-fA-F]{64}$/;
-/** The 12 bytes above an address in a word: zeros. */
-const ZERO_PREFIX = /^0{24}$/;
-/** Code as a node answers it: whole bytes in hex. */
-const CODE = /^0x(?:[0-9a-fA-F]{2})+$/;
-
-/** The address in a Safe's storage word, its last 20 bytes, checksummed. A word that is not 32
- *  bytes, or that holds anything above its last 20 bytes, is not an address: the read fails,
- *  never answers. */
-function addressInWord(word: Hex, slot: string): Address {
-  if (typeof word !== "string" || !WORD.test(word))
-    throw new Error(`The pot's ${slot} slot did not answer one 32-byte word.`);
-  if (!ZERO_PREFIX.test(word.slice(2, 26)))
-    throw new Error(`The pot's ${slot} slot does not hold an address.`);
-  return getAddress(`0x${word.slice(26).toLowerCase()}`);
-}
-
-/** An address as the reads send it: checksummed from lower case, so any letter case is taken
- *  (viem refuses a mixed case that is not the checksum when it encodes a call). */
-const checksummed = (x: Address): Address => getAddress(x.toLowerCase());
 
 /** viem's getCode answers undefined for no code; a node may answer `0x`. */
 const hasCode = (code: Hex | undefined): code is Hex => code !== undefined && code !== "0x";
@@ -172,8 +144,8 @@ export class SafePotChain implements SafePotChainPort {
       owners,
       threshold,
       modules: { list: moduleList, next: moduleNext },
-      guard: addressInWord(guardWord, "guard"),
-      fallbackHandler: addressInWord(handlerWord, "fallback handler"),
+      guard: addressInWord(guardWord, "pot's guard slot"),
+      fallbackHandler: addressInWord(handlerWord, "pot's fallback handler slot"),
       delegates: { list: delegateList, next: delegateNext },
       tokens,
       allowance,
@@ -321,44 +293,6 @@ export async function assertPotContracts(
     throw new PotContractsNotVerifiedError({ reason: "mismatch", unusable: "table" });
   if (typeof hashes !== "object" || hashes === null)
     throw new PotContractsNotVerifiedError({ reason: "mismatch", unusable: "hashes" });
-  for (const contract of POT_CONTRACTS) {
-    const address: unknown = a[contract];
-    if (typeof address !== "string" || !isAddress(address, { strict: false }))
-      throw new PotContractsNotVerifiedError({ reason: "mismatch", contract, unusable: "address" });
-  }
-  const reads = await Promise.allSettled(
-    POT_CONTRACTS.map(async (contract) => {
-      const code: unknown = await client.getCode({ address: checksummed(a[contract]) });
-      if (code === undefined || code === "0x") return null;
-      if (typeof code !== "string" || !CODE.test(code))
-        throw new Error(
-          `the node answered something that is not code: ${String(code).slice(0, 20)}`,
-        );
-      return keccak256(code as Hex);
-    }),
-  );
-  let unreadable: PotContractsNotVerifiedError | undefined;
-  for (const [i, read] of reads.entries()) {
-    const contract = POT_CONTRACTS[i] as keyof PotAddresses;
-    const address = a[contract];
-    if (read.status === "rejected") {
-      unreadable ??= new PotContractsNotVerifiedError({
-        reason: "unreadable",
-        contract,
-        address,
-        cause: read.reason,
-      });
-      continue;
-    }
-    const expected = hashes[contract];
-    if (read.value === null || !sameHex(read.value, expected))
-      throw new PotContractsNotVerifiedError({
-        reason: "mismatch",
-        contract,
-        address,
-        expected,
-        actual: read.value,
-      });
-  }
-  if (unreadable) throw unreadable;
+  const fault = await firstPinnedCodeFault(client, POT_CONTRACTS, a, hashes);
+  if (fault !== null) throw new PotContractsNotVerifiedError(fault);
 }

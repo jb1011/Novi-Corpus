@@ -118,7 +118,9 @@ describe("the guardian account on a local chain", () => {
     expect(refused.status).toBe("reverted");
     const after = await chain.read(predicted);
     expect(after).toEqual({ ...reading, block: refused.blockNumber });
-    // The block asked for is the block read: there was no account before its creation.
+    // The block asked for is the block read, though the chain has moved on: the account as it was
+    // created, and no account before.
+    expect(await chain.read(predicted, receipt.blockNumber)).toEqual(reading);
     const earlier = await chain.read(predicted, receipt.blockNumber - 1n);
     expect(earlier.codeHash).toBeNull();
   });

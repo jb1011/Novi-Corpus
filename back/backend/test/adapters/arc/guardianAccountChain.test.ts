@@ -47,8 +47,11 @@ const PROXY_CODE: Hex =
 
 type Contract = { address: Address; abi: unknown; functionName: string; args?: readonly unknown[] };
 
-/** What an account as it was created answers, per function (and slot). */
-function answerOf(c: Contract): unknown {
+/** Answers of a node that are not code: a page, characters that are not hex, half a byte. */
+const NOT_CODE = ["<html>", "0xzz", "0x123"] as Hex[];
+
+/** What an account as it was created answers at `block`, per function (and slot). */
+function answerOf(c: Contract, block: bigint = HEAD): unknown {
   switch (c.functionName) {
     case "masterCopy":
       return T.safeSingleton;
@@ -68,12 +71,16 @@ function answerOf(c: Contract): unknown {
       return [KIT];
     case "threshold":
       return 1n;
+    case "getBlockNumber":
+      return block;
     default:
       throw new Error(`no answer for ${c.functionName}`);
   }
 }
 
-function fakeClient(over: { code?: Hex | undefined; answer?: (c: Contract) => unknown } = {}) {
+function fakeClient(
+  over: { code?: Hex | undefined; answer?: (c: Contract, block?: bigint) => unknown } = {},
+) {
   const code = "code" in over ? over.code : PROXY_CODE;
   const client = {
     getBlockNumber: vi.fn(async (options?: { cacheTime?: number }) => {
@@ -94,7 +101,7 @@ function fakeClient(over: { code?: Hex | undefined; answer?: (c: Contract) => un
         // As viem's own multicall does: each call encoded against its fragment.
         for (const c of p.contracts)
           encodeFunctionData(c as Parameters<typeof encodeFunctionData>[0]);
-        return p.contracts.map(over.answer ?? answerOf);
+        return p.contracts.map((c) => (over.answer ?? answerOf)(c, p.blockNumber));
       },
     ),
   };
@@ -165,7 +172,7 @@ describe("GuardianAccountChain.read: an account at one block", () => {
     expect(client.multicall.mock.calls[0]?.[0].blockNumber).toBe(78_498_686n);
   });
 
-  test("one multicall through the table's Multicall3, no failure allowed: the Safe's seven reads and the add-on's two", async () => {
+  test("one multicall through the table's Multicall3, no failure allowed: the Safe's seven reads, the add-on's two and the block they were made at", async () => {
     const { client, chain } = fakeClient();
     await chain.read(ACCOUNT);
     expect(client.multicall).toHaveBeenCalledTimes(1);
@@ -192,7 +199,18 @@ describe("GuardianAccountChain.read: an account at one block", () => {
       { address: ACCOUNT, functionName: "nonce", args: [] },
       { address: T.recoveryModule, functionName: "getGuardians", args: [ACCOUNT] },
       { address: T.recoveryModule, functionName: "threshold", args: [ACCOUNT] },
+      { address: T.multicall3, functionName: "getBlockNumber", args: [] },
     ]);
+  });
+
+  test("a node that answers from another block fails the read, whether the block was asked or was the head", async () => {
+    const behind = (c: Contract, block: bigint = HEAD) => answerOf(c, block - 1n);
+    await expect(fakeClient({ answer: behind }).chain.read(ACCOUNT)).rejects.toThrow(
+      "The guardian account was read at block 78499999, not at block 78500000.",
+    );
+    await expect(fakeClient({ answer: behind }).chain.read(ACCOUNT, 78_498_686n)).rejects.toThrow(
+      "The guardian account was read at block 78498685, not at block 78498686.",
+    );
   });
 
   test("no code answers a null hash and makes no other read", async () => {
@@ -209,6 +227,14 @@ describe("GuardianAccountChain.read: an account at one block", () => {
     expect(await chain.read(ACCOUNT)).toEqual({ ...NOTHING_READ, codeHash: keccak256("0x1234") });
     expect(client.getCode).toHaveBeenCalledTimes(1);
     expect(client.multicall).not.toHaveBeenCalled();
+  });
+
+  test("an answer that is not code fails the read, never reads as other code", async () => {
+    for (const code of NOT_CODE) {
+      const { client, chain } = fakeClient({ code });
+      await expect(chain.read(ACCOUNT), code).rejects.toThrow(/not code/);
+      expect(client.multicall).not.toHaveBeenCalled();
+    }
   });
 
   test("ten add-ons that do not hold the end of the list are not a complete list", async () => {
@@ -253,6 +279,11 @@ describe("GuardianAccountChain.codeHash", () => {
     ]);
     expect(await fakeClient({ code: undefined }).chain.codeHash(ACCOUNT)).toBeNull();
     expect(await fakeClient({ code: "0x" }).chain.codeHash(ACCOUNT)).toBeNull();
+  });
+
+  test("an answer that is not code throws, never a hash of it", async () => {
+    for (const code of NOT_CODE)
+      await expect(fakeClient({ code }).chain.codeHash(ACCOUNT), code).rejects.toThrow(/not code/);
   });
 });
 
@@ -308,6 +339,20 @@ describe("assertAccountContracts: the check of the seven pieces", () => {
     expect(failed.message).toMatch(/^unreadable: .*the node did not answer$/);
     const garbled = await failureOf({ proxyFactory: "not hex" as Hex });
     expect(garbled).toMatchObject({ reason: "unreadable", piece: "proxyFactory" });
+  });
+
+  test("a table entry that is not an address is a mismatch that names it, with no read: never tried again for ever", async () => {
+    for (const bad of [undefined, null, 42, "", "0x1234", `0x${"g".repeat(40)}`]) {
+      const client = clientOf();
+      const table = { ...T, safeModuleSetup: bad } as unknown as AccountAddresses;
+      const err = await assertAccountContracts(client, table).catch((e: unknown) => e);
+      expect(err, String(bad)).toBeInstanceOf(AccountContractsNotVerifiedError);
+      expect(err).toMatchObject({ reason: "mismatch", piece: "safeModuleSetup" });
+      expect((err as Error).message).toBe(
+        "mismatch: the guardian account's SafeModuleSetup (safeModuleSetup) has no address in the table",
+      );
+      expect(client.getCode).not.toHaveBeenCalled();
+    }
   });
 
   test("a mismatch is said before a failed read: the chain's answer is a stop", async () => {
