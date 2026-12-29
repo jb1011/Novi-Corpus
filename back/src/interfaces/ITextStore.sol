@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title ITextStore
 /// @notice The two reads of the store of words: whether a text is published, and its words. A

@@ -1884,7 +1884,8 @@ const STATEMENT_LOG_DDL = `
  *  this CHECK counts them, up to its 2,000 (`MAX_ADOPTION_STATEMENT_CHARACTERS`), and so does the
  *  start check of the words a deployment serves (in `legalBody/texts/sets.ts`). So words over 2,000
  *  characters, even within 2,048 bytes, are refused before they reach this CHECK, which stays as
- *  the database's own guard. */
+ *  the database's own guard. For a text that holds a NUL, the server's count is the higher one:
+ *  SQLite's `length()` stops at the first NUL, so the server is the stricter. */
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 

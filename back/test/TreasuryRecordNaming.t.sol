@@ -383,6 +383,23 @@ contract TreasuryRecordNamingTest is TreasuryTestBase {
         _assertUntouched(body);
     }
 
+    /// Each refusal above is of one address exactly: the addresses just below and just above the
+    /// factory's, the record's and the legal body's are ordinary treasuries, and the guardian
+    /// names each of them.
+    function test_setTreasury_addressesBesideTheRefusedOnesAccepted() public {
+        address body = _bodyOf(guardianPk);
+        uint256 nonce = record.recordNonce(body);
+        address[3] memory refused = [address(factory), address(record), body];
+        for (uint256 i; i < refused.length; ++i) {
+            address[2] memory beside = [address(uint160(refused[i]) - 1), address(uint160(refused[i]) + 1)];
+            for (uint256 j; j < beside.length; ++j) {
+                _nameBy(guardianPk, body, beside[j]);
+                assertEq(record.namedTreasuryOf(body), beside[j]);
+            }
+        }
+        assertEq(record.recordNonce(body), nonce + 6, "six namings");
+    }
+
     function test_setTreasury_unknownAddressRefused() public {
         address nobody = makeAddr("nobody");
         uint256 d = _deadline();

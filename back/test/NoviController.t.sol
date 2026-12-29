@@ -1017,6 +1017,30 @@ contract BreakGlassOneShotTest is ControllerTestBase {
         helper.execute();
     }
 
+    /// @notice The deployer is the only caller, whichever side of its address another caller is
+    ///         on: the addresses just below and just above the deployer's are both refused, and
+    ///         the helper stays unspent for the deployer.
+    function test_callersOnBothSidesOfTheDeployerAreRefused() public {
+        BreakGlassOneShot helper = new BreakGlassOneShot(controller, address(echo), abi.encodeCall(Echo.ping, (1)));
+        vm.prank(admin);
+        controller.grantRole(bytes32(Echo.ping.selector), address(helper));
+        address deployer = helper.admin();
+        assertEq(deployer, address(this));
+        address[2] memory callers = [address(uint160(deployer) - 1), address(uint160(deployer) + 1)];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(BreakGlassOneShot.NotAdmin.selector);
+            helper.execute();
+        }
+        assertFalse(helper.used());
+        assertEq(echo.lastX(), 0);
+
+        (bool ok,) = helper.execute();
+        assertTrue(ok);
+        assertTrue(helper.used());
+        assertEq(echo.lastX(), 1);
+    }
+
     /// @notice A helper that holds no role is refused before it spends itself: firing it would
     ///         burn the single shot on a relay the controller is certain to refuse, and a grant
     ///         made afterwards could never be renounced by the spent helper. The admin grants,

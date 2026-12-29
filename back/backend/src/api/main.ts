@@ -350,7 +350,8 @@ async function main() {
     );
     legalBodyFactoryVersionCount = versionCount;
     // The version new legal bodies are offered is the setting's, never the latest the factory
-    // lists: the factory must list it, not withdrawn, old enough and with code, or the start stops.
+    // lists: the factory must list it, not withdrawn, old enough and with the code the factory
+    // recorded for it, or the start stops.
     const start = await assertStartVersionOffered(publicClient, {
       factory: cfg.legalBodyFactory,
       startVersion: legalBodyStartVersion,
@@ -361,17 +362,21 @@ async function main() {
         factory: cfg.legalBodyFactory,
         facts: legalTexts.contractFacts,
         agreementVersion: legalTexts.agreement.text.version,
+        start,
       });
       console.log(
         `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: ${LEGAL_BODY_CONTRACT_FACTS_PROVED[legalTexts.contractFacts]}`,
       );
       // The agreement describes the version a legal body is created on, and a legal body is
       // created on the start version the setting names (LEGAL_BODY_START_VERSION), whatever has
-      // been published since. So a longer list does not stop the start: it is said, because the
-      // text served was read against the first version only.
-      if (versionCount !== null && versionCount > 1n)
+      // been published since. The facts were proved on the first version's code, which every
+      // legal body is created from, and on the start version's, which it runs. So a version the
+      // list holds beyond those two does not stop the start: it is said, because the text served
+      // was not read against it.
+      const versionsProved = start.version > 1n ? 2n : 1n;
+      if (versionCount !== null && versionCount > versionsProved)
         console.warn(
-          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is created on the start version, ${start.version}. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
+          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and the contract facts of agreement ${legalTexts.agreement.text.version} were proved on ${start.version > 1n ? `the code of the first version and of the start version, ${start.version}` : "the code of the first version, the start version"} only. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
         );
     }
   }

@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Vm} from "forge-std/Vm.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AgentReceiver} from "../src/AgentReceiver.sol";
 import {AgentReceiverFactory} from "../src/AgentReceiverFactory.sol";
 import {LegalBody} from "../src/LegalBody.sol";
@@ -522,6 +523,96 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         assertEq(_reasonOf(receiver, intent, agentKeyPk), OK, "and with the agent's approval, yes");
     }
 
+    /// @dev The default collection from `receiver` with one of its seven address fields set to
+    ///      `word`: 0 the source contract, 1 the destination contract, 2 the source token, 3 the
+    ///      destination token, 4 the balance drawn on, 5 the recipient, 6 the signer.
+    function _withAddressField(AgentReceiver receiver, uint256 field, bytes32 word)
+        internal
+        view
+        returns (GatewayBurnIntent.BurnIntent memory intent)
+    {
+        intent = _good(receiver);
+        if (field == 0) intent.spec.sourceContract = word;
+        else if (field == 1) intent.spec.destinationContract = word;
+        else if (field == 2) intent.spec.sourceToken = word;
+        else if (field == 3) intent.spec.destinationToken = word;
+        else if (field == 4) intent.spec.sourceDepositor = word;
+        else if (field == 5) intent.spec.destinationRecipient = word;
+        else intent.spec.sourceSigner = word;
+    }
+
+    /// Each field that must hold one right value is refused one below it and one above it, and
+    /// each wrong value is built from the right one. A check that refused on one side only would
+    /// let the other side through, and one fixed wrong value does not say which side it tried:
+    /// the receiving contract's own address, the right balance and signer, is a CREATE2 address
+    /// over its code, so it moves with every build.
+    function test_check_eachFieldOneBelowAndOneAbove() public {
+        (, AgentReceiver receiver) = _collecting();
+        GatewayBurnIntent.BurnIntent memory intent = _good(receiver);
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), OK, "the good request");
+
+        // The version, 1: 0 and 2.
+        intent.spec.version = 0;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_VERSION, "version 0");
+        intent.spec.version = 2;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_VERSION, "version 2");
+
+        // The two domains, this chain's: one below and one above.
+        intent = _good(receiver);
+        intent.spec.sourceDomain = DOMAIN - 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_SOURCE_DOMAIN, "source domain: one below");
+        intent.spec.sourceDomain = DOMAIN + 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_SOURCE_DOMAIN, "source domain: one above");
+        intent = _good(receiver);
+        intent.spec.destinationDomain = DOMAIN - 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_DESTINATION_DOMAIN, "destination domain: one below");
+        intent.spec.destinationDomain = DOMAIN + 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_DESTINATION_DOMAIN, "destination domain: one above");
+
+        // The seven address fields, as words: the right address minus 1 and plus 1.
+        bytes32[7] memory right = [
+            _b32(address(gatewayWallet)),
+            _b32(gatewayMinter),
+            _b32(address(usdc)),
+            _b32(address(usdc)),
+            _b32(address(receiver)),
+            _b32(treasury),
+            _b32(address(receiver))
+        ];
+        uint8[7] memory reasons = [
+            BAD_SOURCE_CONTRACT,
+            BAD_DESTINATION_CONTRACT,
+            BAD_SOURCE_TOKEN,
+            BAD_DESTINATION_TOKEN,
+            BAD_DEPOSITOR,
+            BAD_RECIPIENT,
+            BAD_SIGNER
+        ];
+        string[7] memory names = [
+            string("source contract"),
+            "destination contract",
+            "source token",
+            "destination token",
+            "balance drawn on",
+            "recipient",
+            "signer"
+        ];
+        for (uint256 field; field < 7; ++field) {
+            // The right word in the field passes, so the helper sets the field it names.
+            intent = _withAddressField(receiver, field, right[field]);
+            assertEq(_reasonOf(receiver, intent, agentKeyPk), OK, string.concat(names[field], ": right"));
+
+            intent = _withAddressField(receiver, field, bytes32(uint256(right[field]) - 1));
+            assertEq(
+                _reasonOf(receiver, intent, agentKeyPk), reasons[field], string.concat(names[field], ": one below")
+            );
+            intent = _withAddressField(receiver, field, bytes32(uint256(right[field]) + 1));
+            assertEq(
+                _reasonOf(receiver, intent, agentKeyPk), reasons[field], string.concat(names[field], ": one above")
+            );
+        }
+    }
+
     function test_check_recipientIsNotTheTreasury() public {
         (address body, AgentReceiver receiver) = _collecting();
         address[5] memory others = [stranger, address(receiver), body, agentKey, address(record)];
@@ -731,6 +822,28 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         _assertSwept(own[0], address(receiver), treasury, address(usdc), 0);
     }
 
+    /// With no USDC here, `sweep` and `sweepToken` of USDC make no transfer call, as the NatSpec
+    /// says (a zero balance moves nothing), and each still emits `Swept` with zero. So a USDC
+    /// that refused a transfer of 0 would not make an empty sweep revert.
+    function test_sweep_withNoUsdcCallsNoTransfer() public {
+        (, AgentReceiver receiver) = _collecting();
+        assertEq(usdc.balanceOf(address(receiver)), 0);
+        bytes memory zeroTransfer = abi.encodeCall(IERC20.transfer, (treasury, 0));
+        // USDC stands for a token that refuses a transfer of 0.
+        vm.mockCallRevert(address(usdc), zeroTransfer, "no transfer of 0");
+        vm.expectCall(address(usdc), zeroTransfer, 0);
+
+        vm.recordLogs();
+        vm.prank(stranger);
+        assertEq(receiver.sweep(), 0, "sweep: nothing sent");
+        vm.prank(stranger);
+        assertEq(receiver.sweepToken(address(usdc)), 0, "sweepToken of USDC: nothing sent");
+        Vm.Log[] memory own = _logsOf(vm.getRecordedLogs(), address(receiver));
+        assertEq(own.length, 2, "one Swept each");
+        _assertSwept(own[0], address(receiver), treasury, address(usdc), 0);
+        _assertSwept(own[1], address(receiver), treasury, address(usdc), 0);
+    }
+
     function test_sweep_noTreasuryReverts_moneyStays() public {
         address body = _bodyOf(guardianPk);
         AgentReceiver receiver = _createBy(guardian, body);
@@ -918,6 +1031,26 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         assertEq(address(receiver).balance, 1 ether, "the coin stays");
         assertEq(own.length, 1);
         _assertSwept(own[0], address(receiver), treasury, address(usdc), 1_000_000);
+    }
+
+    /// A token other than USDC that the contract holds none of: `sweepToken` makes no transfer
+    /// call on it, returns 0 and emits one `Swept` with zero. So a token that refused a transfer
+    /// of 0 would not make the call revert.
+    function test_sweepToken_tokenWithNoBalance() public {
+        (, AgentReceiver receiver) = _collecting();
+        MockUSDC otherToken = new MockUSDC();
+        assertEq(otherToken.balanceOf(address(receiver)), 0);
+        bytes memory zeroTransfer = abi.encodeCall(IERC20.transfer, (treasury, 0));
+        // The token stands for one that refuses a transfer of 0.
+        vm.mockCallRevert(address(otherToken), zeroTransfer, "no transfer of 0");
+        vm.expectCall(address(otherToken), zeroTransfer, 0);
+
+        vm.recordLogs();
+        vm.prank(stranger);
+        assertEq(receiver.sweepToken(address(otherToken)), 0, "nothing sent");
+        Vm.Log[] memory own = _logsOf(vm.getRecordedLogs(), address(receiver));
+        assertEq(own.length, 1, "one Swept");
+        _assertSwept(own[0], address(receiver), treasury, address(otherToken), 0);
     }
 
     function test_sweepToken_tokenThatCallsBack() public {

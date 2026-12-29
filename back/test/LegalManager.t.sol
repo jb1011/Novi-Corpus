@@ -816,19 +816,19 @@ contract LegalManagerAmendmentOrderingTest is LegalManagerTestBase {
         vm.prank(manager);
         lm.scheduleOperatingAgreementUpdate(h);
         uint256 firstDeadline = lm.scheduledAt(h);
-        assertEq(firstDeadline, block.timestamp + DELAY);
+        assertEq(firstDeadline, vm.getBlockTimestamp() + DELAY);
 
         // Most of the guardian's window has elapsed.
-        vm.warp(block.timestamp + DELAY - 1 hours);
+        vm.warp(vm.getBlockTimestamp() + DELAY - 1 hours);
 
         vm.prank(manager);
         vm.expectEmit(true, false, false, true, address(lm));
-        emit LegalManager.AmendmentScheduled(h, block.timestamp + DELAY);
+        emit LegalManager.AmendmentScheduled(h, vm.getBlockTimestamp() + DELAY);
         lm.scheduleOperatingAgreementUpdate(h);
 
         // The deadline moved FORWARD by nearly the whole delay: the guardian's remaining hour
         // silently became two more days.
-        assertEq(lm.scheduledAt(h), block.timestamp + DELAY);
+        assertEq(lm.scheduledAt(h), vm.getBlockTimestamp() + DELAY);
         assertGt(lm.scheduledAt(h), firstDeadline);
 
         // And the amendment is genuinely not executable at the ORIGINAL deadline any more.

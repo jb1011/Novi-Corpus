@@ -547,11 +547,11 @@ async function assertHeadDatesAdoption(
 /**
  * The chain both doors read for `agentId`, and the rules they apply to it, in this order:
  *  - one head (`deps.chain.head()`), then `checkHead` on it where a door gives one (the message
- *    door's `assertHeadDatesAdoption`), then at its block the identity's owner: none is a 404
- *    `identity_not_found`; then the wallet the registry names for the agent; then the version of
- *    the legal body's code this deployment offers (`deps.chain.startVersion`, the configured
- *    number, never the latest the factory lists). A read that fails is the 503
- *    `chain_unavailable` (`chainCall`);
+ *    door's `assertHeadDatesAdoption`), then at its block the identity's owner: none is a 422
+ *    `identity_not_found`, as the link message door answers it; then the wallet the registry
+ *    names for the agent; then the version of the legal body's code this deployment offers
+ *    (`deps.chain.startVersion`, the configured number, never the latest the factory lists). A
+ *    read that fails is the 503 `chain_unavailable` (`chainCall`);
  *  - the agent's wallet is its own (`ownAgentWallet`: not zero, not the guardian's), else 409
  *    `agent_wallet_required`, as the link doors refuse it;
  *  - the version is not withdrawn and, unless it is the first, was published at least
@@ -574,7 +574,7 @@ async function readAdoptionFacts(
   const identityOwner = await chainCall(orderId, "identity_owner", () =>
     deps.chain.identityOwner(agentId, head.number),
   );
-  if (identityOwner === undefined) throw refusal("identity_not_found", 404);
+  if (identityOwner === undefined) throw refusal("identity_not_found", 422);
   const agentWallet = await chainCall(orderId, "agent_wallet", () =>
     deps.chain.agentWallet(agentId, head.number),
   );

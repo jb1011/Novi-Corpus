@@ -391,7 +391,12 @@ describe("activeLegalBodies", () => {
     const company = vi.spyOn(s.companies, "find");
     await expect(list()).resolves.toBe("unavailable");
     expect(opsLines("legal_body_statement_unavailable")).toEqual([
-      { stage: "snapshot", errorName: "HttpRequestError" },
+      {
+        stage: "snapshot",
+        errorName: "HttpRequestError",
+        errorNames: ["HttpRequestError"],
+        httpStatus: 429,
+      },
     ]);
     expect(printed.join("\n")).not.toContain("rpc.example");
     // Nothing more is read once the chain could not be.
@@ -432,7 +437,12 @@ describe("activeLegalBodies", () => {
     };
     await expect(list()).resolves.toBe("unavailable");
     expect(opsLines("legal_body_statement_unavailable")).toEqual([
-      { stage: "code", errorName: "HttpRequestError" },
+      {
+        stage: "code",
+        errorName: "HttpRequestError",
+        errorNames: ["HttpRequestError"],
+        httpStatus: 429,
+      },
     ]);
     expect(opsLines("legal_body_code_mismatch")).toEqual([]);
     expect(printed.join("\n")).not.toContain("rpc.example");
@@ -691,7 +701,12 @@ describe("GET /transparency", () => {
     });
     expect(body.entities).toHaveLength(1);
     expect(opsLines("legal_body_statement_unavailable")).toEqual([
-      { stage: "snapshot", errorName: "HttpRequestError" },
+      {
+        stage: "snapshot",
+        errorName: "HttpRequestError",
+        errorNames: ["HttpRequestError"],
+        httpStatus: 429,
+      },
     ]);
     expect(JSON.stringify(body)).not.toContain("rpc.example");
   });

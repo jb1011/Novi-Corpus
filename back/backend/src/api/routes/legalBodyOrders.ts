@@ -90,13 +90,14 @@ import { assertRealHuman } from "./worldId";
  *    `invalid_agent_id`, and, for an order adopted for another agent, 409
  *    `agent_differs_from_adoption`. Then it takes a token from the tenant's bucket and the doors'
  *    budget, as the link message door does: 429 `rate_limited` when either is empty, so a screen
- *    that asks again while the notice is pending costs none. Then, from the chain at one head, 404
- *    `identity_not_found`, 409 `agent_wallet_required` and 409 `start_version_not_offered`. A
- *    chain that cannot answer is the 503 `chain_unavailable`; so is a head whose time the acting
- *    door would refuse (older than the deployment's window, more than a minute ahead of the
- *    server's clock, or before the second the order was placed: the stage `head_time`), and where
- *    the notice was required, a head before the second it was sent is 409 `grant_notice_pending`,
- *    with `Retry-After: 5` as below. It writes nothing but the notice to the Guardian's recorded
+ *    that asks again while the notice is pending costs none. Then, from the chain at one head, 422
+ *    `identity_not_found` (as the link message door answers it), 409 `agent_wallet_required` and
+ *    409 `start_version_not_offered`. A chain that cannot answer is the 503 `chain_unavailable`,
+ *    with `Retry-After: 2` as at every door here; so is a head whose time the acting door would
+ *    refuse (older than the deployment's window, more than a minute ahead of the server's clock,
+ *    or before the second the order was placed: the stage `head_time`), and where the notice was
+ *    required, a head before the second it was sent is 409 `grant_notice_pending`, with
+ *    `Retry-After: 5` as below. It writes nothing but the notice to the Guardian's recorded
  *    email address, which it queues where the order's grant needs one
  *    (`legalBody/grantSafetyDoors.ts`);
  *  - `POST /legal-body-orders/:id/adoption` with `{ agentId, issuedAt, signature,
@@ -108,7 +109,7 @@ import { assertRealHuman } from "./worldId";
  *    and one with no adoption stored 409 `order_closed`. After the answers both doors share, it
  *    answers, in this order, 400 `invalid_agent_id`; 400 `adoption_not_valid` for a time that is
  *    not a whole number of seconds in canonical decimal; from the chain at one head, the message
- *    door's 404 `identity_not_found`, 409 `agent_wallet_required`, 409
+ *    door's 422 `identity_not_found`, 409 `agent_wallet_required`, 409
  *    `start_version_not_offered` and 503 `chain_unavailable`; then, over the message it builds
  *    again, 400 `adoption_stale` for a time older than the deployment's window, more than a
  *    minute ahead of the server's clock, or before the second the order was placed or, where the
@@ -154,15 +155,18 @@ import { assertRealHuman } from "./worldId";
  *    `reserved` (the create is on its way, or waits for the resolver after a fault or a cap, and
  *    is settled from the chain), 422 with `{ code, message, detail, order }` for a refusal of the
  *    link (before the reserve the draft is kept; after it the order is `lapsed`, and the message
- *    says so). A 429 or a 503 comes only before the reserve, and means that nothing changed;
+ *    says so). Every refusal of the link is that 422, `adoption_expired` and
+ *    `adoption_already_used` included, though the doors' hold of the link to the adoption throws
+ *    `adoption_expired` as a 409: the screen reads a link refusal, and the order it carries, only
+ *    on a 422. A 429 or a 503 comes only before the reserve, and means that nothing changed;
  *  - `GET /legal-body-orders/:id/binding` reads the order's binding as stored (no chain read): its
  *    state, its identity and body, and the pointer the identity's owner should write, as an intent
  *    that names the action, the identity, the body and the chain. Never calldata: the caller
  *    encodes the metadata write itself, from a pinned ABI;
  *  - `POST /legal-body-orders/:id/binding/refresh` reads it again from the chain, under the
  *    order's lock: one resolver pass for a `reserved` order, one binding check for any other, and
- *    the same view as the read. A chain that could not answer is a 503 `chain_unavailable`, and
- *    no state moved;
+ *    the same view as the read. A chain that could not answer is a 503 `chain_unavailable`, with
+ *    `Retry-After: 2`, and no state moved;
  *  - `POST /legal-body-orders/:id/gas-seed` sends the identity's owner of a `deployed` order a
  *    small native amount to pay for its pointer transaction with, once per tenant, ever: 200 with
  *    `{ status: "sent", txHash }`. Mounted where the deployment wires it; while its amount is 0 it
@@ -186,17 +190,22 @@ import { assertRealHuman } from "./worldId";
  * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantChangeDoors.ts`,
  * `legalBody/linkDoor.ts`, `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`,
  * `legalBody/treasury.ts`, `legalBody/pot.ts`); these handlers decide only what is a well-formed
- * request, the refresh which of the domain's two passes to run, and the adoption doors the
- * `Retry-After` of a notice still on its way. Every door starts with the real-human check (a
- * verified credential, never a waiver), the reads included; the domain functions of the order door,
- * the three grant doors, the two adoption doors and the view of their steps, the four doors of a
- * grant's changes, the two link doors and the binding door (`readBinding`, which the `get_binding`
- * tool calls too) make that check first themselves.
+ * request, the refresh which of the domain's two passes to run, and the `Retry-After` of a
+ * refusal a caller simply asks again (`orderDoor`). Every door starts with the real-human check (a
+ * verified credential, never a waiver), the reads included; the domain functions of the order
+ * door, the three grant doors, the two adoption doors and the view of their steps, the four doors
+ * of a grant's changes, the two link doors and the binding door (`readBinding`, which the
+ * `get_binding` tool calls too) make that check first themselves.
  * The exceptions are the gas seed and the pot's note door: while either is off, it answers before
  * that check, reading nothing and spending no token; on, `requestGasSeed` makes the check first,
  * and the note door makes it right after the off check. The pot's read and its off-record door
  * take no flag (Rulings R27 and R15 a) and make the check first.
  * Mounted under their own session protection, and only where the deployment wires the feature.
+ *
+ * Every door here answers through `orderDoor`. Its 503 `chain_unavailable`, whatever the cause (a
+ * node that could not be read, a head outside the times the door takes, a head still before the
+ * order's second), carries `Retry-After: 2`; the adoption doors' 409 `grant_notice_pending`
+ * carries `Retry-After: 5`; no other refusal carries one.
  *
  * An error a door did not choose never reaches the caller as it was thrown: anything but an
  * `ApiError` or a `ZodError` answers 500 `internal_error` with a fixed sentence, after one line
@@ -277,14 +286,27 @@ export async function door<T>(name: string, run: () => T | Promise<T>): Promise<
   }
 }
 
-/** An adoption door's answer, as `door` gives it; a notice still on its way (409
- *  `grant_notice_pending`) also says when to ask again, in `Retry-After`. */
-async function adoptionDoor<T>(c: Context, name: string, run: () => T | Promise<T>): Promise<T> {
+/** How many seconds a 503 `chain_unavailable` tells the caller to wait, in `Retry-After`, before
+ *  it asks again: a block comes about twice a second, and a node that failed to answer is asked
+ *  again after a short wait. */
+export const CHAIN_UNAVAILABLE_RETRY_AFTER_SECONDS = 2;
+
+/** The refusals a caller simply asks again, and the seconds `Retry-After` tells it to wait: a
+ *  chain that gave no usable answer, whatever the cause, and a notice still on its way (409
+ *  `grant_notice_pending`, which only the adoption doors answer). */
+const RETRY_AFTER_SECONDS: ReadonlyMap<string, number> = new Map([
+  ["chain_unavailable", CHAIN_UNAVAILABLE_RETRY_AFTER_SECONDS],
+  ["grant_notice_pending", GRANT_NOTICE_RETRY_AFTER_SECONDS],
+]);
+
+/** A door of these routes: its answer, as `door` gives it, and for a refusal of
+ *  {RETRY_AFTER_SECONDS}, when to ask again, in `Retry-After`. */
+async function orderDoor<T>(c: Context, name: string, run: () => T | Promise<T>): Promise<T> {
   try {
     return await door(name, run);
   } catch (err) {
-    if (err instanceof ApiError && err.code === "grant_notice_pending")
-      c.header("Retry-After", String(GRANT_NOTICE_RETRY_AFTER_SECONDS));
+    const seconds = err instanceof ApiError ? RETRY_AFTER_SECONDS.get(err.code) : undefined;
+    if (seconds !== undefined) c.header("Retry-After", String(seconds));
     throw err;
   }
 }
@@ -313,7 +335,7 @@ export function mountLegalBodyOrderRoutes(
   };
 
   app.post("/legal-body-orders", limit, (c) =>
-    door("order", async () => {
+    orderDoor(c, "order", async () => {
       const body = await readJson(c);
       // `createOrder` checks the access list first, then the real human, and reads anything but a
       // string `companyId` as an id no company holds: the same 404 as an id that is not the
@@ -334,18 +356,18 @@ export function mountLegalBodyOrderRoutes(
   // would be read as an order's id and answered the read door's 404. Each grant door checks the
   // real human first itself, writes nothing, and takes no token.
   app.get("/legal-body-orders/grant-form", (c) =>
-    door("grant_form", () => c.json(grantForm(deps, c.get("tenantId")))),
+    orderDoor(c, "grant_form", () => c.json(grantForm(deps, c.get("tenantId")))),
   );
 
   app.post("/legal-body-orders/grant-preview", limit, (c) =>
-    door("grant_preview", async () => {
+    orderDoor(c, "grant_preview", async () => {
       const body = (await readJson(c)) as { grant?: unknown } | null;
       return c.json(previewGrant(deps, c.get("tenantId"), { grant: body?.grant }));
     }),
   );
 
   app.get("/legal-body-orders", (c) =>
-    door("list", () => {
+    orderDoor(c, "list", () => {
       const tenantId = realHuman(c.get("tenantId"));
       // Each row's facts take at most three reads of its events and one of its declaration.
       return c.json({
@@ -357,7 +379,7 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.get("/legal-body-orders/:id", (c) =>
-    door("read", () => {
+    orderDoor(c, "read", () => {
       const tenantId = realHuman(c.get("tenantId"));
       const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
       return c.json(toOrderView(row, orderViewFacts(deps, row)));
@@ -365,7 +387,7 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.get("/legal-body-orders/:id/agreement", (c) =>
-    door("agreement", () => {
+    orderDoor(c, "agreement", () => {
       const tenantId = realHuman(c.get("tenantId"));
       const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
       const hash = row.oaManifestHash;
@@ -402,13 +424,13 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.get("/legal-body-orders/:id/grant", (c) =>
-    door("order_grant", async () =>
+    orderDoor(c, "order_grant", async () =>
       c.json(await orderGrant(deps, c.get("tenantId"), c.req.param("id"))),
     ),
   );
 
   app.post("/legal-body-orders/:id/abandon", limit, (c) =>
-    door("abandon", async () => {
+    orderDoor(c, "abandon", async () => {
       const tenantId = realHuman(c.get("tenantId"));
       return c.json(await abandonOrder(deps, tenantId, c.req.param("id")));
     }),
@@ -420,7 +442,7 @@ export function mountLegalBodyOrderRoutes(
   // `guardian_notice_required`. The message door reads an absent body as one with no field, so it
   // answers the rule that comes first (the draft rule, the notice, then the agent).
   app.post("/legal-body-orders/:id/adoption-message", limit, (c) =>
-    adoptionDoor(c, "adoption_message", async () => {
+    orderDoor(c, "adoption_message", async () => {
       const body = (await readOptionalJson(c)) as {
         agentId?: unknown;
         guardianNoticeVersion?: unknown;
@@ -435,7 +457,7 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.post("/legal-body-orders/:id/adoption", limit, (c) =>
-    adoptionDoor(c, "adoption", async () => {
+    orderDoor(c, "adoption", async () => {
       const body = (await readJson(c)) as {
         agentId?: unknown;
         issuedAt?: unknown;
@@ -456,7 +478,9 @@ export function mountLegalBodyOrderRoutes(
   // The view of the steps before the draft's grant is served for signature checks the real human
   // first itself, writes nothing and takes no token, as the order's own read takes none.
   app.get("/legal-body-orders/:id/grant-safety", (c) =>
-    door("grant_safety", () => c.json(grantSafetyView(deps, c.get("tenantId"), c.req.param("id")))),
+    orderDoor(c, "grant_safety", () =>
+      c.json(grantSafetyView(deps, c.get("tenantId"), c.req.param("id"))),
+    ),
   );
 
   // The four doors of the Guardian's changes of a grant check the real human first themselves; the
@@ -464,7 +488,7 @@ export function mountLegalBodyOrderRoutes(
   // fields it defines as missing, and each field is then refused by its own rule. The revocation
   // message door reads no body.
   app.post("/legal-body-orders/:id/grant/narrowing-message", limit, (c) =>
-    door("grant_narrowing_message", async () => {
+    orderDoor(c, "grant_narrowing_message", async () => {
       const body = (await readJson(c)) as { grant?: unknown } | null;
       return c.json(
         await grantNarrowingMessage(deps, c.get("tenantId"), c.req.param("id"), {
@@ -475,7 +499,7 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.post("/legal-body-orders/:id/grant/narrowing", limit, (c) =>
-    door("grant_narrowing", async () => {
+    orderDoor(c, "grant_narrowing", async () => {
       const body = (await readJson(c)) as {
         grant?: unknown;
         issuedAt?: unknown;
@@ -492,13 +516,13 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.post("/legal-body-orders/:id/grant/revocation-message", limit, (c) =>
-    door("grant_revocation_message", async () =>
+    orderDoor(c, "grant_revocation_message", async () =>
       c.json(await grantRevocationMessage(deps, c.get("tenantId"), c.req.param("id"))),
     ),
   );
 
   app.post("/legal-body-orders/:id/grant/revocation", limit, (c) =>
-    door("grant_revocation", async () => {
+    orderDoor(c, "grant_revocation", async () => {
       const body = (await readJson(c)) as { issuedAt?: unknown; signature?: unknown } | null;
       return c.json(
         await revokeGrant(deps, c.get("tenantId"), c.req.param("id"), {
@@ -512,7 +536,7 @@ export function mountLegalBodyOrderRoutes(
   // Both link doors check the real human first themselves, and read anything but the fields they
   // define as missing: each field is then refused by its own rule.
   app.post("/legal-body-orders/:id/link-message", limit, (c) =>
-    door("link_message", async () => {
+    orderDoor(c, "link_message", async () => {
       const body = (await readJson(c)) as { agentId?: unknown; ttlSeconds?: unknown } | null;
       return c.json(
         await linkMessage(deps, c.get("tenantId"), c.req.param("id"), {
@@ -524,12 +548,14 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.post("/legal-body-orders/:id/link", limit, (c) =>
-    door("link", async () => {
+    orderDoor(c, "link", async () => {
       const body = (await readJson(c)) as { message?: unknown; signature?: unknown } | null;
       const result = await submitLinkAndCreate(deps, c.get("tenantId"), c.req.param("id"), {
         message: body?.message,
         signature: body?.signature as Hex,
       });
+      // Every refusal of the link is a 422, whatever its code: the screen reads a link refusal,
+      // and the order it carries, only on a 422. That is this door's contract with it.
       if (result.status === "refused")
         return c.json(
           {
@@ -546,11 +572,11 @@ export function mountLegalBodyOrderRoutes(
 
   // `readBinding` makes the real-human check first itself.
   app.get("/legal-body-orders/:id/binding", (c) =>
-    door("binding", () => c.json(readBinding(deps, c.get("tenantId"), c.req.param("id")))),
+    orderDoor(c, "binding", () => c.json(readBinding(deps, c.get("tenantId"), c.req.param("id")))),
   );
 
   app.post("/legal-body-orders/:id/binding/refresh", limit, (c) =>
-    door("binding_refresh", async () => {
+    orderDoor(c, "binding_refresh", async () => {
       const tenantId = realHuman(c.get("tenantId"));
       takeDoorTokens(deps, tenantId);
       return c.json(await refreshBinding(deps, tenantId, c.req.param("id")));
@@ -560,7 +586,7 @@ export function mountLegalBodyOrderRoutes(
   // `requestGasSeed` makes every check itself, the off check first. It reads no body.
   if (gasSeed)
     app.post("/legal-body-orders/:id/gas-seed", limit, (c) =>
-      door("gas_seed", async () =>
+      orderDoor(c, "gas_seed", async () =>
         c.json(await requestGasSeed(gasSeed, c.get("tenantId"), c.req.param("id"))),
       ),
     );
@@ -573,7 +599,7 @@ export function mountLegalBodyOrderRoutes(
   // runs on the declared address before it writes.
   if (treasury)
     app.post("/legal-body-orders/:id/treasury", limit, (c) =>
-      door("treasury", async () => {
+      orderDoor(c, "treasury", async () => {
         const body = await readJson(c);
         const tenantId = realHuman(c.get("tenantId"));
         takeDoorTokens(deps, tenantId);
@@ -607,7 +633,7 @@ export function mountLegalBodyOrderRoutes(
   // read takes none.
   if (pot) {
     app.post("/legal-body-orders/:id/pot", limit, (c) =>
-      door("pot", async () => {
+      orderDoor(c, "pot", async () => {
         assertPotOffered(pot);
         const body = await readJson(c);
         const tenantId = realHuman(c.get("tenantId"));
@@ -622,7 +648,7 @@ export function mountLegalBodyOrderRoutes(
       }),
     );
     app.get("/legal-body-orders/:id/pot", (c) =>
-      door("pot_read", () => {
+      orderDoor(c, "pot_read", () => {
         const tenantId = realHuman(c.get("tenantId"));
         return c.json(orderPot(pot, tenantId, c.req.param("id")));
       }),
@@ -633,7 +659,7 @@ export function mountLegalBodyOrderRoutes(
     // Unlike the abandon door, no deployment check and no flag: a guardian may always withdraw a
     // claim.
     app.post("/legal-body-orders/:id/pot/off-record", limit, (c) =>
-      door("pot_off_record", () => {
+      orderDoor(c, "pot_off_record", () => {
         const tenantId = realHuman(c.get("tenantId"));
         const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
         return c.json(removePot(pot, tenantId, row.legalBodyId));

@@ -803,10 +803,10 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     expect(chainReads()).toBe(reads);
   });
 
-  test("an identity the registry does not know is a 404 identity_not_found at both doors: its wallet and the start version are not read", async () => {
+  test("an identity the registry does not know is a 422 identity_not_found at both doors, the status the link message door answers it with: its wallet and the start version are not read", async () => {
     const row = charterOrder();
     chain.identityOwner.mockResolvedValue(undefined);
-    await bothRefuse(doors(), row, "42", "identity_not_found", 404);
+    await bothRefuse(doors(), row, "42", "identity_not_found", 422);
     expect(chain.identityOwner.mock.calls).toEqual([
       [42n, LINK_HEAD.number],
       [42n, LINK_HEAD.number],

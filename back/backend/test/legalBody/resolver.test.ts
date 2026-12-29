@@ -385,9 +385,9 @@ describe("the resolve schedule", () => {
   });
 });
 
-// ── Rule 1: the body exists, created by the row's owner ─────────────────────────────────────
+// ── Rule 1: the factory records an owner for the body ───────────────────────────────────────
 
-describe("rule 1: the body exists, created by the row's owner", () => {
+describe("rule 1: the factory records an owner for the body at the order's address", () => {
   test("the recorded hashes are read newest first, and the first that reads created is adopted", async () => {
     const row = await reservedOrder();
     const older = recordSubmission(row.legalBodyId, 0);
@@ -608,6 +608,28 @@ describe("rule 1: the body exists, created by the row's owner", () => {
       },
     ]);
   });
+
+  test("a body at the order's address is adopted whatever owner the factory records for it: no owner is compared, and the order is deployed, never lapsed", async () => {
+    const row = await reservedOrder();
+    const sub = recordSubmission(row.legalBodyId, 0);
+    // The factory records an owner for the body, here another than the row's (a re-link moved
+    // it): the chain answers by the body's address alone.
+    const recordedOwners = new Map([[row.bodyAddress, LATER_OWNER]]);
+    chain.createdState.mockImplementation(async ({ bodyAddress }) =>
+      recordedOwners.has(bodyAddress) ? "created" : "absent",
+    );
+    chain.createOutcome.mockResolvedValue(createdOutcome(row, sub.txHash));
+
+    expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
+
+    expect(rowOf(row.legalBodyId)).toMatchObject({
+      bindingState: "deployed",
+      createTxHash: sub.txHash,
+    });
+    expect(chain.createdState.mock.calls).toStrictEqual([
+      [{ bodyAddress: row.bodyAddress, blockNumber: LINK_HEAD.number }],
+    ]);
+  });
 });
 
 describe("compareAdoptedDigest", () => {
@@ -639,30 +661,9 @@ describe("compareAdoptedDigest", () => {
   });
 });
 
-// ── Rules 2 and 3: the order lapses ─────────────────────────────────────────────────────────
+// ── Rule 2: the order lapses ────────────────────────────────────────────────────────────────
 
-describe("rule 2: a body created for another owner", () => {
-  test("lapses the order with foreign_body, at the head's time, and sends nothing", async () => {
-    const row = await reservedOrder();
-    recordSubmission(row.legalBodyId, 0);
-    chain.createdState.mockResolvedValue("foreign");
-
-    expect(await resolveOrder(deps(), row.legalBodyId)).toBe("lapsed");
-
-    const after = rowOf(row.legalBodyId);
-    expect(after.bindingState).toBe("lapsed");
-    expect(after.nextBindingCheckAt).toBeNull();
-    expect(s.repo.listEvents(row.legalBodyId).at(-1)).toEqual(
-      expect.objectContaining({
-        kind: "lapsed",
-        detail: { reason: "foreign_body", blockTime: Number(LINK_HEAD.timestamp) },
-      }),
-    );
-    expect(calledMembers()).toEqual(["createdState", "head"]);
-  });
-});
-
-describe("rule 3: the head's time is past the deadline", () => {
+describe("rule 2: the head's time is past the deadline", () => {
   test("lapses the order with deadline_passed, at the head's time, even with a create recorded", async () => {
     const row = await reservedOrder();
     recordSubmission(row.legalBodyId, 0);
@@ -694,9 +695,9 @@ describe("rule 3: the head's time is past the deadline", () => {
   });
 });
 
-// ── Rule 4: nothing was submitted ───────────────────────────────────────────────────────────
+// ── Rule 3: nothing was submitted ───────────────────────────────────────────────────────────
 
-describe("rule 4: no submission recorded", () => {
+describe("rule 3: no submission recorded", () => {
   test("the link is checked again with the guardian's adoption and the create submitted with the row's own link, signature and adoption, recorded at the nonce it was signed with", async () => {
     const row = await reservedOrder();
     signedNonce = 9;
@@ -718,9 +719,9 @@ describe("rule 4: no submission recorded", () => {
   });
 });
 
-// ── Rule 5: the newest submission's receipt ─────────────────────────────────────────────────
+// ── Rule 4: the newest submission's receipt ─────────────────────────────────────────────────
 
-describe("rule 5: the newest submission's receipt", () => {
+describe("rule 4: the newest submission's receipt", () => {
   test("it reads created while the body read absent: deployed from that receipt", async () => {
     const row = await reservedOrder();
     const sub = recordSubmission(row.legalBodyId, 0);
@@ -786,9 +787,9 @@ describe("rule 5: the newest submission's receipt", () => {
   });
 });
 
-// ── Rule 6: the submission's nonce is mined ─────────────────────────────────────────────────
+// ── Rule 5: the submission's nonce is mined ─────────────────────────────────────────────────
 
-describe("rule 6: the executor's mined count is above the submission's nonce", () => {
+describe("rule 5: the executor's mined count is above the submission's nonce", () => {
   test("the second read comes back created: deployed", async () => {
     const row = await reservedOrder();
     const sub = recordSubmission(row.legalBodyId, 3);
@@ -828,9 +829,9 @@ describe("rule 6: the executor's mined count is above the submission's nonce", (
   });
 });
 
-// ── Rules 7 and 8: the node's pending count ─────────────────────────────────────────────────
+// ── Rules 6 and 7: the node's pending count ─────────────────────────────────────────────────
 
-describe("rule 7: the node's pending count is above the submission's nonce", () => {
+describe("rule 6: the node's pending count is above the submission's nonce", () => {
   test("waiting: the pool holds that nonce, and nothing is called after the two nonce reads", async () => {
     const row = await reservedOrder();
     recordSubmission(row.legalBodyId, 3);
@@ -854,7 +855,7 @@ describe("rule 7: the node's pending count is above the submission's nonce", () 
   });
 });
 
-describe("rule 8: the pending count equals the submission's nonce", () => {
+describe("rule 7: the pending count equals the submission's nonce", () => {
   test("the node lost these bytes: they are sent again, and a fresh create never is", async () => {
     const row = await reservedOrder();
     const sub = recordSubmission(row.legalBodyId, 3);
@@ -887,10 +888,10 @@ describe("rule 8: the pending count equals the submission's nonce", () => {
   });
 });
 
-// ── Rule 9: a gap below the submission's nonce ──────────────────────────────────────────────
+// ── Rule 8: a gap below the submission's nonce ──────────────────────────────────────────────
 
-describe("rule 9: the pending count is below the submission's nonce", () => {
-  test("9a: the gap's nonce is filled with the bytes recorded at it, here those of another order that has lapsed", async () => {
+describe("rule 8: the pending count is below the submission's nonce", () => {
+  test("8a: the gap's nonce is filled with the bytes recorded at it, here those of another order that has lapsed", async () => {
     const other = await reservedOrder();
     const filler = recordSubmission(other.legalBodyId, 3);
     expect(
@@ -912,7 +913,7 @@ describe("rule 9: the pending count is below the submission's nonce", () => {
     expect(rowOf(row.legalBodyId).bindingState).toBe("reserved");
   });
 
-  test("9a: a re-send of the gap's bytes that throws is waiting", async () => {
+  test("8a: a re-send of the gap's bytes that throws is waiting", async () => {
     const other = await reservedOrder();
     recordSubmission(other.legalBodyId, 3);
     const row = await reservedOrder();
@@ -926,7 +927,7 @@ describe("rule 9: the pending count is below the submission's nonce", () => {
     expect(chain.submitCreate).not.toHaveBeenCalled();
   });
 
-  test("9b: with no bytes recorded at the gap's nonce, a create signed at that nonce is recorded and sent", async () => {
+  test("8b: with no bytes recorded at the gap's nonce, a create signed at that nonce is recorded and sent", async () => {
     const row = await reservedOrder();
     recordSubmission(row.legalBodyId, 5);
     chain.executorNonce.mockResolvedValue(3);
@@ -940,7 +941,7 @@ describe("rule 9: the pending count is below the submission's nonce", () => {
     expect(opsLines().some((l) => l.opslog === "legal_body_executor_nonce_gap")).toBe(false);
   });
 
-  test("9b: a create signed at any other nonce is neither recorded nor sent: waiting, with one error line naming both nonces", async () => {
+  test("8b: a create signed at any other nonce is neither recorded nor sent: waiting, with one error line naming both nonces", async () => {
     const row = await reservedOrder();
     recordSubmission(row.legalBodyId, 5);
     chain.executorNonce.mockResolvedValue(3);
@@ -1111,7 +1112,7 @@ describe("a chain that cannot answer", () => {
         },
       ],
       [
-        "createOutcome, rule 5",
+        "createOutcome, rule 4",
         (row) => {
           recordSubmission(row.legalBodyId, 0);
           chain.createOutcome.mockRejectedValue(fail());
@@ -1125,7 +1126,7 @@ describe("a chain that cannot answer", () => {
         },
       ],
       [
-        "createOutcome, rule 6",
+        "createOutcome, rule 5",
         (row) => {
           recordSubmission(row.legalBodyId, 0);
           chain.executorNonce.mockResolvedValue(1);
@@ -1180,23 +1181,17 @@ describe("a chain that cannot answer", () => {
   });
 });
 
-// ── The row's owner ─────────────────────────────────────────────────────────────────────────
+// ── What the created state is asked about ───────────────────────────────────────────────────
 
-describe("the owner the created state is asked about", () => {
-  test("is the row's, even when the registry names another owner now", async () => {
+describe("what the created state is asked about", () => {
+  test("the body's address at the pass's head, and no owner: neither the row's nor the one the registry names now", async () => {
     const row = await reservedOrder();
     chain.identityOwner.mockResolvedValue(LATER_OWNER);
 
     await resolveOrder(deps(), row.legalBodyId);
 
-    expect(chain.createdState.mock.calls).toEqual([
-      [
-        {
-          bodyAddress: row.bodyAddress,
-          identityOwner: IDENTITY_OWNER.address,
-          blockNumber: LINK_HEAD.number,
-        },
-      ],
+    expect(chain.createdState.mock.calls).toStrictEqual([
+      [{ bodyAddress: row.bodyAddress, blockNumber: LINK_HEAD.number }],
     ]);
   });
 });
@@ -1267,23 +1262,26 @@ describe("a create that reverts on the door's second read", () => {
     expect(after.nextBindingCheckAt).toBe(clock + 30_000);
   });
 
-  test("here the body reads as another owner's: the pass lapses the order, and the door answers refused with order_lapsed", async () => {
+  test("here a body stands at the order's address, whatever owner the factory records: the pass adopts it, and the door answers deployed", async () => {
     const row = draft();
     chain.createOutcome
       .mockResolvedValueOnce({ status: "absent" })
       .mockResolvedValueOnce({ status: "reverted" });
-    chain.createdState.mockResolvedValue("foreign");
+    chain.createdState.mockResolvedValue("created");
+    // The pass finds the creation in the factory's log: the door's own create reverted.
+    chain.findCreation.mockImplementation(async () => {
+      const reserved = rowOf(row.legalBodyId);
+      return foundCreation(reserved, keccak256(toHex("the create that made the body")));
+    });
 
     const result = await submitThroughDoor(row);
 
     const after = rowOf(row.legalBodyId);
-    expect(after.bindingState).toBe("lapsed");
-    expect(result).toEqual({
-      status: "refused",
-      code: "order_lapsed",
-      order: orderViewOf(deps(), after),
-      detail: {},
-    });
+    expect(after.bindingState).toBe("deployed");
+    expect(result).toEqual({ status: "deployed", order: orderViewOf(deps(), after) });
+    expect(chain.createdState.mock.calls).toStrictEqual([
+      [{ bodyAddress: after.bodyAddress, blockNumber: expect.any(BigInt) }],
+    ]);
   });
 
   test("the resolver takes no lock of its own: it completes under the order's lock held by its caller", async () => {

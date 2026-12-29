@@ -12,12 +12,15 @@ contracts are deployed on **Arc testnet** (chain 5042002) and verified on
 yet. When this document was written, the code of every contract in scope was identical to what
 is deployed. The fixes made after the automated security scan by Olympix, arranged by Circle
 (2026-10-23), are in the tree ahead of a redeploy, so until then the deployed addresses in the
-scope table run the pre-fix code; the differences are the commits that cite the scan.
+scope table run the pre-fix code, except `LegalBody` and `LegalBodyFactory` (next paragraph); the
+differences are the commits that cite the scan.
 
 The upgrade path of bring-your-own bodies (`src/LegalBody.sol`, and the version and upgrade
 functions of `src/LegalBodyFactory.sol`, section 5 item 18) was written after that scan and was not
-part of it. It is not deployed: the bodies of the deployed `LegalBodyFactory` are fixed EIP-1167
-clones of the `LegalManager` and stay so.
+part of it. It is deployed on Arc testnet since 2026-12-14, built from commit `fbac7b13` (the
+contracts' source has not changed since), and its factory creates the testnet's bring-your-own
+bodies since 2026-12-15. The bodies of the first `LegalBodyFactory` are fixed EIP-1167 clones of the
+`LegalManager` and stay so (section 7).
 
 ---
 
@@ -29,8 +32,8 @@ clones of the `LegalManager` and stay so.
 | `src/LegalManagerFactory.sol` | Creates a full-product agent: registers its ERC-8004 identity, deploys its `LegalManager` (beacon proxy) and its `AgentTreasury`, and hands the identity to the controller. Deploys the beacon in its constructor. | `0x83D529E813Fe825b84250034A7A63f460A2ECA77` (beacon `0x432ed0814FcDDd03330add098093482128Ad2CfD`) |
 | `src/LegalManager.sol` | One agent's legal body: the operating-agreement hash, timelocked amendments with a guardian veto, and dissolution. Used behind the beacon (full product) and, through `LegalBody`, behind the proxy of each bring-your-own body. | implementation `0xc2e89ABf562f2EB366e4dde42325af16EeF542a6` |
 | `src/AgentTreasury.sol` | One agent's USDC vault: a per-period cap in a fixed window, an optional allowlist, guardian safety powers, timelocked policy changes. Immutable, one per agent. | one per agent, e.g. `0x11FCfd8d6DeB1BC820f7123989fD05EdA245a973` |
-| `src/LegalBody.sol` | The logic contract of a bring-your-own body: `LegalManager`, unchanged, plus the UUPS upgrade entry point, open to the body's manager only. No storage of its own. | not deployed yet |
-| `src/LegalBodyFactory.sol` | Creates a legal body for an identity the customer owns and keeps: an ERC-1967 proxy of `LegalBody`, with no treasury, authorised by the identity owner's EIP-712 signature. Keeps the list of published versions of the body's code and carries out an upgrade only with the signature of the body's guardian. | `0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456` |
+| `src/LegalBody.sol` | The logic contract of a bring-your-own body: `LegalManager`, unchanged, plus the UUPS upgrade entry point, open to the body's manager only. No storage of its own. | implementation, version 1: `0x20Ebe161e675b18c646DA42af38E21C742845aFE` |
+| `src/LegalBodyFactory.sol` | Creates a legal body for an identity the customer owns and keeps: an ERC-1967 proxy of `LegalBody`, with no treasury, authorised by the identity owner's EIP-712 signature. Keeps the list of published versions of the body's code and carries out an upgrade only with the signature of the body's guardian. | `0xa578B5f1ded68483e650628569c109FeeF8DeD16` (since 2026-12-15; the first factory, replaced: section 7) |
 | `src/BreakGlassOneShot.sol` | A single-use helper for one admin action through the controller (grant, act and revoke in one transaction). | one instance (`0x17dfFf8963E18a731f7Ec1c74e49f9d427057Dd1`), used once on 2026-08-18 to accept the factory's ownership |
 | `src/libraries/ControllerSelectors.sol` | The selectors the executor is granted, derived from the ABIs. | (library) |
 | `src/interfaces/*.sol` | The ERC-8004 identity registry and ERC-8183 interfaces we call or describe. | (interfaces) |
@@ -77,7 +80,7 @@ of failing). `slither.config.json` is the static-analysis configuration used bef
 | Role | Held by (testnet) | Can | Limited by |
 |---|---|---|---|
 | Controller admin (`DEFAULT_ADMIN_ROLE`) | `0x48191Ac42649274C4b3cbeBd16a76B8178e6F6e0`, a single key on testnet; a hardware wallet is planned for mainnet | Grant and revoke any selector role or `WILDCARD_ROLE` (to anyone, including itself), set target pins, start an admin handover | OpenZeppelin `AccessControlDefaultAdminRules`: handing the admin role over takes 24 hours (`defaultAdminDelay`); grants, revocations and pins take effect at once, so the delay protects the handover, not against a compromised admin key; the controller cannot hold a role itself |
-| Executor | `0xb43CbdA374e3CD2a3d67827683F81462BaCF703b`, the backend's key | Relay exactly its granted selectors: `AgentTreasury.schedulePolicyUpdate`, `executePolicyUpdate`; `LegalManager.scheduleOperatingAgreementUpdate`, `executeOperatingAgreementUpdate`; `LegalManagerFactory.createEntity`; the registry's `setAgentWallet`, `setMetadata`; `LegalBodyFactory.createLegalBody`, `scheduleOperatingAgreementUpdate` | The selector list; `setAgentWallet`/`setMetadata` are pinned to the identity registry and the two `LegalBodyFactory` selectors to that factory; it holds no role to upgrade, dissolve, sweep, withdraw or transfer ownership; nobody holds `WILDCARD_ROLE` |
+| Executor | `0xb43CbdA374e3CD2a3d67827683F81462BaCF703b`, the backend's key | Relay exactly its granted selectors: `AgentTreasury.schedulePolicyUpdate`, `executePolicyUpdate`; `LegalManager.scheduleOperatingAgreementUpdate`, `executeOperatingAgreementUpdate`; `LegalManagerFactory.createEntity`; the registry's `setAgentWallet`, `setMetadata`; `LegalBodyFactory.createLegalBody`, `scheduleOperatingAgreementUpdate` | The selector list; `setAgentWallet`/`setMetadata` are pinned to the identity registry, and the `LegalBodyFactory` selectors to that factory (the two granted, and `publishVersion`, `withdrawVersion`, which are not); it holds no role to upgrade, dissolve, sweep, withdraw or transfer ownership; nobody holds `WILDCARD_ROLE` |
 | Owner of `LegalManagerFactory`, the beacon, `LegalBodyFactory` | `NoviController` | Factory: `createEntity`. Beacon: `upgradeTo` (every full-product `LegalManager` at once). `LegalBodyFactory`: `createLegalBody`, `scheduleOperatingAgreementUpdate`, and `publishVersion`, `withdrawVersion` (neither granted to the executor). The controller also holds every full-product identity NFT (it accepts any ERC-721); moving one needs a `transferFrom` or `approve` grant the executor does not hold | Only through the relay; `upgradeTo` and ownership transfers are not granted to the executor, so they need an admin ceremony; renouncing ownership is disabled on both factories; the beacon is plain `Ownable` (single-step transfer, renounce allowed, which would freeze the implementation for good) |
 | Manager of a full-product `LegalManager` and `AgentTreasury` | `NoviController` (immutable on the treasury) | Schedule and execute policy and operating-agreement changes; initiate, cancel, sweep and finalize a dissolution | Every change waits out the delay and the guardian can veto it; the executor has no grant for the dissolution functions |
 | Manager of a bring-your-own body | `LegalBodyFactory` | Schedule an amendment the body's guardian signed; execute the last scheduled one; carry out an upgrade of the body's code the body's guardian signed | The factory exposes no dissolution or sweep function, so the platform cannot dissolve or sweep a body; it upgrades a body only to a published version, with the guardian's signature, after the body's delay |
@@ -214,6 +217,14 @@ Both beacons point at the same `LegalManager` implementation. The legacy factory
 earlier version of `LegalManagerFactory` (before the `manager == owner` rule) in this repository's
 git history, not in `src/`.
 
+The first `LegalBodyFactory` (`0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456`, deployed 2026-09-29,
+replaced on 2026-12-15) is out of scope too. It created bring-your-own bodies as fixed EIP-1167
+clones of the `LegalManager` implementation, with no upgrade path; its code is the version of
+`src/LegalBodyFactory.sol` before the upgrade path, in this repository's git history. The
+controller still owns it. Since 2026-12-15 the controller's pins for `createLegalBody` and
+`scheduleOperatingAgreementUpdate` name the new factory, so the executor can relay neither call to
+the first one.
+
 ## 8. Prior reviews
 
 - [`docs/audit/2026-06-09-internal-security-audit.md`](./audit/2026-06-09-internal-security-audit.md):
@@ -225,5 +236,6 @@ git history, not in `src/`.
   `NoviController` and the factory changes (August 2026; its findings M1 to M5 are named in the code
   comments where they were addressed), and reviews of `LegalBodyFactory` including fork tests
   against the live registry (late September 2026). The deployed code is the version that followed
-  those reviews.
+  those reviews, except the upgrade path in `LegalBody` and `LegalBodyFactory`, written after them
+  (see the top of this document).
 - **No external audit has been done.**

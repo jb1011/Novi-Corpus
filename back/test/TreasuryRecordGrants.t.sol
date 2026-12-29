@@ -361,6 +361,23 @@ contract TreasuryRecordGrantsTest is TreasuryTestBase {
         assertEq(record.textOf(text), bytes(GRANT_TEXT), "the words read back from the store");
     }
 
+    /// A block number past 32 bits is kept whole as the last block of the legal body's thread.
+    function test_setGrant_blockPastThirtyTwoBits() public {
+        address body = _bodyOf(guardianPk);
+        bytes32 text = _publish(GRANT_TEXT);
+        vm.roll(2 ** 32 + 5);
+        uint64 until = _at(_now() + 30 days);
+
+        vm.recordLogs();
+        _setGrantBy(guardianPk, body, 0, text, 0, until);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        _assertRecorded(logs[0], body, 1, 0);
+        (uint64 count, uint64 lastBlock) = _thread(body);
+        assertEq(count, 1, "thread plus one");
+        assertEq(lastBlock, 2 ** 32 + 5, "the block, past 32 bits");
+    }
+
     function test_setGrant_byDirectCallOfGuardian() public {
         address body = _bodyOf(guardianPk);
         bytes32 text = _publish(GRANT_TEXT);
@@ -772,6 +789,30 @@ contract TreasuryRecordGrantsTest is TreasuryTestBase {
         _assertNotInForce(id, ENDED);
         _assertTextAt(id, start + 6, next, false);
         assertEq(record.grantVersionCount(id), 2, "the clock alone moved it");
+    }
+
+    /// A text that started before now is the text in force, never a waiting one: read a day
+    /// after the first text started, and a day after a second text started, the grant shows
+    /// nothing waiting. The test above reads each start in its own second.
+    function test_grantOf_nothingWaitsOnceTheLastTextHasStarted() public {
+        address body = _bodyOf(guardianPk);
+        bytes32 first = _publish(GRANT_TEXT);
+        bytes32 next = _publish(NARROWER);
+        uint256 t0 = _now();
+        bytes12 id = _setGrantBy(guardianPk, body, 0, first, 0, _at(t0 + 90 days));
+
+        vm.warp(t0 + 1 days);
+        _assertCurrent(id, first, t0, t0 + 90 days);
+        _assertNothingWaiting(id);
+
+        uint256 start = t0 + 10 days;
+        _setGrantBy(guardianPk, body, 0, next, _at(start), _at(start + 30 days));
+        _assertWaiting(id, next, start, start + 30 days);
+
+        vm.warp(start + 1 days);
+        _assertCurrent(id, next, start, start + 30 days);
+        _assertNothingWaiting(id);
+        _assertInForce(id);
     }
 
     function test_change_waitingReplacedByAnotherWaiting() public {

@@ -274,9 +274,9 @@ describe("block pinning", () => {
     await expect(chain.linkDigest(LINK, BLOCK)).resolves.toBe(DIGEST);
     await expect(chain.predictLegalBody(DIGEST, BLOCK)).resolves.toBe(BODY);
     await expect(chain.bodyCreator(BODY, BLOCK)).resolves.toBe(OWNER);
-    await expect(
-      chain.createdState({ bodyAddress: BODY, identityOwner: OWNER, blockNumber: BLOCK }),
-    ).resolves.toBe("created");
+    await expect(chain.createdState({ bodyAddress: BODY, blockNumber: BLOCK })).resolves.toBe(
+      "created",
+    );
 
     expect(trace(node)).toEqual([
       `getCode(${BODY})@${BLOCK_ON_WIRE}`,
@@ -309,7 +309,7 @@ describe("block pinning", () => {
     await chain.linkDigest(LINK);
     await chain.predictLegalBody(DIGEST);
     await chain.bodyCreator(BODY);
-    await chain.createdState({ bodyAddress: BODY, identityOwner: OWNER });
+    await chain.createdState({ bodyAddress: BODY });
     await expect(chain.linkedLegalBody(42n)).resolves.toBe(BODY);
     await expect(chain.encodePointer(BODY)).resolves.toBe(POINTER);
 
@@ -352,21 +352,17 @@ describe("the zero address is no answer", () => {
 
 describe("createdState", () => {
   test.each([
-    { state: "absent", recorded: "no creator", creator: zeroAddress },
-    { state: "created", recorded: "the identity owner", creator: OWNER },
-    { state: "foreign", recorded: "another owner", creator: OTHER_OWNER },
+    { state: "absent", recorded: "no owner", creator: zeroAddress },
+    { state: "created", recorded: "the owner the order was linked by", creator: OWNER },
+    { state: "created", recorded: "another owner", creator: OTHER_OWNER },
   ])(
-    "$state when the factory recorded $recorded, from one recorded read",
+    "$state when the factory records $recorded for the body, from one recorded read, with no owner compared",
     async ({ state, creator }) => {
       const node = nodeAnswering({
         identityOwnerOf: returns("factory", "identityOwnerOf", creator),
       });
       await expect(
-        chainOver(node).createdState({
-          bodyAddress: BODY,
-          identityOwner: OWNER,
-          blockNumber: BLOCK,
-        }),
+        chainOver(node).createdState({ bodyAddress: BODY, blockNumber: BLOCK }),
       ).resolves.toBe(state);
 
       expect(trace(node)).toEqual([`factory.identityOwnerOf@${BLOCK_ON_WIRE}`]);

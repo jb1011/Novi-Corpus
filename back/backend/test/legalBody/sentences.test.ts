@@ -291,6 +291,13 @@ describe("what the sentences say", () => {
     }
   });
 
+  test("chain_unavailable: one sentence, true of every cause it answers (a node that could not be read, a head outside the times the door takes, a head still before the order's second), under 200 characters", () => {
+    const sentence =
+      "The chain could not give a usable answer just now, and nothing was changed: try again in a moment.";
+    expect(LEGAL_BODY_SENTENCES.chain_unavailable).toBe(sentence);
+    expect(sentence.length).toBeLessThan(200);
+  });
+
   test("only codes never answered once anything changed say that nothing was changed", () => {
     const sayNothingChanged = Object.keys(LEGAL_BODY_SENTENCES)
       .filter((code) => NOTHING_CHANGED.test(LEGAL_BODY_SENTENCES[code] as string))

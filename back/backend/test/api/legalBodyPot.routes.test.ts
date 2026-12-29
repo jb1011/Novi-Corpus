@@ -657,6 +657,19 @@ describe("the ceiling under the grant as it stands: the Guardian's narrowing or 
     ]);
   });
 
+  test("a 503 chain_unavailable of the pot's note carries Retry-After: 2, and nothing is noted; a refusal of another code carries none", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    registry.getAgentWallet.mockRejectedValueOnce(new Error("the node did not answer"));
+    const res = await call(app, "POST", potPath(row.legalBodyId), token, keyedInput(50n));
+    expect(res.headers.get("retry-after")).toBe("2");
+    expect(await answerOf(res)).toMatchObject(refused(503, "chain_unavailable"));
+    expect(rows()).toEqual([]);
+    const above = await call(app, "POST", potPath(row.legalBodyId), token, keyedInput(3_001n));
+    expect(above.headers.get("retry-after")).toBeNull();
+    expect(await answerOf(above)).toMatchObject(refused(409, "ceiling_above_grant"));
+  });
+
   test("an address declared before, under a grant row that no longer checks: 500 grant_unreadable before any chain read, and nothing is written; the take off the record still answers", async () => {
     const { row, token } = await keyedBody();
     const app = makeApp();

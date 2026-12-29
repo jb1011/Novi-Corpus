@@ -147,7 +147,9 @@ export type ReserveOutcome =
   | "not_draft"
   | "not_frozen";
 
-/** Why a reservation was closed without a body. */
+/** Why a reservation was closed without a body. `foreign_body` is no longer written: the
+ *  resolver adopts any body the factory records at the order's address, whatever its owner. A
+ *  row an earlier build lapsed with it keeps it, and stays readable. */
 export type LapseReason =
   | "deadline_passed"
   | "foreign_body"

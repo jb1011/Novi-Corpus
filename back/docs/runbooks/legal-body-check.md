@@ -1152,7 +1152,13 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - `legal_body_statement`: one line per signed statement, `{"agentId","standing","bindingState"}`.
 - `legal_body_statement_unavailable`: `{"stage":"snapshot"|"code"|"sign","errorName"}`, a chain read or the signature
   failed, so the answer was an unsigned `unknown` (or `/transparency` could not read its legal-body section).
-  Repeating: a node problem.
+  Repeating: a node problem. When the error says more than its name, the line also carries `errorNames` (the error and
+  each error beneath it) and, from the deepest error that has it, `errorCode` (a JSON-RPC code such as `-32005`, or a
+  system code such as `ECONNREFUSED`), `httpStatus`, `nodeSaid` (the node's own words beside a JSON-RPC code, with the
+  node's URL, its host and its key-like parts taken out) and `revert` (a contract's revert reason or error name). Read
+  them as: `-32005` or `httpStatus` 429, the node throttles; `-32000` with words such as "header not found", the node
+  does not have the block yet; `TimeoutError` in `errorNames`, the node did not answer in time; `revert`, the call
+  itself failed. Never an error's message, the node's URL or the request.
 - `legal_body_statement_integrity` (`{"legalBodyId","problem"}`: the chain disagrees with a row, or the row is not one
   this deployment states) and `legal_body_statement_unlisted_body` (`{"agentId"}`: the chain links a body with no
   public row here): no statement is made. Both are worth an alarm.

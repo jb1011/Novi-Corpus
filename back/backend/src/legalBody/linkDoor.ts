@@ -83,8 +83,9 @@ import { type LegalText, LegalTextNotApprovedError, assertTextsServable } from "
  *    identity returns to its first owner before the deadline. The body is then an orphan: no
  *    intent is served for it and a lapsed row is never revived;
  *  - `checkLink` reads the owner at one block and simulates at the latest: a transfer between the
- *    two stores the previous owner, and the body later reads `foreign`. Rare; the resolver lapses
- *    such a row.
+ *    two stores the previous owner, which may not be the owner the factory records for the body.
+ *    Rare; the resolver adopts the body all the same, since it compares no owner
+ *    (`createdState`).
  */
 
 /** The longest link signature read, in bytes: room for a smart account's own encoding. */
@@ -265,9 +266,10 @@ function servable(environment: LegalBodyOrderDeps["environment"], text: LegalTex
  *  1. the order's rule 1 (`assertLinkableDraft`), after the uniform 404;
  *  2. `agentId` is a uint256 in canonical decimal; `ttlSeconds`, if given, a whole number of
  *     seconds from `MIN_SERVED_LINK_TTL_SECONDS` to `MAX_SERVED_LINK_TTL_SECONDS`;
- *  3. the head, then the identity's owner at that head: none is a 422 `identity_not_found`; then
- *     the wallet the identity names at that head: none, or the guardian's own, is a 409
- *     `agent_wallet_required` (`ownAgentWallet`), as `checkLink` refuses it at the submit; then
+ *  3. the head, then the identity's owner at that head: none is a 422 `identity_not_found`, as at
+ *     the adoption doors and in the link check; then the wallet the identity names at that head:
+ *     none, or the guardian's own, is a 409 `agent_wallet_required` (`ownAgentWallet`), as
+ *     `checkLink` refuses it at the submit; then
  *     the link held to the adoption, with the deadline step 4 serves (`assertHeldToAdoption`: 409
  *     `agreement_not_adopted`, `agent_differs_from_adoption`, `agent_key_changed` or
  *     `adoption_expired`);

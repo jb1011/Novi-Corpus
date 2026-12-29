@@ -327,6 +327,20 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertPasses(rules, id);
     }
 
+    /// The rule is that the agent's key is not the guardian, whichever side of the guardian's
+    /// address the key is on: keys just below and just above the guardian's address both pass.
+    function test_check_keyBesideTheGuardianPasses() public {
+        (address body, bytes12 id, MockRolesCaller rules) = _paying();
+        address g = _guardianInFactory(body);
+        assertEq(g, guardian);
+        address[2] memory keys = [address(uint160(g) - 1), address(uint160(g) + 1)];
+        for (uint256 i; i < keys.length; ++i) {
+            _setKeyBy(guardianPk, body, keys[i]);
+            assertEq(record.agentKeyOf(body), keys[i]);
+            _assertPasses(rules, id);
+        }
+    }
+
     /// @dev Each rule is checked only once every rule before it holds. Every condition is stacked
     ///      on one body, from the last rule to the first, and each one added changes the answer to
     ///      its own reason.
@@ -451,12 +465,12 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
 
     /// @dev An `avatar()` that burns all the gas it is given never makes the record answer
     ///      anything but the no. The read takes all but a 64th of the gas there is, and what is
-    ///      left pays for the no once there is enough of it. Measured once with slots warm, as in
-    ///      this suite, the largest amount at which the record runs out of gas is 17,511; accounts
-    ///      the record finds cold raise that edge. A record that runs out of gas fails closed: the
-    ///      payment does not pass. From 10,000 to 100,000 in steps of 500, each step below 20,000
-    ///      is the no or a revert with no data, and each from 20,000 up is the no; from 100,000 to
-    ///      8,000,000 in steps of 50,000, each is the no.
+    ///      left pays for the no once there is enough of it. Measured with solc 0.8.38 and slots
+    ///      warm, as in this suite, the largest amount at which the record runs out of gas is
+    ///      18,352; accounts the record finds cold raise that edge. A record that runs out of gas
+    ///      fails closed: the payment does not pass. From 10,000 to 100,000 in steps of 500, each
+    ///      step below 20,000 is the no or a revert with no data, and each from 20,000 up is the
+    ///      no; from 100,000 to 8,000,000 in steps of 50,000, each is the no.
     function test_check_burningAvatarAtEveryGasAmount() public {
         (, bytes12 id,) = _paying();
         address caller = address(new MockMisbehaving(MockMisbehaving.Mode.BurnsAllGas, _avatarWord()));
