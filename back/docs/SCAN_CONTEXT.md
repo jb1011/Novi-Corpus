@@ -11,7 +11,7 @@ All paths are relative to `back/`, the Foundry project. Line numbers are those o
 - The legal body half is `LegalBody`, `LegalBodyFactory`, `NoviController` and `BreakGlassOneShot`. The treasury half is `TreasuryRecord` (with `TextStore`), `CompanyRecord`, `AgentReceiver` and `AgentReceiverFactory`.
 - Our contracts hold no customer money at rest. A company's money sits in a Safe that the company owns. The one contract of ours that money passes through is `AgentReceiver`, which can send it only to that Safe.
 - The target chain is Arc (mainnet chain id 5042, testnet 5042002). On Arc, USDC is also the gas coin, and one transaction is capped at 16,777,216 gas.
-- Commit: the frozen commit, on branch `novi-2`, is named when the scan is requested (to fill at the freeze). This page was checked against `d1f822681b872fd7cc2d5d8733e606b8872d6eca` (short `d1f82268`), branch `feat/freeze-prep-treasury`, which holds the legal body's own branch too. Its contracts, deploy scripts and tests are the ones to freeze. Solidity 0.8.38, OpenZeppelin 5.1.0, Foundry.
+- Commit to scan: `cff4af65912fac8c2f01dece64dd8d90bdbfacfd` (short `cff4af65`), on branch `novi-2`, frozen on 29 December 2026. It holds the legal body and the treasury contracts together. The copy of this page inside that commit still leaves the commit to be named: this line is the only one that differs. Solidity 0.8.38, OpenZeppelin 5.1.0, Foundry.
 
 ## 2. Scope
 
