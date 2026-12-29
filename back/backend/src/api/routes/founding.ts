@@ -7,7 +7,9 @@ import { FOUNDING_SPOTS, type FoundingDeps, foundingOpen } from "../../founding/
 import { insertApplication } from "../../founding/repository";
 import { applicationSchema, honeypotFilled } from "../../founding/schema";
 import { opsLog } from "../../observability/opsLog";
+import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { callerAddressWithoutSecret } from "../websiteCaller";
 
 type App = Hono<{ Variables: AuthVars }>;
 
@@ -18,9 +20,17 @@ const NO_STORE = "no-store";
  *
  * `via` is not a field a caller can set. This route always stores `web`. An MCP tool, if one is
  * added later, would call the repository itself with `mcp`.
+ *
+ * The allowance is kept per caller, the caller's address as `callerAddress` reads it (`ApiDeps`);
+ * mounted on its own, without one, as a reader with no secret reads it. The address keys the
+ * in-memory limiter and is not stored.
  */
-export function mountFoundingRoutes(app: App, deps: { founding: FoundingDeps }): void {
+export function mountFoundingRoutes(
+  app: App,
+  deps: { founding: FoundingDeps; callerAddress?: ApiDeps["callerAddress"] },
+): void {
   const now = () => deps.founding.now?.() ?? Date.now();
+  const callerAddress = deps.callerAddress ?? callerAddressWithoutSecret;
   const noStore: MiddlewareHandler = async (c, next) => {
     c.header("Cache-Control", NO_STORE);
     await next();
@@ -52,8 +62,7 @@ export function mountFoundingRoutes(app: App, deps: { founding: FoundingDeps }):
       throw new ApiError("applications_closed", 403, "Applications are closed");
     }
 
-    const caller = callerKey(c.req.header("x-forwarded-for"));
-    if (!deps.founding.take(caller)) {
+    if (!deps.founding.take(callerAddress(c))) {
       throw new ApiError("rate_limited", 429, "Too many applications from this network");
     }
 
@@ -91,21 +100,6 @@ export function mountFoundingRoutes(app: App, deps: { founding: FoundingDeps }):
     opsLog("founding_application", { id });
     return c.json({ id });
   });
-}
-
-/**
- * The last non-empty `X-Forwarded-For` entry, or `direct` when the request arrived with none.
- *
- * Last, because every entry before it is a value the caller was free to invent. This is the same
- * choice the public legal-body limiter makes. The value keys the in-memory limiter and is not stored.
- */
-export function callerKey(header: string | undefined): string {
-  const appended = header
-    ?.split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry !== "")
-    .pop();
-  return appended ?? "direct";
 }
 
 function isUnique(err: unknown): boolean {

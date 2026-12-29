@@ -8,7 +8,7 @@ import {
   reportGrantNotice,
 } from "../../legalBody/grantNoticeLink";
 import { refusal } from "../../legalBody/sentences";
-import { clientKeyOf } from "./legalBodies";
+import type { ApiDeps } from "../app";
 import { LEGAL_BODY_DOOR_MAX_BODY_BYTES, door } from "./legalBodyOrders";
 
 /**
@@ -28,16 +28,17 @@ import { LEGAL_BODY_DOOR_MAX_BODY_BYTES, door } from "./legalBodyOrders";
  * (`legalBody/grantNoticeLink.ts`).
  *
  * Public, outside the session protection, beside the public lookups (`app.ts`): the token is the
- * one credential. They have a budget of their own, one bucket per caller address, keyed as the
- * public lookups key theirs (`clientKeyOf`), shared by the three doors and with nothing else, and
- * spent before the body is read: an empty bucket is 429 `rate_limited`. Every answer is
- * `Cache-Control: no-store`. An error a door did not choose answers 500 `internal_error`, as at the
- * order doors. No line holds the token or the caller's address.
+ * one credential. They have a budget of their own, one bucket per caller address, read as the
+ * public lookups read theirs (`callerAddress`, the app's `deps.callerAddress`), shared by the three
+ * doors and with nothing else, and spent before the body is read: an empty bucket is 429
+ * `rate_limited`. Every answer is `Cache-Control: no-store`. An error a door did not choose
+ * answers 500 `internal_error`, as at the order doors. No line holds the token or the caller's
+ * address.
  */
 
 /** The doors' deps: the link's (`GrantNoticeLinkDeps`) and their budget, one bucket per caller. */
 export interface GrantNoticeDoorDeps extends GrantNoticeLinkDeps {
-  callerBucket: (callerKey: string) => { take(): boolean };
+  callerBucket: (caller: string) => { take(): boolean };
 }
 
 /** The `token` of a JSON body, as given; undefined for a body that is not JSON. */
@@ -55,6 +56,7 @@ async function tokenOf(c: Context): Promise<unknown> {
 export function mountLegalBodyNoticeRoutes(
   app: Hono<{ Variables: AuthVars }>,
   deps: GrantNoticeDoorDeps | undefined,
+  callerAddress: ApiDeps["callerAddress"],
 ): void {
   if (deps === undefined) return;
   // The order doors' bound on a body, refused before a byte is read when the declared length is
@@ -70,7 +72,7 @@ export function mountLegalBodyNoticeRoutes(
   const notice = <T>(c: Context, name: string, run: (token: unknown) => T | Promise<T>) =>
     door(name, async () => {
       c.header("Cache-Control", "no-store");
-      if (!deps.callerBucket(clientKeyOf(c)).take()) throw refusal("rate_limited", 429);
+      if (!deps.callerBucket(callerAddress(c)).take()) throw refusal("rate_limited", 429);
       return c.json(await run(await tokenOf(c)));
     });
 

@@ -2,9 +2,15 @@ import { type NextRequest, NextResponse } from "next/server";
 import {
   forwardedRequestHeaders,
   forwardedResponseHeaders,
-  foundingForwardedFor,
   isNoStorePath,
 } from "../../../lib/proxyHeaders";
+import {
+  CALLER_HEADER,
+  callerSecret,
+  platformCallerAddress,
+  platformSetsTheAddress,
+  signCaller,
+} from "../../../lib/callerHop";
 import { budgetMs } from "../../../lib/api/budgets";
 import {
   UPSTREAM_TIMEOUT_BODY,
@@ -48,11 +54,31 @@ async function proxy(
     const value = req.headers.get(name);
     if (value) headers.set(name, value);
   }
-  // Not an allowlisted header. Set here, for this one POST, from the last platform-appended
-  // entry, so the founding limiter can tell callers apart. See foundingForwardedFor.
-  if (req.method === "POST" && joined === "founding/applications") {
-    const caller = foundingForwardedFor(req.headers.get("x-forwarded-for"));
-    if (caller) headers.set("x-forwarded-for", caller);
+  // WHO IS CALLING (../../../lib/callerHop). Every request reaches the API from this server, so
+  // the API would see one caller for every visitor; this hop says which visitor it is, in a header
+  // signed with the secret it shares with the API. The header is on neither allowlist, so the only
+  // `x-novi-caller` that can go upstream is the one signed here, and `x-forwarded-for` never goes
+  // upstream at all: the platform's is read, never forwarded.
+  //
+  // The address is signed only on the host that is known to write it (`platformSetsTheAddress`:
+  // Vercel, where `VERCEL` is `1`). Anywhere else nothing overwrites the headers it is read from,
+  // so a browser could choose the address that gets signed. And it is signed only when the host's
+  // two address headers, `x-forwarded-for` and `x-vercel-forwarded-for`, name the same address
+  // (`platformCallerAddress`): the host documents that it overwrites the first, so a browser would
+  // have to choose both.
+  //
+  // The secret and the host's setting are read on every request, so in production a missing
+  // secret fails the request as a missing backend address does (`apiTarget`), on any host. With no
+  // secret outside production, off that host (a local run), or with no address both headers agree
+  // on, no header is sent and the API takes the caller to be the address its own reverse proxy
+  // wrote.
+  // The host's setting is handed over by itself: `process.env` declares no `VERCEL`.
+  const secret = callerSecret(process.env);
+  if (secret !== null && platformSetsTheAddress({ VERCEL: process.env.VERCEL })) {
+    const visitor = platformCallerAddress(req.headers);
+    if (visitor !== null) {
+      headers.set(CALLER_HEADER, signCaller(visitor, secret, Math.floor(Date.now() / 1000)));
+    }
   }
 
   const init: RequestInit = { method: req.method, headers };

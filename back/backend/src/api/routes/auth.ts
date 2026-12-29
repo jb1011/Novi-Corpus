@@ -6,7 +6,6 @@ import { AuthError, verifySiwe } from "../../auth/siwe";
 import { opsLog } from "../../observability/opsLog";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
-import { callerKey } from "./founding";
 import { errorNameOf } from "./legalBodies";
 
 const NONCE_TTL_MS = 600_000; // 10 min
@@ -46,7 +45,7 @@ export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDep
     // network's bucket (`newAccountLimiter`), and with none left nothing is written.
     if (deps.accounts.findByCurrentWallet(address) === undefined) {
       if (deps.accounts.isRetired(address)) throw new AuthError(RETIRED);
-      if (!deps.newAccountLimiter(callerKey(c.req.header("x-forwarded-for")))) {
+      if (!deps.newAccountLimiter(deps.callerAddress(c))) {
         // Counted, never named: no address, wallet or network in the line.
         opsLog("new_account_limited", {});
         throw new ApiError("rate_limited", 429, "Too many new accounts from this network");

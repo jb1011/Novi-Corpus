@@ -33,6 +33,7 @@ const MAINNET = {
   ...CONTROLLER_MODE,
   ARC_NETWORK: "mainnet",
   FUNNEL_SALT: "0f".repeat(32),
+  WEBSITE_CALLER_SECRET: "11".repeat(32),
   ARC_CHAIN_ID: "8004",
   WORLD_APP_ID: "app_1",
   WORLD_RP_ID: "app.example",

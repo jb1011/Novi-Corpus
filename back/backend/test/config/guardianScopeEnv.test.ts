@@ -52,6 +52,7 @@ const MAINNET = {
   /** anvil's published account #0. */
   NOVI_ATTESTATION_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
   FUNNEL_SALT: "0f".repeat(32),
+  WEBSITE_CALLER_SECRET: "11".repeat(32),
 };
 
 const ON_PRODUCTION_REFUSAL =

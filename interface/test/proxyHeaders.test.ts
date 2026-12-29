@@ -20,11 +20,11 @@ import {
   FORWARDED_RESPONSE_HEADERS,
   forwardedRequestHeaders,
   forwardedResponseHeaders,
-  foundingForwardedFor,
   isDocumentDownloadPath,
   isNoStorePath,
   isPublicReferencePath,
 } from "@/lib/proxyHeaders";
+import { platformCallerAddress } from "@/lib/callerHop";
 
 test("the download path is the COMPANY route, and never the entity one it replaced", () => {
   expect(isDocumentDownloadPath("companies/abc/documents/def")).toBe(true);
@@ -161,10 +161,151 @@ test("no-store covers founding applications and leaves the public config cacheab
   expect(isNoStorePath("founding/config")).toBe(false);
 });
 
-test("the founding POST forwards only the last forwarded-for entry", () => {
-  expect(foundingForwardedFor(null)).toBeNull();
-  expect(foundingForwardedFor("")).toBeNull();
-  expect(foundingForwardedFor("203.0.113.9")).toBe("203.0.113.9");
-  expect(foundingForwardedFor("1.1.1.1, 203.0.113.9")).toBe("203.0.113.9");
-  expect(foundingForwardedFor("1.1.1.1,")).toBe("1.1.1.1");
+/* ── the visitor's address, as the platform gives it (`@/lib/callerHop`) ───── */
+
+/** A request's headers, read by name only. A plain object rather than `Headers`, which strips the
+ *  whitespace around a value itself and would hide whether the function trims. */
+const platform = (headers: Record<string, string>) => ({
+  get: (name: string) => headers[name] ?? null,
+});
+
+/** The host's two address headers, each holding `value`. */
+const both = (value: string) =>
+  platform({ "x-forwarded-for": value, "x-vercel-forwarded-for": value });
+
+test("both headers with the same address give that address", () => {
+  expect(platformCallerAddress(both("203.0.113.9"))).toBe("203.0.113.9");
+  expect(platformCallerAddress(both("2001:db8::9"))).toBe("2001:db8::9");
+});
+
+test("the same address in upper case in one and lower case in the other gives it in lower case", () => {
+  expect(
+    platformCallerAddress(
+      platform({ "x-forwarded-for": "2001:DB8::9", "x-vercel-forwarded-for": "2001:db8::9" }),
+    ),
+  ).toBe("2001:db8::9");
+  expect(
+    platformCallerAddress(
+      platform({ "x-forwarded-for": "2001:db8::9", "x-vercel-forwarded-for": "2001:DB8::9" }),
+    ),
+  ).toBe("2001:db8::9");
+  // Changed in no other way: neither expanded nor shortened.
+  expect(platformCallerAddress(both("2001:DB8:0:0:0:0:0:9"))).toBe("2001:db8:0:0:0:0:0:9");
+});
+
+test("each header a list whose last entries agree gives that last entry", () => {
+  expect(
+    platformCallerAddress(
+      platform({
+        "x-forwarded-for": "1.1.1.1, 203.0.113.9",
+        "x-vercel-forwarded-for": "198.51.100.7, 203.0.113.9",
+      }),
+    ),
+  ).toBe("203.0.113.9");
+  // The last NON-EMPTY entry: a trailing comma is legal there.
+  expect(
+    platformCallerAddress(
+      platform({
+        "x-forwarded-for": "1.1.1.1, 203.0.113.9,",
+        "x-vercel-forwarded-for": "203.0.113.9",
+      }),
+    ),
+  ).toBe("203.0.113.9");
+  // An earlier entry that agrees does not stand in for a last one that does not.
+  expect(
+    platformCallerAddress(
+      platform({
+        "x-forwarded-for": "203.0.113.9, 198.51.100.7",
+        "x-vercel-forwarded-for": "203.0.113.9",
+      }),
+    ),
+  ).toBeNull();
+});
+
+test("two different addresses give null, whichever header holds which", () => {
+  expect(
+    platformCallerAddress(
+      platform({ "x-forwarded-for": "203.0.113.9", "x-vercel-forwarded-for": "198.51.100.7" }),
+    ),
+  ).toBeNull();
+  expect(
+    platformCallerAddress(
+      platform({ "x-forwarded-for": "198.51.100.7", "x-vercel-forwarded-for": "203.0.113.9" }),
+    ),
+  ).toBeNull();
+});
+
+test("only x-vercel-forwarded-for gives null", () => {
+  expect(platformCallerAddress(platform({ "x-vercel-forwarded-for": "203.0.113.9" }))).toBeNull();
+});
+
+test("only x-forwarded-for gives null", () => {
+  expect(platformCallerAddress(platform({ "x-forwarded-for": "203.0.113.9" }))).toBeNull();
+  expect(platformCallerAddress(platform({ "x-forwarded-for": "1.1.1.1, 203.0.113.9" }))).toBeNull();
+});
+
+test("one of the two not an address gives null, and so do two that are the same text but no address", () => {
+  for (const [general, own] of [
+    ["not-an-address", "203.0.113.9"],
+    ["203.0.113.9", "not-an-address"],
+    ["203.0.113.9, not-an-address", "203.0.113.9"],
+    ["203.0.113.9", "203.0.113.9, not-an-address"],
+  ] as const)
+    expect(
+      platformCallerAddress(
+        platform({ "x-forwarded-for": general, "x-vercel-forwarded-for": own }),
+      ),
+      `${general} | ${own}`,
+    ).toBeNull();
+  expect(platformCallerAddress(both("not-an-address"))).toBeNull();
+  expect(platformCallerAddress(both("unknown"))).toBeNull();
+});
+
+test("one of the two empty or only commas gives null", () => {
+  for (const blank of ["", " ", ",", " , , "]) {
+    expect(
+      platformCallerAddress(
+        platform({ "x-forwarded-for": blank, "x-vercel-forwarded-for": "203.0.113.9" }),
+      ),
+      `x-forwarded-for ${JSON.stringify(blank)}`,
+    ).toBeNull();
+    expect(
+      platformCallerAddress(
+        platform({ "x-forwarded-for": "203.0.113.9", "x-vercel-forwarded-for": blank }),
+      ),
+      `x-vercel-forwarded-for ${JSON.stringify(blank)}`,
+    ).toBeNull();
+  }
+  expect(platformCallerAddress(both(""))).toBeNull();
+  expect(platformCallerAddress(both(" , "))).toBeNull();
+});
+
+test("an address with a zone id in both headers is not an address: null", () => {
+  // `isIP` takes a zone id of any length; a zone id is never a public caller.
+  expect(platformCallerAddress(both("fe80::1%eth0"))).toBeNull();
+  expect(platformCallerAddress(both("2001:db8::9%1"))).toBeNull();
+  expect(platformCallerAddress(both(`fe80::1%${"z".repeat(150)}`))).toBeNull();
+});
+
+test("neither header gives null", () => {
+  expect(platformCallerAddress(platform({}))).toBeNull();
+});
+
+test("spaces around the entries are trimmed", () => {
+  expect(
+    platformCallerAddress(
+      platform({
+        "x-forwarded-for": "  203.0.113.9  ",
+        "x-vercel-forwarded-for": "\t203.0.113.9 ",
+      }),
+    ),
+  ).toBe("203.0.113.9");
+  expect(
+    platformCallerAddress(
+      platform({
+        "x-forwarded-for": "1.1.1.1 ,  203.0.113.9 ",
+        "x-vercel-forwarded-for": "203.0.113.9",
+      }),
+    ),
+  ).toBe("203.0.113.9");
 });

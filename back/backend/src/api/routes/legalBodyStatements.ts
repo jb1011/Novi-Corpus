@@ -31,7 +31,6 @@ import {
   RATE_LIMITED_BODY,
   THROTTLE_LOG_WINDOW_MS,
   UNAVAILABLE_BODY,
-  clientKeyOf,
   createClientLimiter,
   errorNameOf,
   lookupCacheControl,
@@ -80,8 +79,8 @@ import {
  *  - a repeat of a recent (body, day, kind, caller) is skipped before the database and the budget
  *    (the last 4096 keys, least recently seen evicted first);
  *  - every other write takes one token from the route's own budget, 600 at once and 1 a second
- *    for all callers together, so a caller who changes its key on every request (a new last
- *    X-Forwarded-For entry) cannot write without bound, while a burst of real readers (a page
+ *    for all callers together, so a caller who changes its key on every request (a new network
+ *    address each time) cannot write without bound, while a burst of real readers (a page
  *    shared to an audience) is counted. A write the budget refuses is dropped and counted; the
  *    answer is the same either way.
  * A failed write and a dropped one each have one ops line per minute at most, counting how many
@@ -349,7 +348,7 @@ export function mountLegalBodyStatementRoutes(
         legalBodyId,
         day,
         callerKind,
-        callerDayHash: callerDayHash(clientKeyOf(c), day, reads.salt),
+        callerDayHash: callerDayHash(deps.callerAddress(c), day, reads.salt),
         firstReadAt: at,
       };
     } catch (e) {

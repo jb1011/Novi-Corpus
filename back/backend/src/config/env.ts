@@ -935,6 +935,15 @@ const EnvSchema = z.object({
    *  secret: masked by redact(). */
   FUNNEL_SALT: z.string().optional(),
 
+  // --- THE WEBSITE'S CALLER. Both optional; parsed in loadConfig, whose refusals never repeat a
+  // value. ---
+  /** The secret the website's server and this API share, with which the website says which
+   *  visitor is calling: 32 bytes as 64 hex characters (`openssl rand -hex 32`). REQUIRED on a
+   *  production deployment. A secret: masked by redact(). */
+  WEBSITE_CALLER_SECRET: z.preprocess(blankAsUnset, z.string().optional()),
+  /** The secret being retired, during a change of secret only; checked beside the current one. */
+  WEBSITE_CALLER_SECRET_PREVIOUS: z.preprocess(blankAsUnset, z.string().optional()),
+
   // --- THE KLEROS PILOT (design 2026-10-22, section 5.9). All optional. The three pilot keys are
   // all set or all unset; each Kleros key belongs to one deployment, and the mode picks the key and
   // the chain together, so there is no chain variable. Grouped as cfg.pilot and cfg.kleros. ---
@@ -1203,6 +1212,13 @@ export interface Config {
    * salt.
    */
   funnel?: { excludeTenants: Address[]; salt: string | undefined };
+  /**
+   * The secrets with which the website's server says which visitor is calling:
+   * WEBSITE_CALLER_SECRET first, then WEBSITE_CALLER_SECRET_PREVIOUS while the secret is being
+   * changed, each 64 lower-case hex characters. Absent when neither is set, and a production
+   * deployment then refuses to boot (`assertWebsiteCallerConfig`).
+   */
+  websiteCaller?: { secrets: readonly Secret[] };
   /** Explicit ENS apex target; absent => the platform signing key (today's behavior). */
   ensApexResolvesTo?: Address;
   guardianAddress?: Address;
@@ -1593,6 +1609,49 @@ export function assertFunnelConfig(cfg: Pick<Config, "arcNetwork" | "funnel">): 
   if (legalBodyEnvironment(cfg) === "production" && cfg.funnel?.salt === undefined)
     throw new Error(
       "Invalid config: FUNNEL_SALT is required on a production deployment (ARC_NETWORK=mainnet): without it no statement read is recorded",
+    );
+}
+
+/** One of the website's secrets -> 64 lower-case hex characters, or undefined when blank. Never
+ *  repeated. */
+function parseWebsiteCallerSecret(raw: string | undefined, name: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (!/^[0-9a-fA-F]{64}$/.test(trimmed))
+    throw new Error(
+      `Invalid config: ${name} must be 32 bytes written as 64 hex characters (generate one with: openssl rand -hex 32)`,
+    );
+  return trimmed.toLowerCase();
+}
+
+/**
+ * WEBSITE_CALLER_SECRET and WEBSITE_CALLER_SECRET_PREVIOUS -> the secrets, the current one first,
+ * or undefined when neither is set. The previous one alone is refused: it exists only beside the
+ * secret it is being changed to.
+ */
+function parseWebsiteCaller(
+  current: string | undefined,
+  previous: string | undefined,
+): Config["websiteCaller"] {
+  const now = parseWebsiteCallerSecret(current, "WEBSITE_CALLER_SECRET");
+  const before = parseWebsiteCallerSecret(previous, "WEBSITE_CALLER_SECRET_PREVIOUS");
+  if (now === undefined && before !== undefined)
+    throw new Error(
+      "Invalid config: WEBSITE_CALLER_SECRET_PREVIOUS is set but WEBSITE_CALLER_SECRET is missing",
+    );
+  if (now === undefined) return undefined;
+  return { secrets: before === undefined ? [toSecret(now)] : [toSecret(now), toSecret(before)] };
+}
+
+/**
+ * A production deployment must hold WEBSITE_CALLER_SECRET: without it the API cannot tell one
+ * visitor who comes through the website from another, and a limit kept per caller counts them all
+ * as one. A sandbox deployment boots without it.
+ */
+export function assertWebsiteCallerConfig(cfg: Pick<Config, "arcNetwork" | "websiteCaller">): void {
+  if (legalBodyEnvironment(cfg) === "production" && cfg.websiteCaller === undefined)
+    throw new Error(
+      "Invalid config: WEBSITE_CALLER_SECRET is required on a production deployment (ARC_NETWORK=mainnet): without it every website visitor is one caller",
     );
 }
 
@@ -2043,6 +2102,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
       salt: parseFunnelSalt(e.FUNNEL_SALT),
     },
+    websiteCaller: parseWebsiteCaller(e.WEBSITE_CALLER_SECRET, e.WEBSITE_CALLER_SECRET_PREVIOUS),
     ensApexResolvesTo: e.ENS_APEX_RESOLVES_TO,
     guardianAddress: e.GUARDIAN_ADDRESS,
     operatorPrivateKey: e.OPERATOR_PRIVATE_KEY,
@@ -2995,6 +3055,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // LAST, deliberately: a production deployment missing something more fundamental hears about
   // that first.
   assertFunnelConfig(cfg);
+  assertWebsiteCallerConfig(cfg);
   assertScreeningConfig(cfg);
 
   return cfg;
@@ -3158,6 +3219,11 @@ export function redact(cfg: Config): Record<string, unknown> {
           excludeTenants: cfg.funnel.excludeTenants.length,
           salt: cfg.funnel.salt ? "REDACTED" : undefined,
         }
+      : undefined,
+    // The website's secrets are key material (a `Secret` already prints as "[redacted]"; masked
+    // here by name all the same). How many there are stays: two is a change of secret under way.
+    websiteCaller: cfg.websiteCaller
+      ? { secrets: cfg.websiteCaller.secrets.map(() => "REDACTED") }
       : undefined,
     ens: cfg.ens ? { ...cfg.ens, signerKey: "REDACTED" } : undefined,
     world: cfg.world ? { ...cfg.world, rpSigningKey: "REDACTED" } : undefined,
