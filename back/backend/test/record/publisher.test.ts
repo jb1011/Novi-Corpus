@@ -1,7 +1,8 @@
 /**
- * Publishing a text part by part, on a fake chain that keeps texts as the contract does and that
- * can lag, fail at any call, lose a transaction or raise its price. The caller is a small store in
- * memory. What the contract itself does with these calls is in `publisher.int.test.ts`.
+ * Publishing a text part by part, on a fake chain that keeps texts, nonces and blocks as the real
+ * one does, and whose nodes can lag, fail at any request, lose an answer or forget a transaction.
+ * The caller is a small store in memory. What the contract itself does with these calls is in
+ * `publisher.int.test.ts`.
  */
 import {
   type Address,
@@ -9,22 +10,20 @@ import {
   bytesToHex,
   createPublicClient,
   createWalletClient,
+  encodeAbiParameters,
   encodeErrorResult,
   encodeFunctionData,
   keccak256,
-  pad,
   parseTransaction,
   toFunctionSelector,
   toHex,
 } from "viem";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { treasuryRecordAbi } from "../../src/abis/generated";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { resetSenderNonces } from "../../src/adapters/arc/senderLock";
 import {
   PUBLISH_MAX_GAS_PRICE_WEI,
-  PUBLISH_TIP_WEI,
-  type PublishOutcome,
   type RecordCall,
   draftIdOf,
   partsOfText,
@@ -32,13 +31,20 @@ import {
   publisherChainOf,
 } from "../../src/record/publisher";
 import {
+  type Asked,
   FAKE_GAS,
+  FIRST_NONCE,
   FakeProgressStore,
-  FakePublisherChain,
+  type FakePublisherChain,
+  FakeWorld,
   NODE_WORDS,
+  expectPublished,
+  fail,
   inShort,
+  pass,
   sendsOf,
   textOfLength,
+  watchLog,
 } from "../helpers/fakePublisherChain";
 import {
   FAKE_NODE_CHAIN,
@@ -53,67 +59,47 @@ import { fillLikeArc, fillUnavailable } from "../helpers/nodeTransport";
 /** The length of the Charter once filled in: 11 parts and a seal. */
 const CHARTER = textOfLength(83_500);
 const CHARTER_ID = keccak256(CHARTER);
-/** Two parts and a seal. */
-const TWO_PARTS = textOfLength(8_193);
 const GWEI = 1_000_000_000n;
+const START = { attempt: 1, staged: 0, of: 12 };
 
-/** One pass over `text`, which may last `forMs` on the chain's clock. */
-function pass(
+/** One pass on its own, to its end. */
+const onePass = (
   chain: FakePublisherChain,
-  store: FakeProgressStore,
-  text: Uint8Array = CHARTER,
-  forMs = 600_000,
-): Promise<PublishOutcome> {
-  return publishText(chain, text, {
-    known: store.known,
-    beforeSend: store.beforeSend,
-    onSent: store.onSent,
-    onProgress: store.onProgress,
-    until: chain.nowMs + forMs,
-    now: () => chain.nowMs,
-    sleep: chain.sleep,
-  });
+  store = new FakeProgressStore(),
+  text = CHARTER,
+  forMs?: number,
+) => chain.world.run(pass(chain, text, { store, forMs }));
+
+/** Runs `act` once, at the first request that is `asked`. */
+function once(world: FakeWorld, asked: Asked, act: () => void | Promise<void>): void {
+  world.before = async (now) => {
+    if (now !== asked) return;
+    world.before = () => {};
+    await act();
+  };
 }
 
-/** `text`, and nothing else, is published. */
-function expectPublished(chain: FakePublisherChain, text: Uint8Array = CHARTER): void {
-  const texts = chain.texts();
-  expect(texts).toHaveLength(1);
-  expect(Buffer.compare(texts[0]!, text)).toBe(0);
-}
-
-let lines: string[];
-beforeEach(() => {
-  lines = [];
-  vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
-});
-afterEach(() => {
-  // No text of a node in a log line, whatever the test.
-  expect(lines.join("\n")).not.toContain(NODE_WORDS);
-  vi.restoreAllMocks();
-});
+const { lines } = watchLog();
 
 describe("the parts of a text", () => {
   test("8,192 bytes each, in order, the rest last", () => {
-    expect(partsOfText(textOfLength(1)).map((part) => part.length)).toEqual([1]);
-    expect(partsOfText(textOfLength(8_192)).map((part) => part.length)).toEqual([8_192]);
-    expect(partsOfText(TWO_PARTS).map((part) => part.length)).toEqual([8_192, 1]);
-    expect(partsOfText(CHARTER).map((part) => part.length)).toEqual([
-      ...Array<number>(10).fill(8_192),
-      1_580,
-    ]);
+    const sizes = (length: number) => partsOfText(textOfLength(length)).map((part) => part.length);
+    expect(sizes(1)).toEqual([1]);
+    expect(sizes(8_192)).toEqual([8_192]);
+    expect(sizes(8_193)).toEqual([8_192, 1]);
+    expect(sizes(83_500)).toEqual([...Array<number>(10).fill(8_192), 1_580]);
     expect(Buffer.concat(partsOfText(CHARTER)).equals(CHARTER)).toBe(true);
   });
 
   test("a text the contract cannot hold is refused before anything is asked", async () => {
     expect(partsOfText(textOfLength(131_072))).toHaveLength(16);
     for (const length of [0, 131_073]) {
-      const chain = new FakePublisherChain();
+      const chain = new FakeWorld().server();
       expect(() => partsOfText(textOfLength(length))).toThrow("1 to 131072 bytes");
-      await expect(pass(chain, new FakeProgressStore(), textOfLength(length))).rejects.toThrow(
+      await expect(onePass(chain, undefined, textOfLength(length))).rejects.toThrow(
         "1 to 131072 bytes",
       );
-      expect(chain.calls).toEqual([]);
+      expect(chain.world.asked).toEqual([]);
     }
   });
 
@@ -129,473 +115,434 @@ describe("the parts of a text", () => {
 
 describe("what is sent", () => {
   test("8,192 bytes: one publish", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
     const text = textOfLength(8_192);
-    expect(await pass(chain, store, text)).toEqual({
+    expect(await onePass(world.server(), store, text)).toEqual({
       status: "published",
       fingerprint: keccak256(text),
       sent: 1,
     });
-    expect(inShort(chain.sent, text)).toEqual(["publish"]);
-    expect(store.lastSend?.gives).toEqual({ attempt: 1, staged: 0, of: 1 });
-    expectPublished(chain, text);
+    expect(inShort(world.mined, text)).toEqual(["publish"]);
+    // No draft was asked about, and there is no point between nothing and published.
+    expect(world.asked).not.toContain("stagedFingerprint");
+    expect(store.told).toEqual([]);
+    expectPublished(world, text);
   });
 
   test("8,193 bytes: two parts and a seal", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    expect(await pass(chain, store, TWO_PARTS)).toMatchObject({ status: "published", sent: 3 });
-    expect(inShort(chain.sent, TWO_PARTS)).toEqual(["1:1", "1:2", "1:seal"]);
-    expect(store.at).toEqual({ attempt: 1, staged: 2, of: 3 });
-    expectPublished(chain, TWO_PARTS);
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    const text = textOfLength(8_193);
+    expect(await onePass(world.server(), store, text)).toMatchObject({
+      status: "published",
+      sent: 3,
+    });
+    expect(inShort(world.mined, text)).toEqual(["1:1", "1:2", "1:seal"]);
+    expect(store.told).toEqual([1, 2].map((staged) => ({ attempt: 1, staged, of: 3 })));
+    expectPublished(world, text);
   });
 
-  test("83,500 bytes: 11 parts in order and a seal", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    expect(await pass(chain, store)).toEqual({
+  test("83,500 bytes: 11 parts in order and a seal, each hash kept before its send", async () => {
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    expect(await onePass(world.server(), store)).toEqual({
       status: "published",
       fingerprint: CHARTER_ID,
       sent: 12,
     });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-    expect(store.counted).toBe(12);
-    // The seal's own point repeats the full count.
-    expect(store.lastSend?.gives).toEqual({ attempt: 1, staged: 11, of: 12 });
-    expectPublished(chain);
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    expect(world.mined.map(({ nonce }) => nonce)).toEqual(
+      Array.from({ length: 12 }, (_, i) => FIRST_NONCE + i),
+    );
+    expect(store.hashes).toEqual(world.mined.map(({ hash }) => hash));
+    expect(store.told).toEqual(Array.from({ length: 11 }, (_, i) => ({ ...START, staged: i + 1 })));
+    expectPublished(world, CHARTER);
   });
 
   test("every send carries the estimate as its gas, 100 gwei at most, and a tip of 5", async () => {
-    const chain = new FakePublisherChain();
-    chain.price = 1n;
-    await pass(chain, new FakeProgressStore());
-    expect(chain.sent).toHaveLength(12);
-    expect(PUBLISH_TIP_WEI).toBe(5n * GWEI);
-    for (const { gas, fees } of chain.sent) {
-      expect(gas).toBe(FAKE_GAS);
-      expect(fees).toEqual({ maxFeePerGas: 100n * GWEI, maxPriorityFeePerGas: 5n * GWEI });
-    }
+    const world = new FakeWorld();
+    world.price = 1n;
+    await onePass(world.server());
+    expect(world.offers).toEqual(
+      Array(12).fill({
+        gas: FAKE_GAS,
+        maxFeePerGas: 100n * GWEI,
+        maxPriorityFeePerGas: 5n * GWEI,
+      }),
+    );
   });
 
   test("a text already published, by us or by another address: nothing", async () => {
-    const chain = new FakePublisherChain();
-    await pass(chain, new FakeProgressStore());
+    const world = new FakeWorld();
+    await onePass(world.server());
     const published = { status: "published", fingerprint: CHARTER_ID, sent: 0 };
-    expect(await pass(chain, new FakeProgressStore())).toEqual(published);
-    expect(chain.sent).toHaveLength(12);
+    expect(await onePass(world.server())).toEqual(published);
+    expect(world.mined).toHaveLength(12);
 
-    const other = new FakePublisherChain();
+    const other = new FakeWorld();
     other.publishedByAnother(CHARTER);
-    expect(await pass(other, new FakeProgressStore())).toEqual(published);
-    expect(other.sent).toEqual([]);
+    await other.run(other.sleep(1));
+    expect(await onePass(other.server())).toEqual(published);
+    expect(other.mined).toEqual([]);
+  });
+
+  test("published by another address on the way: the rest is not sent", async () => {
+    const world = new FakeWorld();
+    const store = new FakeProgressStore();
+    const { beforeSend } = store;
+    const publishing = Object.assign(store, {
+      beforeSend: (hash: Hex) => {
+        if (store.hashes.length === 3) world.publishedByAnother(CHARTER);
+        return beforeSend(hash);
+      },
+    });
+    expect(await onePass(world.server(), publishing)).toMatchObject({
+      status: "published",
+      sent: 4,
+    });
+    expect(inShort(world.mined, CHARTER)).toEqual(["1:1", "1:2", "1:3", "1:4"]);
   });
 
   test("two calls at once for one text: 12 sends in all", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    const both = await Promise.all([pass(chain, store), pass(chain, store)]);
+    const world = new FakeWorld();
+    const chain = world.server();
+    const both = await world.run(Promise.all([pass(chain, CHARTER), pass(chain, CHARTER)]));
     expect(both).toEqual([
       { status: "published", fingerprint: CHARTER_ID, sent: 12 },
       { status: "published", fingerprint: CHARTER_ID, sent: 0 },
     ]);
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-  });
-
-  test("the second of two calls reads what is known once the first is done", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    // The first ends at its limit of time, with part 3 taken and not mined.
-    chain.minedAfterMs = 10_000;
-    const [first, second] = await Promise.all([
-      pass(chain, store, CHARTER, 25_000),
-      pass(chain, store),
-    ]);
-    expect(first).toEqual({
-      status: "pending",
-      why: "time",
-      at: { attempt: 1, staged: 2, of: 12 },
-    });
-    // Had it read before the lock, it would not know of the third send.
-    expect(second).toMatchObject({ status: "pending", why: "unmined" });
-    expect(inShort(chain.sent, CHARTER)).toEqual(["1:1", "1:2", "1:3"]);
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    // The second waited for the first, and then read the state once.
+    const alone = new FakeWorld();
+    await onePass(alone.server());
+    expect(world.asked.slice(0, alone.asked.length)).toEqual(alone.asked);
+    expect(world.asked).toHaveLength(alone.asked.length + 4);
   });
 });
 
-describe("a pass that stopped", () => {
-  test("after part 4: parts 5 to 11 and the seal, and nothing else", async () => {
-    const chain = new FakePublisherChain();
-    const store = new FakeProgressStore(4);
-    const at = { attempt: 1, staged: 4, of: 12 };
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "sends", at });
-    expect(store.at).toEqual(at);
-    store.limit = 12;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 8 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-    expectPublished(chain);
-  });
-
-  test("with nothing kept at all: the chain says where the work stands", async () => {
-    const chain = new FakePublisherChain();
-    await pass(chain, new FakeProgressStore(4));
-    expect(await pass(chain, new FakeProgressStore())).toMatchObject({ sent: 8 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-    expectPublished(chain);
-  });
-
-  /**
-   * The pass stopped at each of its calls of the chain in turn, and at each send once more with
-   * the node keeping the transaction and only its answer lost. Then passes, with what the store
-   * kept, until the text is published. Gives the sends of each case.
-   */
-  async function* everyStop(text: Uint8Array, setup: Partial<FakePublisherChain> = {}) {
-    const newChain = () => Object.assign(new FakePublisherChain(), setup);
-    const whole = newChain();
-    await pass(whole, new FakeProgressStore(), text);
-    const stops = whole.calls.flatMap((name, i) =>
-      (name === "send" ? [false, true] : [false]).map((taken) => ({ name, at: i + 1, taken })),
-    );
-    for (const { name, at, taken } of stops) {
-      const [chain, store] = [newChain(), new FakeProgressStore()];
-      chain.fail = { at, taken };
-      expect(await pass(chain, store, text)).toMatchObject({ status: "pending", why: "chain" });
-      expect(chain.calls).toHaveLength(at);
-      for (let passes = 1; (await pass(chain, store, text)).status !== "published"; passes++)
-        if (passes === 10) throw new Error(`stopped at call ${at}, never published`);
-      expectPublished(chain, text);
-      const which = `stopped at call ${at}, ${name}${taken ? ", its answer lost" : ""}`;
-      yield { which, name, sends: inShort(chain.sent, text) };
-    }
-  }
-
-  test("at any call of the chain, in turn: published word for word, no send paid twice", async () => {
-    const stops: Record<string, number> = {};
-    for await (const { which, name, sends } of everyStop(CHARTER)) {
-      expect(sends, which).toEqual(sendsOf(1, 11));
-      stops[name] = (stops[name] ?? 0) + 1;
-    }
-    expect(stops).toEqual({
-      isPublished: 2,
-      hasUnminedSends: 1,
-      stagedFingerprint: 12,
-      gasPrice: 12,
-      estimate: 12,
-      send: 24,
-      outcome: 12,
-    });
-  });
-
-  test("the same while calls take time and a transaction is mined later: no part paid twice", async () => {
-    // The closing send is left out: a seal mined between the first read of a pass and the next one
-    // is sent again. It changes nothing on chain, and costs its gas.
-    const text = textOfLength(20_000);
-    for await (const { which, sends } of everyStop(text, { callMs: 100, minedAfterMs: 250 }))
-      expect(
-        sends.filter((send) => send !== "1:seal"),
-        which,
-      ).toEqual(["1:1", "1:2", "1:3"]);
-  });
-});
-
-describe("a draft that no longer holds the text's beginning", () => {
+describe("where a pass goes on", () => {
   const parts = partsOfText(CHARTER);
-  const spoil = (chain: FakePublisherChain, attempt: number) =>
-    chain.stage(draftIdOf(CHARTER_ID, attempt), [...parts.slice(0, 4), parts[3]!]);
+  /** Part 4 twice in the draft of `attempt`. */
+  const spoil = (world: FakeWorld, attempt: number) =>
+    world.stage(draftIdOf(CHARTER_ID, attempt), [...parts.slice(0, 4), parts[3]!]);
 
-  test("part 4 twice: it is left, and attempt 2 publishes", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    spoil(chain, 1);
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 12 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(2, 11));
-    expect(store.at).toEqual({ attempt: 2, staged: 11, of: 12 });
-    expectPublished(chain);
+  test("after a stop at part 4: parts 5 to 11 and the seal, and nothing else", async () => {
+    const world = new FakeWorld();
+    const at = { attempt: 1, staged: 4, of: 12 };
+    const stopped = await onePass(world.server(), new FakeProgressStore(4));
+    expect(stopped).toEqual({ status: "pending", why: "sends", at });
+    // Another server, which was told nothing: the chain says where the text stands.
+    const store = new FakeProgressStore();
+    expect(await onePass(world.server(), store)).toMatchObject({ status: "published", sent: 8 });
+    expect(store.told[0]).toEqual(at);
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    expectPublished(world, CHARTER);
   });
 
-  test("with 4 parts seen mined in attempt 1: attempt 2, not a node that lags", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    spoil(chain, 1);
-    store.at = { attempt: 1, staged: 4, of: 12 };
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 12 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(2, 11));
-  });
-
-  test("a pass goes on in the attempt that is known", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.stage(draftIdOf(CHARTER_ID, 3), parts.slice(0, 2));
-    store.at = { attempt: 3, staged: 2, of: 12 };
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 10 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(3, 11, 3));
+  test("a draft with part 4 twice: it is left, and attempt 2 publishes", async () => {
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    spoil(world, 1);
+    expect(await onePass(world.server(), store)).toMatchObject({ status: "published", sent: 12 });
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(2, 11));
+    expect(store.told.slice(0, 2)).toEqual([
+      { attempt: 2, staged: 0, of: 12 },
+      { attempt: 2, staged: 1, of: 12 },
+    ]);
+    expectPublished(world, CHARTER);
   });
 
   test("ten spoiled drafts: nothing more is sent", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    for (let attempt = 1; attempt <= 10; attempt++) spoil(chain, attempt);
-    expect(await pass(chain, store)).toEqual({
+    const world = new FakeWorld();
+    for (let attempt = 1; attempt <= 10; attempt++) spoil(world, attempt);
+    expect(await onePass(world.server())).toEqual({
       status: "pending",
       why: "attempts",
       at: { attempt: 10, staged: 0, of: 12 },
     });
-    expect(chain.sent).toEqual([]);
+    expect(world.offers).toEqual([]);
   });
 
   test("the whole text and one part more is never sealed", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.stage(draftIdOf(CHARTER_ID, 1), [...parts, parts[10]!]);
-    store.at = { attempt: 1, staged: 11, of: 12 };
-    await pass(chain, store);
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(2, 11));
-    expectPublished(chain);
-  });
-});
-
-describe("a node that answers from behind", () => {
-  test("after every part and before the seal: no part twice, the same attempt", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.behindMs = 2_500;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 12 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-    expect(store.at?.attempt).toBe(1);
-    // Read again after each of the 12 sends, three times, one second apart.
-    expect(chain.nowMs).toBe(new FakePublisherChain().nowMs + 12 * 3_000);
-    expectPublished(chain);
-  });
-
-  test("a lag that lasts: node_behind after five more reads, and nothing sent on it", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.behindMs = 60_000;
-    const at = { attempt: 1, staged: 1, of: 12 };
-    const reads = () => chain.calls.filter((name) => name === "stagedFingerprint").length;
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "node_behind", at });
-    expect(reads()).toBe(1 + 6);
-    // The next pass knows the part was mined, so the draft that reads empty is not started again.
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "node_behind", at });
-    expect(reads()).toBe(1 + 6 + 6);
-    expect(inShort(chain.sent, CHARTER)).toEqual(["1:1"]);
-
-    chain.behindMs = 0;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 11 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-  });
-
-  test("after a publish: isPublished is read again the same way", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    const text = textOfLength(900);
-    chain.behindMs = 2_500;
-    expect(await pass(chain, store, text)).toMatchObject({ status: "published", sent: 1 });
-
-    const slow = new FakePublisherChain();
-    slow.behindMs = 60_000;
-    expect(await pass(slow, new FakeProgressStore(), text)).toEqual({
-      status: "pending",
-      why: "node_behind",
-      at: { attempt: 1, staged: 0, of: 1 },
-    });
-    expect(slow.calls.filter((name) => name === "isPublished")).toHaveLength(1 + 6);
-    expect(inShort(slow.sent, text)).toEqual(["publish"]);
-  });
-});
-
-describe("the last send of an earlier pass", () => {
-  /** A pass that stops with part 5 taken by the node and its outcome not read. */
-  async function stoppedOnPart5(next?: FakePublisherChain["next"]) {
-    const chain = new FakePublisherChain();
-    chain.minedAfterMs = 1;
-    const store = new FakeProgressStore(5);
-    const { beforeSend } = store;
-    const stopping = Object.assign(store, {
-      beforeSend: () => {
-        if (store.at?.staged === 4) {
-          chain.next = next;
-          chain.fail = { on: "outcome" };
-        }
-        return beforeSend();
-      },
-    });
-    expect(await pass(chain, stopping)).toMatchObject({ status: "pending", why: "chain" });
-    Object.assign(store, { beforeSend: () => true });
-    expect(store.at).toEqual({ attempt: 1, staged: 4, of: 12 });
-    expect(store.lastSend?.gives).toEqual({ attempt: 1, staged: 5, of: 12 });
-    return { chain, store };
-  }
-
-  test("mined, while the draft reads one part short: that part is not sent again", async () => {
-    const { chain, store } = await stoppedOnPart5();
-    await chain.sleep(1_000);
-    chain.behindMs = 2_500;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 7 });
-    expect(inShort(chain.sent, CHARTER)).toEqual(sendsOf(1, 11));
-  });
-
-  test("mined: the point it gives is kept before anything else is sent", async () => {
-    const { chain, store } = await stoppedOnPart5();
-    await chain.sleep(1_000);
-    chain.price = 101n * GWEI;
-    const at = { attempt: 1, staged: 5, of: 12 };
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "gas_price", at });
-    expect(store.at).toEqual(at);
-  });
-
-  test("lost: held for 120 seconds, then the pass goes on from the chain", async () => {
-    const { chain, store } = await stoppedOnPart5("lost");
-    const at = { attempt: 1, staged: 4, of: 12 };
-    const sentAtMs = store.lastSend!.sentAtMs;
-    for (const after of [30_000, 119_999]) {
-      chain.nowMs = sentAtMs + after;
-      expect(await pass(chain, store)).toEqual({ status: "pending", why: "unmined", at });
-    }
-    expect(chain.sent).toHaveLength(5);
-    chain.nowMs = sentAtMs + 121_000;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 8 });
-    // The node lost the first part 5, so the chain holds one.
-    expect(inShort(chain.sent, CHARTER)).toEqual([
-      ...sendsOf(1, 5).slice(0, 5),
-      ...sendsOf(1, 11, 5),
-    ]);
-    expectPublished(chain);
-  });
-
-  test("not mined and still held by the node: it holds everything, however old", async () => {
-    const { chain, store } = await stoppedOnPart5("stuck");
-    for (const after of [30_000, 121_000, 86_400_000]) {
-      chain.nowMs = store.lastSend!.sentAtMs + after;
-      expect(await pass(chain, store)).toMatchObject({ status: "pending", why: "unmined" });
-    }
-    expect(chain.sent).toHaveLength(5);
-  });
-
-  test("refused when it was mined: the pass goes on from the chain", async () => {
-    const { chain, store } = await stoppedOnPart5("out of gas");
-    await chain.sleep(1_000);
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 8 });
-    expectPublished(chain);
+    const world = new FakeWorld();
+    world.stage(draftIdOf(CHARTER_ID, 1), [...parts, parts[10]!]);
+    await onePass(world.server());
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(2, 11));
+    expectPublished(world, CHARTER);
   });
 });
 
 describe("why nothing more is sent", () => {
-  const start = { attempt: 1, staged: 0, of: 12 };
-
   test.each([
-    "isPublished",
-    "stagedFingerprint",
-    "hasUnminedSends",
-    "gasPrice",
-    "estimate",
-    "send",
-    "outcome",
-  ] as const)("%s throws: chain, and the pass ends there", async (name) => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.fail = { on: name };
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "chain", at: start });
-    expect(chain.calls.at(-1)).toBe(name);
-    expect(chain.sent).toHaveLength(name === "outcome" ? 1 : 0);
-    expect(lines).toEqual([]);
+    ["blockNumber", "stateOf"],
+    ["isPublished", "stateOf"],
+    ["nonceAt", "stateOf"],
+    ["stagedFingerprint", "stateOf"],
+    ["gasPrice", "gasPrice"],
+    ["estimate", "estimate"],
+    ["pendingNonce", "send"],
+    ["broadcast", "send"],
+    ["receipt", "outcome"],
+  ] as const)("the node fails at %s: chain, and one line names %s", async (asked, call) => {
+    const world = new FakeWorld();
+    const stopAt = vi.fn(fail);
+    once(world, asked, stopAt);
+    expect(await onePass(world.server())).toEqual({ status: "pending", why: "chain", at: START });
+    expect(stopAt).toHaveBeenCalledOnce();
+    // Nothing is asked after it, but for the reads made at the same time.
+    const after = world.asked.slice(world.asked.indexOf(asked) + 1);
+    expect(after.filter((one) => !["nonceAt", "stagedFingerprint"].includes(one))).toEqual([]);
+    expect(world.mined).toHaveLength(asked === "receipt" ? 1 : 0);
+    expect(lines()).toEqual([
+      {
+        opslog: "record_text_chain_call_failed",
+        at: expect.any(String),
+        level: "warn",
+        fingerprint: CHARTER_ID,
+        call,
+        errorName: "Error",
+      },
+    ]);
   });
 
-  test("a last send that cannot be asked about: chain, and the rest is not asked", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    store.lastSend = { hash: pad("0x5"), sentAtMs: chain.nowMs, gives: { ...start, staged: 1 } };
-    chain.fail = { on: "outcome" };
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "chain", at: start });
-    expect(chain.calls).toEqual(["isPublished", "outcome"]);
+  test("a node that does not have the block yet, once, in the middle: the next pass goes on", async () => {
+    const world = new FakeWorld({ lags: [0, 60_000] });
+    // Of the state after part 5, one value is asked of a node that is behind.
+    let states = 0;
+    world.pick = (asked) => (asked === "nonceAt" && ++states === 6 ? 1 : 0);
+    const [chain, store] = [world.server(), new FakeProgressStore()];
+    const at = { attempt: 1, staged: 4, of: 12 };
+    expect(await onePass(chain, store)).toEqual({ status: "pending", why: "chain", at });
+    expect(lines()).toMatchObject([{ call: "stateOf" }]);
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11).slice(0, 5));
+
+    expect(await onePass(chain, store)).toMatchObject({ status: "published", sent: 7 });
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    expect(new Set(store.hashes).size).toBe(12);
+    expectPublished(world, CHARTER);
   });
 
-  test("a transaction of the sending key not mined yet, whatever it is for: unmined", async () => {
+  test("the caller's ceiling is reached: signed, never sent, and the nonce stays free", async () => {
+    const world = new FakeWorld();
+    const store = new FakeProgressStore(0);
+    const chain = world.server();
+    expect(await onePass(chain, store)).toEqual({ status: "pending", why: "sends", at: START });
+    expect(world.asked).not.toContain("broadcast");
+    store.limit = 12;
+    expect(await onePass(chain, store)).toMatchObject({ status: "published", sent: 12 });
+    expect(world.mined[0]!.nonce).toBe(FIRST_NONCE);
+  });
+
+  test("a fault of the caller's own table: nothing leaves", async () => {
+    const world = new FakeWorld();
+    class TableError extends Error {
+      override name = "TableError";
+    }
+    const store = Object.assign(new FakeProgressStore(), {
+      beforeSend: () => {
+        throw new TableError(NODE_WORDS);
+      },
+    });
+    expect(await onePass(world.server(), store)).toMatchObject({ why: "chain" });
+    expect(world.asked).not.toContain("broadcast");
+    expect(lines()).toMatchObject([{ call: "send", errorName: "TableError" }]);
+  });
+
+  test("another send of the key between the state and each of ours: the pass reads again and goes on", async () => {
+    const world = new FakeWorld();
+    const chain = world.server();
+    let estimates = 0;
+    world.before = async (asked) => {
+      if (asked === "estimate" && estimates++ % 2 === 0) await chain.otherSend();
+    };
+    expect(await onePass(chain)).toMatchObject({ status: "published", sent: 12 });
+    const ours = sendsOf(1, 11);
+    expect(inShort(world.mined, CHARTER)).toEqual(ours.flatMap((send) => ["other", send]));
+  });
+
+  test("a transaction of the key that stays unmined: unmined, and nothing is signed", async () => {
     for (const text of [CHARTER, textOfLength(900)]) {
-      const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-      chain.next = "stuck";
-      await chain.send({ fn: "publish", args: ["0x01"] }, FAKE_GAS, {
-        maxFeePerGas: 1n,
-        maxPriorityFeePerGas: 1n,
+      const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+      const chain = world.server();
+      world.next = "stuck";
+      await world.run(chain.otherSend());
+      const from = world.nowMs;
+      expect(await onePass(chain, store, text)).toMatchObject({
+        status: "pending",
+        why: "unmined",
       });
-      expect(await pass(chain, store, text)).toMatchObject({ status: "pending", why: "unmined" });
-      expect(chain.sent).toHaveLength(1);
-      expect(store.counted).toBe(0);
+      // Tried once, then five times more, one second apart.
+      expect(world.asked.filter((asked) => asked === "pendingNonce")).toHaveLength(1 + 6);
+      expect(world.nowMs - from).toBeGreaterThanOrEqual(5_000);
+      expect(world.nowMs - from).toBeLessThan(6_000);
+      expect(store.hashes).toEqual([]);
+      expect(world.mined).toEqual([]);
     }
   });
 
   test("a price of 101 gwei: nothing is sent, and at 100 it is", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.price = 101n * GWEI;
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "gas_price", at: start });
-    chain.price = PUBLISH_MAX_GAS_PRICE_WEI + 1n;
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "gas_price", at: start });
-    expect(chain.sent).toEqual([]);
-    expect(store.counted).toBe(0);
-    chain.price = 100n * GWEI;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 12 });
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    const chain = world.server();
+    for (const price of [101n * GWEI, PUBLISH_MAX_GAS_PRICE_WEI + 1n]) {
+      world.price = price;
+      expect(await onePass(chain, store)).toEqual({
+        status: "pending",
+        why: "gas_price",
+        at: START,
+      });
+    }
+    expect(store.hashes).toEqual([]);
+    world.price = 100n * GWEI;
+    expect(await onePass(chain, store)).toMatchObject({ status: "published", sent: 12 });
   });
 
   test("a price that jumps on the way: the pass waits where it is", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    const { onProgress } = store;
-    Object.assign(store, {
-      onProgress: (at: Parameters<typeof onProgress>[0]) => {
-        onProgress(at);
-        if (at.staged === 3) chain.price = 101n * GWEI;
+    const world = new FakeWorld();
+    const chain = world.server();
+    const store = Object.assign(new FakeProgressStore(), {
+      onProgress: ({ staged }: { staged: number }) => {
+        if (staged === 3) world.price = 101n * GWEI;
       },
     });
     const at = { attempt: 1, staged: 3, of: 12 };
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "gas_price", at });
-    chain.price = 20n * GWEI;
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 9 });
+    expect(await onePass(chain, store)).toEqual({ status: "pending", why: "gas_price", at });
+    world.price = 20n * GWEI;
+    expect(await onePass(chain)).toMatchObject({ status: "published", sent: 9 });
   });
 
-  test("a call that would revert, three times: reverted, and no send is counted", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
+  test("a call that would revert: reverted, and no send is counted", async () => {
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    const chain = world.server();
     vi.spyOn(chain, "estimate").mockResolvedValue(null);
-    for (let i = 0; i < 3; i++)
-      expect(await pass(chain, store)).toEqual({ status: "pending", why: "reverted", at: start });
-    expect(store.counted).toBe(0);
-    expect(chain.sent).toEqual([]);
+    expect(await onePass(chain, store)).toEqual({ status: "pending", why: "reverted", at: START });
+    expect(store.hashes).toEqual([]);
+  });
+
+  test("the estimate is asked at the block the state was read at", async () => {
+    const world = new FakeWorld();
+    const chain = world.server();
+    const blocks: bigint[] = [];
+    const { stateOf, estimate } = chain;
+    vi.spyOn(chain, "stateOf").mockImplementation(async (...args) => {
+      const state = await stateOf.apply(chain, args);
+      blocks.push(state.block);
+      return state;
+    });
+    vi.spyOn(chain, "estimate").mockImplementation((call, block) => {
+      expect(block).toBe(blocks.at(-1));
+      return estimate.call(chain, call, block);
+    });
+    await onePass(chain);
+    expect(blocks).toHaveLength(13);
+    expect(new Set(blocks).size).toBe(13);
   });
 
   test("a send refused when it is mined: reverted, with one line that names it", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    chain.next = "out of gas";
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "reverted", at: start });
-    expect(chain.sent).toHaveLength(1);
-    expect(store.at).toBeNull();
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    const chain = world.server();
+    world.next = "out of gas";
+    expect(await onePass(chain, store)).toEqual({ status: "pending", why: "reverted", at: START });
+    expect(lines()).toEqual([
       {
         opslog: "record_text_send_reverted",
         at: expect.any(String),
         level: "error",
         fingerprint: CHARTER_ID,
-        txHash: store.lastSend!.hash,
+        txHash: store.hashes[0],
       },
     ]);
-  });
-
-  test("the caller's ceiling is reached: sends", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore(0)];
-    expect(await pass(chain, store)).toEqual({ status: "pending", why: "sends", at: start });
-    expect(chain.sent).toEqual([]);
+    expect(await onePass(chain, store)).toMatchObject({ status: "published", sent: 12 });
+    expect(inShort(world.mined, CHARTER)).toEqual(["1:1!", ...sendsOf(1, 11)]);
   });
 
   test("the time is up after part 2, or while part 3 is not mined yet", async () => {
-    const at = { attempt: 1, staged: 2, of: 12 };
     for (const [forMs, sent] of [
       [20_000, 2],
       [25_000, 3],
     ] as const) {
-      const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-      chain.minedAfterMs = 10_000;
-      expect(await pass(chain, store, CHARTER, forMs)).toEqual({
+      const [world, store] = [new FakeWorld({ blockMs: 10_000 }), new FakeProgressStore()];
+      expect(await onePass(world.server(), store, CHARTER, forMs)).toEqual({
         status: "pending",
         why: "time",
-        at,
+        at: { attempt: 1, staged: 2, of: 12 },
       });
-      expect(chain.sent).toHaveLength(sent);
-      expect(store.at).toEqual(at);
-      expect(store.lastSend?.gives.staged).toBe(sent);
+      expect(store.hashes).toHaveLength(sent);
     }
   });
+});
 
-  test("a fault of the caller's own is thrown on, and frees the text for the next call", async () => {
-    const [chain, store] = [new FakePublisherChain(), new FakeProgressStore()];
-    const broken = Object.assign(new FakeProgressStore(), {
-      onSent: () => {
-        throw new Error("the table is locked");
+describe("a state older than the last send of the pass", () => {
+  /** The state comes from a node that is `lagMs` behind, everything else from one that is not. */
+  const withState = (lagMs: number) =>
+    new FakeWorld({
+      lags: [0, lagMs],
+      pick: (asked) =>
+        ["blockNumber", "isPublished", "nonceAt", "stagedFingerprint"].includes(asked) ? 1 : 0,
+    });
+
+  test("it is read again until it is newer: no part twice, no seal twice", async () => {
+    const world = withState(2_500);
+    const from = world.nowMs;
+    expect(await onePass(world.server())).toMatchObject({ status: "published", sent: 12 });
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    // Three more reads after each of the 12 sends.
+    expect(Math.floor((world.nowMs - from) / 1_000)).toBe(12 * 3);
+    expectPublished(world, CHARTER);
+  });
+
+  test("a lag that lasts: node_behind after five more reads", async () => {
+    const world = withState(60_000);
+    expect(await onePass(world.server())).toEqual({
+      status: "pending",
+      why: "node_behind",
+      at: START,
+    });
+    expect(world.asked.filter((asked) => asked === "blockNumber")).toHaveLength(1 + 6);
+    // A next pass reads the old state too. The key's next nonce says so, on this server and on
+    // another, and the part is not sent again.
+    for (const chain of [world.server(), world.server()])
+      expect(await onePass(chain)).toMatchObject({ status: "pending", why: "unmined" });
+    expect(inShort(world.mined, CHARTER)).toEqual(["1:1"]);
+  });
+});
+
+describe("a transaction the node forgot", () => {
+  /** Part 2 is taken, then forgotten: the pass waits for it until its time is up. */
+  async function forgotten() {
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    const chain = world.server();
+    const { beforeSend } = store;
+    const losing = Object.assign(store, {
+      beforeSend: (hash: Hex) => {
+        if (store.hashes.length === 1) world.next = "lost";
+        return beforeSend(hash);
       },
     });
-    await expect(pass(chain, broken)).rejects.toThrow("the table is locked");
-    expect(chain.sent).toHaveLength(1);
-    expect(await pass(chain, store)).toMatchObject({ status: "published", sent: 11 });
+    expect(await onePass(chain, losing, CHARTER, 20_000)).toMatchObject({
+      why: "time",
+      at: { staged: 1 },
+    });
+    Object.assign(store, { beforeSend });
+    return { world, store, chain };
+  }
+
+  test("its nonce is held for the minute the send lock believes it, then used again", async () => {
+    const { world, store, chain } = await forgotten();
+    expect(await onePass(chain, store)).toMatchObject({ why: "unmined" });
+    await world.run(world.sleep(40_000));
+    expect(await onePass(chain, store)).toMatchObject({ status: "published", sent: 11 });
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    // The same call, nonce and costs: the same transaction, so the same hash, told twice.
+    expect(store.hashes[2]).toBe(store.hashes[1]);
+    expect(new Set(store.hashes).size).toBe(12);
+  });
+
+  test("a send of the platform waits behind it: the part fills the hole, and both are mined", async () => {
+    const { world, store, chain } = await forgotten();
+    await world.run(chain.otherSend());
+    await world.run(world.sleep(30_000));
+    // The other send renewed the lock's belief.
+    expect(await onePass(chain, store)).toMatchObject({ why: "unmined" });
+    await world.run(world.sleep(30_000));
+    expect(await onePass(chain, store)).toMatchObject({ status: "published" });
+    expect(inShort(world.mined, CHARTER)).toEqual(["1:1", "1:2", "other", ...sendsOf(1, 11, 3)]);
   });
 });
 
@@ -698,98 +645,200 @@ describe("the chain production runs on", () => {
     });
   });
 
-  test.each([
-    ["a node that fills transactions with fees of its own", fillLikeArc],
-    ["a node that does not", fillUnavailable],
-  ])("a send, on %s: the call, its gas and our two fees", async (_, node) => {
-    const target = node({ pendingNonce: 7 });
-    const { chain } = on(target);
-    const hash = await chain.send(PUBLISH, 757_693n, FEES);
-    expect(target.raw).toHaveLength(1);
-    expect(hash).toBe(keccak256(target.raw[0]!));
-    const { to, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce, value } = parseTransaction(
-      target.raw[0]!,
-    );
-    expect({ to, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce, value }).toEqual({
-      to: RECORD.toLowerCase(),
-      data: encodeFunctionData({
-        abi: treasuryRecordAbi,
-        functionName: "publish",
-        args: [PUBLISH.args[0] as Hex],
-      }),
-      gas: 757_693n,
-      ...FEES,
-      nonce: 7,
-      value: undefined,
+  describe("a send", () => {
+    const leaving = () => vi.fn((_hash: Hex) => true);
+
+    test.each([
+      ["a node that fills transactions with fees of its own", fillLikeArc],
+      ["a node that does not", fillUnavailable],
+    ])("on %s: the call, its nonce, its gas and our two fees", async (_, node) => {
+      const target = node({ pendingNonce: 7, lockKey: LOCAL_TEST_ACCOUNT.address });
+      const { chain } = on(target);
+      const leaves = leaving();
+      const sent = await chain.send(PUBLISH, { nonce: 7, gas: 757_693n, ...FEES, leaves });
+      expect(target.raw).toHaveLength(1);
+      const hash = keccak256(target.raw[0]!);
+      expect(sent).toEqual({ status: "sent", hash });
+      expect(leaves.mock.calls).toEqual([[hash]]);
+      const { to, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce, value } = parseTransaction(
+        target.raw[0]!,
+      );
+      expect({ to, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce, value }).toEqual({
+        to: RECORD.toLowerCase(),
+        data: encodeFunctionData({
+          abi: treasuryRecordAbi,
+          functionName: "publish",
+          args: [PUBLISH.args[0] as Hex],
+        }),
+        gas: 757_693n,
+        ...FEES,
+        nonce: 7,
+        value: undefined,
+      });
+      // In the send lock: the nonce and the send, one read each, and nothing else.
+      expect(target.requests.filter(({ locked }) => locked).map(({ method }) => method)).toEqual([
+        "eth_getTransactionCount",
+        "eth_sendRawTransaction",
+      ]);
+    });
+
+    test("another nonce than the key's next, higher or lower: moved, and nothing is signed", async () => {
+      const target = fillLikeArc({ pendingNonce: 7 });
+      const { chain } = on(target);
+      const leaves = leaving();
+      for (const nonce of [6, 8])
+        expect(await chain.send(PUBLISH, { nonce, gas: 1n, ...FEES, leaves })).toEqual({
+          status: "moved",
+        });
+      expect(leaves).not.toHaveBeenCalled();
+      expect(target.raw).toEqual([]);
+    });
+
+    test("the next nonce counts the sends of this server the node has not seen yet", async () => {
+      const target = fillLikeArc({ pendingNonce: 7 });
+      const { arc, chain } = on(target);
+      const leaves = leaving();
+      await arc.sendNativeAsPlatform(OTHER, 1n);
+      expect(await chain.send(PUBLISH, { nonce: 7, gas: 1n, ...FEES, leaves })).toEqual({
+        status: "moved",
+      });
+      expect(await chain.send(PUBLISH, { nonce: 8, gas: 1n, ...FEES, leaves })).toMatchObject({
+        status: "sent",
+      });
+    });
+
+    test("leaves says no, or throws: nothing is sent, and the nonce stays free", async () => {
+      const target = fillLikeArc({ pendingNonce: 7 });
+      const { chain } = on(target);
+      const send = (leaves: () => boolean) =>
+        chain.send(PUBLISH, { nonce: 7, gas: 1n, ...FEES, leaves });
+      expect(await send(() => false)).toEqual({ status: "held" });
+      await expect(send(fail)).rejects.toThrow();
+      expect(target.raw).toEqual([]);
+      expect(await send(() => true)).toMatchObject({ status: "sent" });
     });
   });
 
   test("the estimate has 10 percent more, and none above the most one transaction may use", async () => {
     const estimated = (gas: bigint): Promise<bigint | null> =>
-      on(nodeWith("eth_estimateGas", { result: toHex(gas) })).chain.estimate(PUBLISH);
+      on(nodeWith("eth_estimateGas", { result: toHex(gas) })).chain.estimate(PUBLISH, 100n);
     expect(await estimated(1_000_000n)).toBe(1_100_000n);
     expect(await estimated(15_252_015n)).toBe(16_777_216n);
     expect(await estimated(15_252_016n)).toBeNull();
   });
 
-  test("the estimate names no fee, so the balance of the key does not shape it", async () => {
+  test("the estimate is asked at the block, and names no fee: the key's balance does not shape it", async () => {
     const node = nodeWith("eth_estimateGas", { result: "0x1" });
-    await on(node).chain.estimate(PUBLISH);
+    await on(node).chain.estimate(PUBLISH, 100n);
     expect(node.requests.map(({ method }) => method)).toEqual(["eth_estimateGas"]);
-    expect(Object.keys(node.requests[0]!.params[0] as object).sort()).toEqual([
-      "data",
-      "from",
-      "to",
-    ]);
+    const [request, block] = node.requests[0]!.params;
+    expect(Object.keys(request as object).sort()).toEqual(["data", "from", "to"]);
+    expect(block).toBe(toHex(100));
   });
 
   test("a call that would revert has no estimate; a node that fails is not one", async () => {
     const refused = encodeErrorResult({ abi: treasuryRecordAbi, errorName: "DraftSealed" });
     for (const answer of [nodeRevert(refused), nodeRevert()])
-      expect(await on(nodeWith("eth_estimateGas", answer)).chain.estimate(PUBLISH)).toBeNull();
+      expect(
+        await on(nodeWith("eth_estimateGas", answer)).chain.estimate(PUBLISH, 100n),
+      ).toBeNull();
     const throttled = { httpStatus: 429, body: "slow down" };
     await expect(
-      on(nodeWith("eth_estimateGas", throttled)).chain.estimate(PUBLISH),
+      on(nodeWith("eth_estimateGas", throttled)).chain.estimate(PUBLISH, 100n),
     ).rejects.toThrow();
   });
 
-  test("a draft's fingerprint is asked as the sending key, and only EmptyText means none", async () => {
-    const node = nodeWith("eth_call", { result: CHARTER_ID });
-    expect(await on(node).chain.stagedFingerprint(DRAFT)).toBe(CHARTER_ID);
-    expect(node.requests[0]!.params[0]).toMatchObject({
-      from: LOCAL_TEST_ACCOUNT.address,
-      to: RECORD,
-      data: encodeFunctionData({
-        abi: treasuryRecordAbi,
-        functionName: "publishStaged",
-        args: [DRAFT],
-      }),
+  describe("the state", () => {
+    const flag = (published: boolean) => encodeAbiParameters([{ type: "bool" }], [published]);
+    const [isPublished, publishStaged] = (["isPublished", "publishStaged"] as const).map((name) =>
+      toFunctionSelector(
+        name === "isPublished" ? "isPublished(bytes32)" : "publishStaged(bytes32)",
+      ),
+    );
+    /** A node at block 100, then 101 and so on, that answers the draft with `staged`. */
+    const nodeAt100 = (staged: NodeAnswer = { result: CHARTER_ID }) => {
+      let block = 100;
+      return fakeRpcNode({
+        answer: (method, params) => {
+          if (method === "eth_blockNumber") return { result: toHex(block++) };
+          if (method === "eth_getTransactionCount") return { result: "0x7" };
+          if (method !== "eth_call") return undefined;
+          const { data } = params[0] as { data: Hex };
+          return data.startsWith(isPublished!) ? { result: flag(false) } : staged;
+        },
+      });
+    };
+
+    test("everything is read at one block, the latest, asked anew each time", async () => {
+      const node = nodeAt100();
+      const { chain } = on(node);
+      const state = { published: false, nonce: 7, staged: CHARTER_ID };
+      expect(await chain.stateOf(CHARTER_ID, DRAFT)).toEqual({ block: 100n, ...state });
+      expect(await chain.stateOf(CHARTER_ID, DRAFT)).toEqual({ block: 101n, ...state });
+      const asked = node.requests.map(({ method, params }) => [method, params.at(-1)]);
+      for (const [i, block] of [toHex(100), toHex(101)].entries()) {
+        const [first, ...reads] = asked.slice(i * 4, i * 4 + 4);
+        expect(first![0]).toBe("eth_blockNumber");
+        expect(reads.sort()).toEqual([
+          ["eth_call", block],
+          ["eth_call", block],
+          ["eth_getTransactionCount", block],
+        ]);
+      }
     });
 
-    const revert = (errorName: "EmptyText" | "DraftSealed") =>
-      nodeRevert(encodeErrorResult({ abi: treasuryRecordAbi, errorName }));
-    const asked = (answer: NodeAnswer) =>
-      on(nodeWith("eth_call", answer)).chain.stagedFingerprint(DRAFT);
-    expect(await asked(revert("EmptyText"))).toBeNull();
-    for (const answer of [
-      revert("DraftSealed"),
-      nodeRevert(),
-      { error: { code: -32603, message: "internal error" } },
-      { httpStatus: 429, body: "slow down" },
-    ])
-      await expect(asked(answer)).rejects.toThrow();
-  });
+    test("the draft and the nonce are the sending key's", async () => {
+      const node = nodeAt100();
+      await on(node).chain.stateOf(CHARTER_ID, DRAFT);
+      const [address] = node.requests.find(
+        ({ method }) => method === "eth_getTransactionCount",
+      )!.params;
+      expect(address).toBe(LOCAL_TEST_ACCOUNT.address);
+      const calls = node.requests.filter(({ method }) => method === "eth_call");
+      const draft = calls
+        .map(({ params }) => params[0] as { data: Hex })
+        .find(({ data }) => data.startsWith(publishStaged!));
+      expect(draft).toMatchObject({
+        from: LOCAL_TEST_ACCOUNT.address,
+        to: RECORD,
+        data: `${publishStaged}${DRAFT.slice(2)}`,
+      });
+    });
 
-  test("the key has a send not mined yet when its pending count is above its latest", async () => {
-    const unmined = (pending: number, latest: number) =>
-      on(
-        nodeWith("eth_getTransactionCount", ([address, tag]) => {
-          expect(address).toBe(LOCAL_TEST_ACCOUNT.address);
-          return { result: toHex(tag === "pending" ? pending : latest) };
-        }),
-      ).chain.hasUnminedSends();
-    expect(await unmined(8, 7)).toBe(true);
-    expect(await unmined(7, 7)).toBe(false);
+    test("no draft asked for: none is read", async () => {
+      const node = nodeAt100();
+      expect(await on(node).chain.stateOf(CHARTER_ID, null)).toMatchObject({ staged: null });
+      expect(node.calls.filter((method) => method === "eth_call")).toHaveLength(1);
+    });
+
+    test("only EmptyText means no part; any other failure is one", async () => {
+      const revert = (errorName: "EmptyText" | "DraftSealed") =>
+        nodeRevert(encodeErrorResult({ abi: treasuryRecordAbi, errorName }));
+      const asked = (answer: NodeAnswer) => on(nodeAt100(answer)).chain.stateOf(CHARTER_ID, DRAFT);
+      expect(await asked(revert("EmptyText"))).toMatchObject({ staged: null });
+      for (const answer of [
+        revert("DraftSealed"),
+        nodeRevert(),
+        { error: { code: -32603, message: "internal error" } },
+        // What Arc's node says of a block it does not have.
+        { error: { code: -32014, message: "block not found" } },
+        { httpStatus: 429, body: "slow down" },
+      ])
+        await expect(asked(answer)).rejects.toThrow();
+    });
+
+    test("the line of a node that failed names the innermost class of viem's error", async () => {
+      const node = nodeAt100({ httpStatus: 429, body: NODE_WORDS });
+      const outcome = await publishText(on(node).chain, CHARTER, {
+        beforeSend: () => true,
+        onProgress: () => {},
+        until: Number.POSITIVE_INFINITY,
+        now: () => 0,
+        sleep: async () => {},
+      });
+      expect(outcome).toMatchObject({ status: "pending", why: "chain" });
+      expect(lines()).toMatchObject([{ call: "stateOf", errorName: "HttpRequestError" }]);
+    });
   });
 
   test("the price is the node's eth_gasPrice", async () => {

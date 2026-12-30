@@ -22,16 +22,23 @@ import { withKeyedLock } from "../payments/keyedMutex";
  * every send, and a published text can never be changed or removed.
  *
  * A text of one part is one `publish`. A longer one is staged part by part in a draft, then sealed
- * by `publishStaged`. A draft only grows: a part sent twice spoils it for good, and the text starts
- * again in the draft of the next attempt.
+ * by `publishStaged`. A draft only grows: one that is no beginning of the text is left for good,
+ * and the text starts again in the draft of the next attempt.
  *
- * `publishText` makes one pass and keeps nothing between two passes. The chain says where the work
- * stands: a draft's fingerprint shows how many of the text's parts it holds. What the caller kept
- * is only a floor: it tells a node that answers from behind from a part that was never mined. So a
- * pass can stop anywhere, and the next one goes on from there.
+ * THE RULE THAT CARRIES EVERYTHING: a send is signed with nonce `N` only when, at one block, the
+ * key had used exactly `N` nonces and the text stood as that send needs it. Only the sending key
+ * can change its own drafts, and its transactions run in the order of their nonces. So at that
+ * block every earlier transaction of the key has run, and nothing of the key can run between that
+ * block and our send. A part is then never added twice, and a seal never closes other words. Two
+ * transactions with one nonce cannot both be mined, so an answer that was lost, a node that is
+ * behind, a crash or a second server change nothing of that.
  *
- * The seal is sent only once the chain's own answer to it, asked as a call, is the fingerprint of
- * the whole text.
+ * It rests on three things. A mined block is never taken back: true on Arc by its design, and on a
+ * chain that can take one back this file would not be safe. The node answers at the block it is
+ * asked about, or fails. And only this code stages in these drafts with this key.
+ *
+ * So `publishText` keeps nothing between two passes and asks its caller for nothing it kept: after
+ * each send it reads the state again, and the state alone decides what comes next.
  */
 
 /** One of the three calls that publish a text, with the arguments of the contract's own function. */
@@ -40,23 +47,43 @@ export interface RecordCall {
   args: readonly unknown[];
 }
 
+/** What the chain held at ONE block, the node's latest: every value is read at `block`. */
+export interface RecordState {
+  block: bigint;
+  published: boolean;
+  /** The sending key's transaction count at `block`. */
+  nonce: number;
+  /** The fingerprint of the sending key's draft: what sealing it would publish. `null` when it
+   *  holds no part, or when no draft was asked for. */
+  staged: Hex | null;
+}
+
+export type RecordSend =
+  | { status: "sent"; hash: Hex }
+  /** The key's next nonce is not the one asked for: nothing signed. */
+  | { status: "moved" }
+  /** `leaves` said no: signed, never sent. */
+  | { status: "held" };
+
 /** What `publishText` asks of the chain. Any of these may throw: the node did not answer. */
 export interface PublisherChain {
-  isPublished(fingerprint: Hex): Promise<boolean>;
-  /** The fingerprint of the sending key's draft: what sealing it would publish. `null` when it
-   *  holds no part. */
-  stagedFingerprint(draft: Hex): Promise<Hex | null>;
-  /** Whether the node holds a transaction of the sending key that is not mined yet, whatever it is
-   *  for. */
-  hasUnminedSends(): Promise<boolean>;
+  stateOf(fingerprint: Hex, draft: Hex | null): Promise<RecordState>;
   gasPrice(): Promise<bigint>;
-  /** The gas limit to send the call with. `null` when the call would revert. */
-  estimate(call: RecordCall): Promise<bigint | null>;
+  /** The gas limit to send the call with, as things stood at `block`. `null` when the call would
+   *  revert. */
+  estimate(call: RecordCall, block: bigint): Promise<bigint | null>;
+  /** In the key's send lock: takes the next nonce, answers `moved` unless it is `nonce`, signs,
+   *  asks `leaves(hash)`, sends. */
   send(
     call: RecordCall,
-    gas: bigint,
-    fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint },
-  ): Promise<Hex>;
+    p: {
+      nonce: number;
+      gas: bigint;
+      maxFeePerGas: bigint;
+      maxPriorityFeePerGas: bigint;
+      leaves: (hash: Hex) => boolean;
+    },
+  ): Promise<RecordSend>;
   outcome(txHash: Hex): Promise<"success" | "reverted" | "absent">;
 }
 
@@ -75,24 +102,14 @@ export type PublishOutcome =
   | { status: "published"; fingerprint: Hex; sent: number }
   | { status: "pending"; why: PublishWait; at: PublishProgress };
 
-/** `staged`: parts seen mined in the draft of `attempt`, parts only: a short text has 0, and the
- *  `gives` of a seal repeats the full count. `of`: the sends the text needs, the seal included (1
- *  for a short text). */
+/** `staged`: parts the draft of `attempt` holds, parts only: a short text has 0. `of`: the sends
+ *  the text needs, the seal included (1 for a short text). */
 export interface PublishProgress {
   attempt: number;
   staged: number;
   of: number;
 }
 
-/** What the caller stored: `at`, the furthest point seen mined; `lastSend`, the last transaction
- *  sent and the point it gives once mined. */
-export interface PublishKnown {
-  at: PublishProgress | null;
-  lastSend: { hash: Hex; sentAtMs: number; gives: PublishProgress } | null;
-}
-
-/** How long a transaction the node does not know may still be mined. */
-export const PUBLISH_SEND_SETTLES_MS = 120_000;
 /** Above this gas price nothing is sent: 100 gwei. */
 export const PUBLISH_MAX_GAS_PRICE_WEI = 100_000_000_000n;
 /** The tip of every send: 5 gwei, always. A tool's own choice once paid 71. */
@@ -105,7 +122,7 @@ const MAX_PART_BYTES = 8_192;
 const MAX_PARTS = 16;
 /** The most gas one transaction may use on the chain. */
 const MAX_TX_GAS = 16_777_216n;
-/** A read that answers from behind is made again this many times, one second apart. */
+/** A state that cannot be used yet is read again this many times in a row, one second apart. */
 const READ_AGAIN_TIMES = 5;
 const ONE_SECOND_MS = 1_000;
 
@@ -138,32 +155,21 @@ class Stop extends Error {
   }
 }
 
-/** One question to the chain. Whatever it throws ends the pass, and its text goes nowhere. */
-async function ask<T>(question: () => Promise<T>): Promise<T> {
-  try {
-    return await question();
-  } catch {
-    throw new Stop("chain");
-  }
-}
-
 /**
- * One pass at publishing `bytes`. It ends `published`, or `pending` with the reason and the
- * furthest point it saw. The caller makes another pass later.
+ * One pass at publishing `bytes`. It ends `published`, or `pending` with the reason and the point
+ * the text stands at. The caller makes another pass later.
  *
- * One pass at a time per text: two orders of one company publish the same Charter, and would
- * otherwise write in one draft.
+ * One pass at a time per text in this process, so that two orders of one text do not race for one
+ * nonce. That spares sends that would be refused; what is right does not depend on it.
  */
 export async function publishText(
   chain: PublisherChain,
   bytes: Uint8Array,
   p: {
-    /** Read once, inside the lock. It covers every order of this text and this sending address. */
-    known: () => PublishKnown;
-    /** The caller counts the send in its table first. False: its ceiling is reached. */
-    beforeSend: () => boolean;
-    /** Stored as soon as `send` returns. */
-    onSent: (send: { hash: Hex; sentAtMs: number; gives: PublishProgress }) => void;
+    /** The caller stores the hash and counts the send, before the bytes leave. False: its ceiling
+     *  is reached, and they never do. */
+    beforeSend: (hash: Hex) => boolean;
+    /** For the order's view and the operator; never read back to decide a send. */
     onProgress: (at: PublishProgress) => void;
     until: number;
     now: () => number;
@@ -173,47 +179,51 @@ export async function publishText(
   const parts = partsOfText(bytes);
   const fingerprint = keccak256(bytes);
   return withKeyedLock(`record-text:${fingerprint}`, async () => {
-    const known = p.known();
-    const of = parts.length === 1 ? 1 : parts.length + 1;
-    let at: PublishProgress = known.at ?? { attempt: 1, staged: 0, of };
+    const short = parts.length === 1;
+    /** Which draft holds how many parts: worked out once, and not for a text already published. */
+    let beginnings: ReadonlyMap<Hex | null, number> | undefined;
+    let at: PublishProgress = { attempt: 1, staged: 0, of: short ? 1 : parts.length + 1 };
     let sent = 0;
+    /** The nonce of the last send of this pass that was mined. */
+    let minedNonce = -1;
+    /** In a row: states from before that send, and sends the key's next nonce did not allow. */
+    let behind = 0;
+    let moved = 0;
 
-    const reached = (point: PublishProgress) => {
-      at = point;
-      p.onProgress(point);
+    const reach = (attempt: number, staged: number) => {
+      if (attempt === at.attempt && staged === at.staged) return;
+      at = { ...at, attempt, staged };
+      p.onProgress(at);
     };
 
-    /** Reads until the answer is not behind what was seen mined. */
-    const caughtUp = async <T>(read: () => Promise<T>, behind: (answer: T) => boolean) => {
-      for (let again = 0; ; again++) {
-        const answer = await ask(read);
-        if (!behind(answer)) return answer;
-        if (again === READ_AGAIN_TIMES) throw new Stop("node_behind");
-        await p.sleep(ONE_SECOND_MS);
+    /** One question to the chain. Whatever it throws ends the pass; the line says which question
+     *  and what class of error, never its text. */
+    const ask = async <T>(name: keyof PublisherChain, question: () => Promise<T>): Promise<T> => {
+      try {
+        return await question();
+      } catch (err) {
+        opsLog("record_text_chain_call_failed", {
+          level: "warn",
+          fingerprint,
+          call: name,
+          errorName: classOf(err),
+        });
+        throw new Stop("chain");
       }
     };
 
-    /** Sends one call and waits until it is mined. `gives`: the point it gives. */
-    const send = async (call: RecordCall, gives: PublishProgress) => {
-      if (p.now() >= p.until) throw new Stop("time");
-      if ((await ask(() => chain.gasPrice())) > PUBLISH_MAX_GAS_PRICE_WEI)
-        throw new Stop("gas_price");
-      const gas = await ask(() => chain.estimate(call));
-      if (gas === null) throw new Stop("reverted");
-      if (!p.beforeSend()) throw new Stop("sends");
-      // The ceiling as its maximum, never the price of the moment: a send stuck below a price that
-      // rises would hold every later send of the same key.
-      const hash = await ask(() =>
-        chain.send(call, gas, {
-          maxFeePerGas: PUBLISH_MAX_GAS_PRICE_WEI,
-          maxPriorityFeePerGas: PUBLISH_TIP_WEI,
-        }),
-      );
-      sent++;
-      p.onSent({ hash, sentAtMs: p.now(), gives });
+    /** The one call a text with `staged` parts in `draft` asks for. */
+    const callAt = (draft: Hex | null, staged: number): RecordCall => {
+      if (draft === null) return { fn: "publish", args: [bytesToHex(bytes)] };
+      // All the parts: what the seal would publish is the whole text, and nothing else.
+      if (staged === parts.length) return { fn: "publishStaged", args: [draft] };
+      return { fn: "stagePart", args: [draft, bytesToHex(parts[staged]!)] };
+    };
+
+    const mined = async (hash: Hex) => {
       for (;;) {
-        const outcome = await ask(() => chain.outcome(hash));
-        if (outcome === "success") break;
+        const outcome = await ask("outcome", () => chain.outcome(hash));
+        if (outcome === "success") return;
         if (outcome === "reverted") {
           opsLog("record_text_send_reverted", { level: "error", fingerprint, txHash: hash });
           throw new Stop("reverted");
@@ -221,59 +231,58 @@ export async function publishText(
         if (p.now() >= p.until) throw new Stop("time");
         await p.sleep(ONE_SECOND_MS);
       }
-      reached(gives);
-    };
-
-    /** How many of the text's parts the draft of the attempt holds, after leaving every draft
-     *  that is no beginning of the text. */
-    const stagedParts = async (countOf: ReadonlyMap<Hex | null, number>): Promise<number> => {
-      for (;;) {
-        const held = await caughtUp(
-          () => chain.stagedFingerprint(draftIdOf(fingerprint, at.attempt)),
-          (answer) => (countOf.get(answer) ?? Number.POSITIVE_INFINITY) < at.staged,
-        );
-        const count = countOf.get(held);
-        if (count !== undefined) return count;
-        if (at.attempt >= PUBLISH_MAX_ATTEMPTS) throw new Stop("attempts");
-        at = { attempt: at.attempt + 1, staged: 0, of };
-      }
     };
 
     try {
-      if (await ask(() => chain.isPublished(fingerprint)))
-        return { status: "published", fingerprint, sent };
-
-      const { lastSend } = known;
-      if (lastSend) {
-        const outcome = await ask(() => chain.outcome(lastSend.hash));
-        if (outcome === "success" && isFurther(lastSend.gives, at)) reached(lastSend.gives);
-        if (outcome === "absent" && p.now() - lastSend.sentAtMs < PUBLISH_SEND_SETTLES_MS)
-          throw new Stop("unmined");
-      }
-      if (await ask(() => chain.hasUnminedSends())) throw new Stop("unmined");
-
-      if (parts.length === 1) await send({ fn: "publish", args: [bytesToHex(bytes)] }, at);
-      else {
-        const countOf = beginningsOf(bytes, parts.length);
-        for (;;) {
-          const staged = await stagedParts(countOf);
-          if (staged > at.staged) reached({ ...at, staged });
-          const draft = draftIdOf(fingerprint, at.attempt);
-          if (staged === parts.length) {
-            // All the parts, so the draft's fingerprint is the whole text's.
-            await send({ fn: "publishStaged", args: [draft] }, at);
-            break;
-          }
-          const part = bytesToHex(parts[staged]!);
-          await send({ fn: "stagePart", args: [draft, part] }, { ...at, staged: staged + 1 });
+      for (;;) {
+        const draft = short ? null : draftIdOf(fingerprint, at.attempt);
+        const state = await ask("stateOf", () => chain.stateOf(fingerprint, draft));
+        if (state.published) return { status: "published", fingerprint, sent };
+        if (state.nonce <= minedNonce) {
+          if (behind++ === READ_AGAIN_TIMES) throw new Stop("node_behind");
+          await p.sleep(ONE_SECOND_MS);
+          continue;
         }
-      }
+        behind = 0;
 
-      await caughtUp(
-        () => chain.isPublished(fingerprint),
-        (published) => !published,
-      );
-      return { status: "published", fingerprint, sent };
+        beginnings ??= beginningsOf(bytes, short ? 0 : parts.length);
+        const staged = beginnings.get(state.staged);
+        if (staged === undefined) {
+          if (at.attempt >= PUBLISH_MAX_ATTEMPTS) throw new Stop("attempts");
+          reach(at.attempt + 1, 0);
+          continue;
+        }
+        reach(at.attempt, staged);
+        const call = callAt(draft, staged);
+
+        if (p.now() >= p.until) throw new Stop("time");
+        if ((await ask("gasPrice", () => chain.gasPrice())) > PUBLISH_MAX_GAS_PRICE_WEI)
+          throw new Stop("gas_price");
+        const gas = await ask("estimate", () => chain.estimate(call, state.block));
+        if (gas === null) throw new Stop("reverted");
+        const send = await ask("send", () =>
+          chain.send(call, {
+            nonce: state.nonce,
+            gas,
+            // The ceiling, never the price of the moment: a send stuck below a price that rises
+            // would hold every later send of the same key.
+            maxFeePerGas: PUBLISH_MAX_GAS_PRICE_WEI,
+            maxPriorityFeePerGas: PUBLISH_TIP_WEI,
+            leaves: p.beforeSend,
+          }),
+        );
+        if (send.status === "held") throw new Stop("sends");
+        if (send.status === "moved") {
+          // Another send of the key is on its way, or was mined since: the state is out of date.
+          if (moved++ === READ_AGAIN_TIMES) throw new Stop("unmined");
+          await p.sleep(ONE_SECOND_MS);
+          continue;
+        }
+        moved = 0;
+        sent++;
+        await mined(send.hash);
+        minedNonce = state.nonce;
+      }
     } catch (err) {
       if (err instanceof Stop) return { status: "pending", why: err.why, at };
       throw err;
@@ -284,13 +293,20 @@ export async function publishText(
 /** The fingerprint of the first `k` parts of a text, for every `k`, with `k`. A draft with no part
  *  has none. */
 function beginningsOf(bytes: Uint8Array, parts: number): ReadonlyMap<Hex | null, number> {
-  const countOf = new Map<Hex | null, number>([[null, 0]]);
-  for (let k = 1; k <= parts; k++) countOf.set(keccak256(bytes.subarray(0, k * MAX_PART_BYTES)), k);
-  return countOf;
+  const beginnings = new Map<Hex | null, number>([[null, 0]]);
+  for (let k = 1; k <= parts; k++)
+    beginnings.set(keccak256(bytes.subarray(0, k * MAX_PART_BYTES)), k);
+  return beginnings;
 }
 
-function isFurther(a: PublishProgress, b: PublishProgress): boolean {
-  return a.attempt > b.attempt || (a.attempt === b.attempt && a.staged > b.staged);
+/** The class of what was thrown. Of viem's errors the innermost: the outer ones only repeat which
+ *  call failed. */
+function classOf(err: unknown): string {
+  if (err instanceof BaseError) {
+    const inner = err.walk((e) => !((e as BaseError).cause instanceof BaseError));
+    return (inner ?? err).name;
+  }
+  return err instanceof Error ? err.name : typeof err;
 }
 
 /** The chain production publishes on: reads over `client`, sends over the platform's key. */
@@ -308,39 +324,51 @@ export function publisherChainOf(d: {
   const dataOf = ({ fn, args }: RecordCall): Hex =>
     encodeFunctionData({ abi: treasuryRecordAbi as Abi, functionName: fn, args });
 
+  const stagedAt = async (draft: Hex, blockNumber: bigint): Promise<Hex | null> => {
+    try {
+      const { result } = await client.simulateContract({
+        ...record,
+        functionName: "publishStaged",
+        args: [draft],
+        account,
+        blockNumber,
+      });
+      return result;
+    } catch (err) {
+      const revert =
+        err instanceof BaseError && err.walk((e) => e instanceof ContractFunctionRevertedError);
+      if (revert instanceof ContractFunctionRevertedError && revert.data?.errorName === "EmptyText")
+        return null;
+      throw err;
+    }
+  };
+
   return {
-    isPublished: (fingerprint) =>
-      client.readContract({ ...record, functionName: "isPublished", args: [fingerprint] }),
-    async stagedFingerprint(draft) {
-      try {
-        const { result } = await client.simulateContract({
+    async stateOf(fingerprint, draft) {
+      // Never viem's cached number: it can be older than the send just made.
+      const block = await client.getBlockNumber({ cacheTime: 0 });
+      const [published, nonce, staged] = await Promise.all([
+        client.readContract({
           ...record,
-          functionName: "publishStaged",
-          args: [draft],
-          account,
-        });
-        return result;
-      } catch (err) {
-        const revert =
-          err instanceof BaseError && err.walk((e) => e instanceof ContractFunctionRevertedError);
-        if (
-          revert instanceof ContractFunctionRevertedError &&
-          revert.data?.errorName === "EmptyText"
-        )
-          return null;
-        throw err;
-      }
-    },
-    // The pending count first: a send mined between the two reads is then not counted as unmined.
-    async hasUnminedSends() {
-      const pending = await arc.platformPendingNonce();
-      return pending > (await arc.platformNonce());
+          functionName: "isPublished",
+          args: [fingerprint],
+          blockNumber: block,
+        }),
+        client.getTransactionCount({ address: account, blockNumber: block }),
+        draft === null ? null : stagedAt(draft, block),
+      ]);
+      return { block, published, nonce, staged };
     },
     gasPrice: () => client.getGasPrice(),
-    async estimate(call) {
+    async estimate(call, block) {
       let gas: bigint;
       try {
-        gas = await client.estimateGas({ account, to: treasuryRecord, data: dataOf(call) });
+        gas = await client.estimateGas({
+          account,
+          to: treasuryRecord,
+          data: dataOf(call),
+          blockNumber: block,
+        });
       } catch (err) {
         // A revert, or more gas than the node allows any call: no fee is named, so that limit is
         // never the key's balance.
@@ -351,10 +379,13 @@ export function publisherChainOf(d: {
       const limit = gas + gas / 10n;
       return limit > MAX_TX_GAS ? null : limit;
     },
-    async send(call, gas, fees) {
-      return arc.sendPreparedAsPlatform(
-        await arc.prepareRecordCall({ to: treasuryRecord, data: dataOf(call), gas, ...fees }),
-      );
+    async send(call, { nonce, leaves, ...costs }) {
+      const prepared = await arc.prepareRecordCall({
+        to: treasuryRecord,
+        data: dataOf(call),
+        ...costs,
+      });
+      return arc.sendRecordCall(prepared, { nonce, leaves });
     },
     outcome: (txHash) => arc.receiptOutcome(txHash),
   };

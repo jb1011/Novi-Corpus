@@ -37,7 +37,7 @@ import {
   sendFromLocalAccount,
 } from "./localSend";
 import { appendRelayTarget, relayRevertError } from "./relay";
-import { nextSenderNonce, noteSenderBroadcast } from "./senderLock";
+import { nextSenderNonce, noteSenderBroadcast, withSenderLock } from "./senderLock";
 
 /**
  * How long a manager-call receipt is waited for before the caller is told to come back later.
@@ -549,8 +549,21 @@ export class ArcAdapter {
   }
 
   /**
+   * The second half: number a prepared platform transaction from the ledger, sign it and hand it to
+   * the node, inside the sender lock, through THE CHOKEPOINT ({sendAsPlatform}). Returns the hash.
+   */
+  async sendPreparedAsPlatform(prepared: PreparedPlatformTx): Promise<Hex> {
+    const account = this.d.managerWallet.account;
+    if (!account)
+      throw new Error(
+        "ArcAdapter: manager wallet has no account (hoist an account on the WalletClient) — refusing to send as the zero address",
+      );
+    return this.sendAsPlatform(account.address, prepared);
+  }
+
+  /**
    * The first half of a call that publishes a text in the Treasury Record, prepared like
-   * {prepareNativeAsPlatform} and sent by {sendPreparedAsPlatform}.
+   * {prepareNativeAsPlatform}, with no lock held. {sendRecordCall} is the second.
    *
    * The platform's key can do nothing else there: any other address and any other function are
    * refused before the node is asked anything. The gas and both fees are the caller's, and are
@@ -582,16 +595,29 @@ export class ArcAdapter {
   }
 
   /**
-   * The second half: number a prepared platform transaction from the ledger, sign it and hand it to
-   * the node, inside the sender lock, through THE CHOKEPOINT ({sendAsPlatform}). Returns the hash.
+   * The second half, inside the sender lock: the call is sent with `nonce` or not at all.
+   *
+   * The next nonce comes from the same ledger as every other platform send. When it is not `nonce`,
+   * another send of this key came in between, and nothing is signed: `moved`. Then sign, `leaves`,
+   * send, in that order, so that the caller has the hash before the bytes leave (gate N4). `leaves`
+   * says no: the signed bytes are dropped, and the nonce stays free. It runs with the lock held, so
+   * it is a synchronous database write and nothing slower.
    */
-  async sendPreparedAsPlatform(prepared: PreparedPlatformTx): Promise<Hex> {
-    const account = this.d.managerWallet.account;
-    if (!account)
-      throw new Error(
-        "ArcAdapter: manager wallet has no account (hoist an account on the WalletClient) — refusing to send as the zero address",
-      );
-    return this.sendAsPlatform(account.address, prepared);
+  async sendRecordCall(
+    prepared: PreparedPlatformTx,
+    p: { nonce: number; leaves: (hash: Hex) => boolean },
+  ): Promise<{ status: "sent"; hash: Hex } | { status: "moved" } | { status: "held" }> {
+    const sender = this.platformAddress;
+    if (!sender)
+      throw new Error("ArcAdapter: manager wallet has no account: refusing to send a record call");
+    return withSenderLock(sender, async () => {
+      const next = await nextSenderNonce(sender, () => this.pendingNonce(sender));
+      if (next !== p.nonce) return { status: "moved" };
+      const { rawTx, txHash } = await this.signPlatformTx(prepared, "sendRecordCall", next);
+      if (!p.leaves(txHash)) return { status: "held" };
+      await this.sendRawPlatformTx(rawTx);
+      return { status: "sent", hash: txHash };
+    });
   }
 
   /**
@@ -1022,11 +1048,13 @@ export class ArcAdapter {
    * transaction from the ledger and sign it locally. THE CALLER HOLDS THE SENDER LOCK.
    *
    * Any nonce already in `request` is replaced: the only nonce that counts is the one picked here,
-   * inside the lock. `operation` names the caller in the refusal.
+   * inside the lock. `operation` names the caller in the refusal. `picked`: the nonce, when the
+   * caller already picked it inside this same lock ({sendRecordCall}).
    */
   private async signPlatformTx(
     request: PreparedPlatformTx,
     operation: string,
+    picked?: number,
   ): Promise<{ rawTx: Hex; txHash: Hex; nonce: number }> {
     const account = this.d.managerWallet.account;
     if (!account)
@@ -1036,7 +1064,8 @@ export class ArcAdapter {
     // EXPLICIT, from the same ledger every other platform send draws on. Left to viem this is a
     // fresh `eth_getTransactionCount(pending)` — which is exactly the read that answers the same
     // number twice when the node has not caught up, or when two funds are in flight at once.
-    const nonce = await nextSenderNonce(account.address, () => this.pendingNonce(account.address));
+    const nonce =
+      picked ?? (await nextSenderNonce(account.address, () => this.pendingNonce(account.address)));
     // The nonce is the whole reason this is visible before anything is broadcast: it is recorded,
     // so "pending" and "dropped" can be told apart later. A hole where the number should be would
     // make that unanswerable, and quietly — a node that answers the count with anything but an
