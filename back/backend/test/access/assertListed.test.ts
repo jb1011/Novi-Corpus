@@ -19,8 +19,10 @@ import {
 import { ApiError } from "../../src/errors";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { OPEN_ACCESS, listedOnly } from "../helpers/accessFixtures";
+import { seedLegacyAccount } from "../helpers/accounts";
 
 /** anvil's published accounts 1 and 2, as the session spells an account: checksummed. */
 const LISTED = getAddress("0x70997970c51812dc3a010c7d01b50e0d17dc79c8");
@@ -30,11 +32,17 @@ const T0 = Date.parse("2026-12-07T10:00:00.000Z");
 
 let db: Database.Database;
 let repo: SqliteAccessListRepository;
+let accounts: SqliteAccountRepository;
 
 beforeEach(() => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteAccessListRepository(db);
+  // The required list is read through the wallet table: both accounts of before, as the backfill
+  // writes them.
+  seedLegacyAccount(db, LISTED);
+  seedLegacyAccount(db, STRANGER);
+  accounts = new SqliteAccountRepository(db);
   // Added in lower case, as an operator may paste it.
   repo.add({
     address: LISTED.toLowerCase(),
@@ -78,14 +86,16 @@ test("not required: isListed is never called", () => {
   expect(isListed).not.toHaveBeenCalled();
   // Nor through the real list.
   db.close();
-  expect(thrownBy(() => assertListed(accessDepsOf(false, repo), STRANGER))).toBeUndefined();
+  expect(
+    thrownBy(() => assertListed(accessDepsOf(false, repo, accounts), STRANGER)),
+  ).toBeUndefined();
 });
 
 test("required and not listed: ApiError access_by_invitation, 403, with LEGAL_BODY_SENTENCES.access_by_invitation", () => {
   expect(LEGAL_BODY_SENTENCES.access_by_invitation).toBe(
     "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
   );
-  for (const access of [accessDepsOf(true, repo), listedOnly([LISTED])]) {
+  for (const access of [accessDepsOf(true, repo, accounts), listedOnly([LISTED])]) {
     const thrown = thrownBy(() => assertListed(access, STRANGER));
     expect(thrown).toBeInstanceOf(ApiError);
     expect(thrown).toMatchObject({
@@ -102,7 +112,7 @@ test("required and not listed: ApiError access_by_invitation, 403, with LEGAL_BO
     operator: "op-b",
     osUser: "root",
   });
-  expect(thrownBy(() => assertListed(accessDepsOf(true, repo), LISTED))).toMatchObject({
+  expect(thrownBy(() => assertListed(accessDepsOf(true, repo, accounts), LISTED))).toMatchObject({
     code: "access_by_invitation",
     status: 403,
   });
@@ -110,7 +120,7 @@ test("required and not listed: ApiError access_by_invitation, 403, with LEGAL_BO
 
 test("required and listed: passes", () => {
   // Added in lower case, asked under the session's checksummed spelling.
-  expect(thrownBy(() => assertListed(accessDepsOf(true, repo), LISTED))).toBeUndefined();
+  expect(thrownBy(() => assertListed(accessDepsOf(true, repo, accounts), LISTED))).toBeUndefined();
   const isListed = vi.fn((_address: string) => true);
   expect(thrownBy(() => assertListed({ required: true, isListed }, LISTED))).toBeUndefined();
   expect(isListed).toHaveBeenCalledWith(LISTED);
@@ -125,7 +135,7 @@ test("a list that cannot be read throws, and never passes", () => {
   };
   expect(thrownBy(() => assertListed(failing, LISTED))).toBeInstanceOf(Error);
   // The real list, its database gone: the read fails, and the gate with it.
-  const access = accessDepsOf(true, repo);
+  const access = accessDepsOf(true, repo, accounts);
   db.close();
   const thrown = thrownBy(() => assertListed(access, LISTED));
   expect(thrown).toBeInstanceOf(Error);
@@ -141,7 +151,7 @@ test("accessView: { required: false, listed: true } with no deps and with requir
   });
   expect(isListed).not.toHaveBeenCalled();
 
-  const access = accessDepsOf(true, repo);
+  const access = accessDepsOf(true, repo, accounts);
   expect(accessView(access, LISTED)).toEqual({ required: true, listed: true });
   expect(accessView(access, STRANGER)).toEqual({ required: true, listed: false });
 });

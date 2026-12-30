@@ -12,9 +12,15 @@ import type { AgentSpec } from "../../src/policy/agentSpec";
 import { usdToUnits } from "../../src/policy/units";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { callerOfTenant } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const TENANT = "0x000000000000000000000000000000000000aAaa";
+/** The tenant as `start` takes it: that text, as it is, as the account id, and as the guardian's
+ *  wallet the runner read it as before (`callerOfTenant`). */
+const OWNER = callerOfTenant(TENANT);
+/** Another tenant, the same way. */
+const OTHER_OWNER = callerOfTenant("0x000000000000000000000000000000000000bBbb");
 const spec = {
   name: "Demo",
   roles: { manager: "0x00000000000000000000000000000000000000Ma", guardian: TENANT },
@@ -88,7 +94,8 @@ test("start persists a pending record immediately and returns its id", () => {
   const { id, status } = runner.start({
     spec,
     userKey: "Demo",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   expect(id).toBe(`${TENANT}:Demo`);
@@ -104,7 +111,8 @@ test("background saga drives the record to bound", async () => {
   const { id } = runner.start({
     spec,
     userKey: "Demo",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   await runner.settled();
@@ -122,7 +130,8 @@ test("a failing saga marks the record failed with the error", async () => {
   const { id } = runner.start({
     spec,
     userKey: "Demo",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   await runner.settled();
@@ -139,9 +148,21 @@ test("starting an already in-flight key is a 409 conflict", () => {
     runSaga: async (i) => repo.findByIdempotencyKey(i.idempotencyKey)!,
     fundCaps: TEST_FUND_CAPS,
   });
-  runner.start({ spec, userKey: "Demo", tenantId: TENANT, guardianPasskey: passkey });
+  runner.start({
+    spec,
+    userKey: "Demo",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
+    guardianPasskey: passkey,
+  });
   expect(() =>
-    runner.start({ spec, userKey: "Demo", tenantId: TENANT, guardianPasskey: passkey }),
+    runner.start({
+      spec,
+      userKey: "Demo",
+      tenantId: OWNER.accountId,
+      guardian: OWNER.wallet,
+      guardianPasskey: passkey,
+    }),
   ).toThrowError(expect.objectContaining({ status: 409 }));
 });
 
@@ -151,11 +172,18 @@ test("two tenants may reuse the same userKey", () => {
     runSaga: async (i) => repo.findByIdempotencyKey(i.idempotencyKey)!,
     fundCaps: TEST_FUND_CAPS,
   });
-  const a = runner.start({ spec, userKey: "Demo", tenantId: TENANT, guardianPasskey: passkey });
+  const a = runner.start({
+    spec,
+    userKey: "Demo",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
+    guardianPasskey: passkey,
+  });
   const b = runner.start({
     spec,
     userKey: "Demo",
-    tenantId: "0x000000000000000000000000000000000000bBbb",
+    tenantId: OTHER_OWNER.accountId,
+    guardian: OTHER_OWNER.wallet,
     guardianPasskey: passkey,
   });
   expect(a.id).not.toBe(b.id);
@@ -511,7 +539,8 @@ test("a non-terminal failure still becomes `failed`, with the sanitised message"
   const { id } = runner.start({
     spec,
     userKey: "Leak",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   await runner.settled();
@@ -601,7 +630,8 @@ test("a record already `failed` keeps the FIRST reason a human is reading", asyn
   const { id } = runner.start({
     spec,
     userKey: "AlreadyFailed",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   await runner.settled();
@@ -629,7 +659,8 @@ test("R3: an ONBOARD tail failure on a bound row is not labelled a fund failure"
   const { id } = runner.start({
     spec,
     userKey: "TailFail",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   await runner.settled();
@@ -804,7 +835,13 @@ test("start() records the guardian passkey's credentialId as root_passkey_id (v2
     challenge: "c",
     attestation: { credentialId: "cred-abc123", clientDataJson: "", attestationObject: "" },
   } as never;
-  const { id } = runner.start({ spec, userKey: "pk1", tenantId: TENANT, guardianPasskey: withId });
+  const { id } = runner.start({
+    spec,
+    userKey: "pk1",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
+    guardianPasskey: withId,
+  });
   expect(repo.findByIdempotencyKey(id)?.rootPasskeyId).toBe("cred-abc123");
 });
 
@@ -814,7 +851,13 @@ test("start() with a passkey lacking credentialId stores null, not a crash", () 
     runSaga: runSaga as never,
     fundCaps: TEST_FUND_CAPS,
   });
-  const { id } = runner.start({ spec, userKey: "pk2", tenantId: TENANT, guardianPasskey: passkey });
+  const { id } = runner.start({
+    spec,
+    userKey: "pk2",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
+    guardianPasskey: passkey,
+  });
   expect(repo.findByIdempotencyKey(id)?.rootPasskeyId ?? null).toBeNull();
 });
 
@@ -831,7 +874,13 @@ test("fund() refuses when the S5 platform outflow ceiling is reached (after per-
       },
     },
   });
-  const { id } = runner.start({ spec, userKey: "s5", tenantId: TENANT, guardianPasskey: passkey });
+  const { id } = runner.start({
+    spec,
+    userKey: "s5",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
+    guardianPasskey: passkey,
+  });
   await runner.settled(); // let the start saga finish so the entity is no longer in-flight
   const rec = repo.findByIdempotencyKey(id)!;
   repo.upsert({ ...rec, status: "bound" });
@@ -897,7 +946,7 @@ function newCompany(
       dailyCeiling: 10,
       transaction: (fn) => fn(),
     },
-    TENANT,
+    callerOfTenant(TENANT),
     {
       partyId,
       names: ["Demo Alpha LLC", "Demo Beta LLC", "Demo Gamma LLC"],
@@ -927,7 +976,8 @@ test("A3: an attaching claim pins FROM THE COMPANY ROW, never from config", () =
   const { id } = runner.start({
     spec,
     userKey: "pin-1",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -957,7 +1007,8 @@ test("A3: the claim no longer takes a partyId at all — the shim's door is gone
   const { id } = runner.start({
     spec,
     userKey: "no-shim",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     ...({ partyId: fx.partyId } as unknown as Record<string, never>),
   });
@@ -980,7 +1031,8 @@ test("ATTACH: a second agent joins an existing company, and the party is NOT reu
   runner.start({
     spec,
     userKey: "attach-1",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -988,7 +1040,8 @@ test("ATTACH: a second agent joins an existing company, and the party is NOT reu
   const second = runner.start({
     spec,
     userKey: "attach-2",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -1015,7 +1068,8 @@ test("ATTACH records what the agent JOINED — an agent attached after the filin
   const first = runner.start({
     spec,
     userKey: "hist-1",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -1031,7 +1085,8 @@ test("ATTACH records what the agent JOINED — an agent attached after the filin
   const second = runner.start({
     spec,
     userKey: "hist-2",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -1079,7 +1134,8 @@ test("ATTACH is bounded: FORMATION_MAX_AGENTS_PER_COMPANY refuses inside the cla
   runner.start({
     spec,
     userKey: "cap-1",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -1087,7 +1143,8 @@ test("ATTACH is bounded: FORMATION_MAX_AGENTS_PER_COMPANY refuses inside the cla
     runner.start({
       spec,
       userKey: "cap-2",
-      tenantId: TENANT,
+      tenantId: OWNER.accountId,
+      guardian: OWNER.wallet,
       guardianPasskey: passkey,
       companyId,
     }),
@@ -1109,7 +1166,8 @@ test("ATTACH refuses an ABANDONED company — the CAS re-reads it inside the tra
   runner.start({
     spec,
     userKey: "cas-1",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId,
   });
@@ -1119,7 +1177,8 @@ test("ATTACH refuses an ABANDONED company — the CAS re-reads it inside the tra
     runner.start({
       spec,
       userKey: "cas-2",
-      tenantId: TENANT,
+      tenantId: OWNER.accountId,
+      guardian: OWNER.wallet,
       guardianPasskey: passkey,
       companyId,
     }),
@@ -1140,7 +1199,8 @@ test("C5: no party and no company pins NOTHING, even with the credentials presen
   const { id } = runner.start({
     spec,
     userKey: "pin-2",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
   });
   const rec = repo.findByIdempotencyKey(id)!;
@@ -1164,7 +1224,8 @@ test("C5: FORMATION_REQUIRED=false still pins an onboard that CARRIES a company"
   const { id } = runner.start({
     spec,
     userKey: "pin-4",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId: newCompany(fx, pin),
   });
@@ -1187,7 +1248,8 @@ test("C1: a credential-less deployment pins nothing — the stub shape, unchange
   const { id } = runner.start({
     spec,
     userKey: "pin-3",
-    tenantId: TENANT,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     companyId: "company-from-another-box",
   });
@@ -1224,7 +1286,8 @@ test("A3: `company_attach` carries the count BEFORE the attach — reuse is a qu
     runner.start({
       spec,
       userKey: "reuse-1",
-      tenantId: TENANT,
+      tenantId: OWNER.accountId,
+      guardian: OWNER.wallet,
       guardianPasskey: passkey,
       companyId,
     });
@@ -1245,7 +1308,8 @@ test("A3: `company_attach` carries the count BEFORE the attach — reuse is a qu
     runner.start({
       spec,
       userKey: "reuse-2",
-      tenantId: TENANT,
+      tenantId: OWNER.accountId,
+      guardian: OWNER.wallet,
       guardianPasskey: passkey,
       companyId,
     });

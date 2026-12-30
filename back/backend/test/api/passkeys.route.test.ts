@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -10,6 +11,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const account = privateKeyToAccount(
@@ -32,6 +34,8 @@ let db: Database.Database;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let passkeys: SqlitePasskeyStore;
+/** The account the wallet signed in to. */
+let accountId: AccountId;
 
 function makeApp() {
   const runner = new OnboardingRunner({
@@ -52,6 +56,7 @@ function makeApp() {
     apiKeys,
     passkeys,
     mcpPublicUrl: "https://mcp.example.com/mcp",
+    ...sessionDepsOf(db),
   } as never);
 }
 
@@ -76,9 +81,11 @@ async function login(app: ReturnType<typeof buildApiApp>) {
   return body.token as string;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallet signs in first: its passkeys are stored by its account and wallet.
+  ({ accountId } = await signInAs(sessionDepsOf(db), account, "s"));
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   passkeys = new SqlitePasskeyStore(db);
@@ -88,7 +95,7 @@ afterEach(() => db.close());
 test("GET /passkeys lists the caller's passkeys", async () => {
   const app = makeApp();
   const jwt = await login(app);
-  const id = passkeys.store(account.address, PK);
+  const id = passkeys.store({ accountId, wallet: account.address }, PK);
   const res = await app.request("/passkeys", { headers: { Authorization: `Bearer ${jwt}` } });
   expect(res.status).toBe(200);
   const body = await res.json();
@@ -98,13 +105,13 @@ test("GET /passkeys lists the caller's passkeys", async () => {
 test("DELETE /passkeys/:id revokes (get() then excludes it); unknown → 404", async () => {
   const app = makeApp();
   const jwt = await login(app);
-  const id = passkeys.store(account.address, PK);
+  const id = passkeys.store({ accountId, wallet: account.address }, PK);
   const ok = await app.request(`/passkeys/${id}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${jwt}` },
   });
   expect(ok.status).toBe(204);
-  expect(passkeys.get(account.address, id)).toBeNull(); // revoked → onboard/bootstrap reject it
+  expect(passkeys.get(accountId, id)).toBeNull(); // revoked → onboard/bootstrap reject it
   const gone = await app.request(`/passkeys/${id}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${jwt}` },

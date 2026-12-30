@@ -31,7 +31,9 @@ const ANSWERING_MODULES = [
   "legalBody/orderGrant.ts",
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
+  "legalBody/factoryAdoption.ts",
   "legalBody/grantSafetyDoors.ts",
+  "legalBody/grantPresenceDoors.ts",
   "legalBody/grantChange.ts",
   "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
@@ -73,6 +75,10 @@ const LINK_REFUSAL_CODES: Record<LinkRefusalCode, true> = {
   already_created: true,
   gas_too_high: true,
   create_would_revert: true,
+  adoption_not_accepted: true,
+  adoption_expired: true,
+  adoption_already_used: true,
+  start_version_not_offered: true,
 };
 
 /** The codes the flow answers by name, beside the link check's: the walk must find each one. */
@@ -94,6 +100,10 @@ const NAMED_CODES = [
   "agreement_not_adopted",
   "adoption_stale",
   "adoption_not_valid",
+  "start_version_not_offered",
+  "agent_differs_from_adoption",
+  "agent_key_changed",
+  "adoption_expired",
   "grant_change_not_valid",
   "grant_change_expired",
   "agreement_unreadable",
@@ -111,6 +121,7 @@ const NAMED_CODES = [
   "treasury_invalid",
   "treasury_wallet_mismatch",
   "legal_body_revoked",
+  "guardian_wallet_changed",
   "grant_not_valid",
   "grant_not_taken",
   "grant_ends_too_soon",
@@ -170,6 +181,12 @@ const NAMED_CODES = [
   "guardian_notice_required",
   "guardian_notice_outdated",
   "guardian_notice_not_shown",
+  "presence_not_needed",
+  "presence_not_enrolled",
+  "presence_unavailable",
+  "presence_request_lost",
+  "presence_required",
+  "presence_expired",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -265,6 +282,30 @@ describe("what the sentences say", () => {
     expect(sentence).toMatch(/new order/);
   });
 
+  test("the four sentences of the factory's refusals of an adoption or of a start version: words that hold in every case the factory refuses, each with the next step that works, under 200 characters", () => {
+    const four = {
+      start_version_not_offered:
+        "The factory refuses the version of the legal body's code this order would start on. Try again later, with a new order if this one is adopted. If it stays refused, the operator must offer another.",
+      adoption_expired:
+        "The Guardian's adoption of this order is dated ahead of the chain's clock, or is older than the factory accepts by this link's deadline: start a new order.",
+      adoption_not_accepted:
+        "The factory does not accept the Guardian's signed adoption that this legal body would be created with, and nothing was sent. Start a new order: the Guardian signs a new adoption there.",
+      adoption_already_used:
+        "The Guardian's adoption was already used to create a legal body, and one adoption creates one legal body: nothing was sent. Start a new order: the Guardian signs a new adoption there.",
+    };
+    for (const [code, sentence] of Object.entries(four)) {
+      expect(LEGAL_BODY_SENTENCES[code], code).toBe(sentence);
+      expect(sentence.length, code).toBeLessThan(200);
+    }
+  });
+
+  test("chain_unavailable: one sentence, true of every cause it answers (a node that could not be read, a head outside the times the door takes, a head still before the order's second), under 200 characters", () => {
+    const sentence =
+      "The chain could not give a usable answer just now, and nothing was changed: try again in a moment.";
+    expect(LEGAL_BODY_SENTENCES.chain_unavailable).toBe(sentence);
+    expect(sentence.length).toBeLessThan(200);
+  });
+
   test("only codes never answered once anything changed say that nothing was changed", () => {
     const sayNothingChanged = Object.keys(LEGAL_BODY_SENTENCES)
       .filter((code) => NOTHING_CHANGED.test(LEGAL_BODY_SENTENCES[code] as string))
@@ -275,9 +316,13 @@ describe("what the sentences say", () => {
     // the Guardian lives is answered by its gate, which writes nothing, before its door writes;
     // the residence door's day count is answered before its row. The residence door's own answer
     // for a held declaration it just wrote is not this sentence (`GUARDIAN_RESIDENCE_HELD_SENTENCE`).
+    // World not reachable at the presence check writes no check and moves none: the one write
+    // before it, where the notice is required, is the notice, queued once per version of the
+    // address, so a second try writes nothing at all.
     expect(sayNothingChanged).toEqual([
       "chain_unavailable",
       "order_closed",
+      "presence_unavailable",
       "request_check_pending",
       "request_too_many",
       "request_under_review",
@@ -288,6 +333,19 @@ describe("what the sentences say", () => {
     // door did not choose.
     for (const code of [...Object.keys(LINK_REFUSAL_CODES), "order_lapsed", "internal_error"])
       expect(LEGAL_BODY_SENTENCES[code], code).not.toMatch(NOTHING_CHANGED);
+  });
+
+  test("guardian_wallet_changed: the Charter's rule in the plan's words, a capital, a final stop, under 200 characters, and no claim that nothing was changed", () => {
+    const sentence = LEGAL_BODY_SENTENCES.guardian_wallet_changed as string;
+    expect(sentence).toBe(
+      "The Guardian Wallet of this legal body was changed on chain, so this service takes no further change or declaration for it.",
+    );
+    expect(sentence).toMatch(/^[A-Z].*\.$/);
+    expect(brokenRules(sentence)).toEqual([]);
+    // Answered at the four grant doors, the treasury's and the pot's: it says what the service
+    // takes, not what a request changed.
+    expect(sentence).not.toMatch(NOTHING_CHANGED);
+    expect(sentence).not.toMatch(/manager|enforced|guarantee|our agents|\bLLC\b|\u2014/i);
   });
 
   test("the pot's sentences: the brief's words, and none that claims more than was read", () => {
@@ -485,6 +543,45 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.guardian_notice_not_shown).toBe(
       "This deployment does not show the Guardian's notice: the notice is for the production service.",
     );
+  });
+
+  test("the sentences of the presence check, character for character, ASCII only, under the rules of every sentence", () => {
+    expect(LEGAL_BODY_SENTENCES.presence_not_needed).toBe(
+      "This order sets out no grant to sign, or its agreement is already adopted: no presence check is made for it.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_not_enrolled).toBe(
+      "Your World ID check holds no session to check your presence against. Write to Novi Corpus.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_unavailable).toBe(
+      "World ID could not be reached just now, and nothing was changed: try again in a moment.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_request_lost).toBe(
+      "The request was lost when the service restarted. Start again.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_replayed).toBe(
+      "This proof was already used. Start again.",
+    );
+    // The adoption doors' two.
+    expect(LEGAL_BODY_SENTENCES.presence_required).toBe(
+      "Confirm in World App that you are present before the grant is served for your signature.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_expired).toBe(
+      "Your presence check is more than 15 minutes old: make it again.",
+    );
+    for (const code of [
+      "presence_not_needed",
+      "presence_not_enrolled",
+      "presence_unavailable",
+      "presence_request_lost",
+      "presence_replayed",
+      "presence_required",
+      "presence_expired",
+    ]) {
+      const sentence = LEGAL_BODY_SENTENCES[code] as string;
+      expect(sentence, code).toMatch(/^[\x20-\x7e]+$/);
+      expect(brokenRules(sentence), code).toEqual([]);
+      expect(sentence, code).not.toMatch(/manager|enforced|guarantee|\bLLC\b/i);
+    }
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

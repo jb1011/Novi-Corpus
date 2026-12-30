@@ -67,6 +67,7 @@ import {
   settleFormationPayment,
 } from "../../src/workflow/formationPayment";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { legacyCaller } from "../helpers/accounts";
 import {
   identityOver,
   passedIdentityRow,
@@ -377,7 +378,7 @@ function atTheThreeDoors(deps: CreateCompanyDeps): Record<string, unknown> {
   };
   const sandbox = deps.pin.environment === "sandbox" && deps.legalBodyEnvironment === "sandbox";
   return {
-    formed: answer(() => idOf(createCompany(deps, TENANT, intake(partyId)))),
+    formed: answer(() => idOf(createCompany(deps, legacyCaller(TENANT), intake(partyId)))),
     intake: answer(() =>
       partyIdOf(
         createFormationParty(deps, TENANT, { parsed: sandbox ? TYPED_PARTY_BODY : PARTY_BODY }),
@@ -393,9 +394,9 @@ describe("the formed door on production, on the Charter pair", () => {
   test("a verified Guardian with no declaration: 409 residence_not_declared, nothing written", () => {
     verified();
     const partyId = newParty();
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(
-      NOT_DECLARED,
-    );
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject(NOT_DECLARED);
     nothingFormed(partyId);
   });
 
@@ -403,9 +404,9 @@ describe("the formed door on production, on the Charter pair", () => {
     verified();
     declare(NC);
     const partyId = newParty();
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(
-      NOT_SERVED,
-    );
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject(NOT_SERVED);
     nothingFormed(partyId);
   });
 
@@ -414,24 +415,26 @@ describe("the formed door on production, on the Charter pair", () => {
     declare(NC);
     declare(TX);
     const partyId = newParty();
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(
-      UNDER_REVIEW,
-    );
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject(UNDER_REVIEW);
     nothingFormed(partyId);
 
     decide("accepted");
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(DRAFT);
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject(DRAFT);
 
     // Out of scope again, then served again: held again, and this time refused.
     declare(NC);
     declare(TX);
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(
-      UNDER_REVIEW,
-    );
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject(UNDER_REVIEW);
     decide("refused");
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(
-      NOT_SERVED,
-    );
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject(NOT_SERVED);
     nothingFormed(partyId);
   });
 
@@ -440,9 +443,13 @@ describe("the formed door on production, on the Charter pair", () => {
     for (const place of [TX, GBR]) {
       declare(place);
       const partyId = newParty();
-      expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject(DRAFT);
       expect(
-        thrown(() => createCompany(prodOn(approvedCharterTexts()), TENANT, intake(partyId))),
+        thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+      ).toMatchObject(DRAFT);
+      expect(
+        thrown(() =>
+          createCompany(prodOn(approvedCharterTexts()), legacyCaller(TENANT), intake(partyId)),
+        ),
       ).toMatchObject(NOT_OFFERED);
       nothingFormed(partyId);
     }
@@ -456,7 +463,7 @@ describe("the formed door on production, on the Charter pair", () => {
     const partyId = newParty();
     const created = createCompany(
       prodOn(approvedCharterTexts(), { access: OPEN_ACCESS }),
-      TENANT,
+      legacyCaller(TENANT),
       intake(partyId),
     );
     expect(companies.find(idOf(created))).toMatchObject({
@@ -470,7 +477,9 @@ describe("the formed door on production, on the Charter pair", () => {
     // A real human with no identity record and no declaration: the identity gate answers.
     human();
     const partyId = newParty();
-    expect(thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)))).toMatchObject({
+    expect(
+      thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId))),
+    ).toMatchObject({
       code: "guardian_identity_not_verified",
       status: 403,
     });
@@ -489,7 +498,9 @@ describe("the formed door on production, on the Charter pair", () => {
       wallets: { ...wallets, screenWallet },
     };
     const run = (deps: CreateCompanyDeps) =>
-      withScreening(screening, TENANT, () => createCompany(deps, TENANT, intake(partyId)));
+      withScreening(screening, TENANT, () =>
+        createCompany(deps, legacyCaller(TENANT), intake(partyId)),
+      );
     await expect(run(prodDeps({ screening }))).rejects.toMatchObject(NOT_DECLARED);
     await expect(
       run(prodOn(approvedCharterTexts(), { screening, access: OPEN_ACCESS })),
@@ -668,7 +679,7 @@ describe("where the door asks nothing, the record of declarations is never read"
     // No party written, the bound one unchanged.
     expect(count("formation_parties")).toBe(1);
     expect(parties.findByCompanyId(companyId)!.email).toBe("ada@example.com");
-    expect(() => createCompany(deps, TENANT, intake(newParty()))).toThrow(
+    expect(() => createCompany(deps, legacyCaller(TENANT), intake(newParty()))).toThrow(
       "formation: the formed door needs the pair of legal texts this deployment serves",
     );
 
@@ -775,7 +786,7 @@ describe("a door that asks and holds no record of declarations", () => {
     const partyId = newParty();
     const { companyId } = formedCompany();
     for (const run of [
-      () => createCompany(deps, TENANT, intake(partyId)),
+      () => createCompany(deps, legacyCaller(TENANT), intake(partyId)),
       () => createFormationParty(deps, TENANT, { parsed: PARTY_BODY }),
       () => updateCompanyParty(deps, TENANT, companyId, EDIT),
     ])
@@ -846,7 +857,9 @@ describe("the payment of a formed company", () => {
       TENANT,
       formedCreateSubjects(TENANT, NAMES),
     );
-    const company = companies.find(idOf(createCompany(charterDeps(), TENANT, intake(newParty()))));
+    const company = companies.find(
+      idOf(createCompany(charterDeps(), legacyCaller(TENANT), intake(newParty()))),
+    );
     if (company === undefined) throw new Error("the company was not created");
     expect(company.status).toBe("draft");
     expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
@@ -883,8 +896,12 @@ describe("the payment of a formed company", () => {
     const { screening, asked } = countedScreening();
     const { runner, chain } = payer(charterDeps({ screening }));
 
-    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(NOT_SERVED);
-    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(NOT_SERVED);
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).rejects.toMatchObject(NOT_SERVED);
+    expect(
+      thrown(() => requoteFormationPayment(runner, company, legacyCaller(TENANT))),
+    ).toMatchObject(NOT_SERVED);
     expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
     expect(companies.find(company.companyId)?.status).toBe("draft");
     expect(asked()).toBe(0);
@@ -898,21 +915,25 @@ describe("the payment of a formed company", () => {
     const { screening, asked } = countedScreening();
     const { runner, chain } = payer(charterDeps({ screening }));
 
-    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(
-      UNDER_REVIEW,
-    );
-    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(UNDER_REVIEW);
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).rejects.toMatchObject(UNDER_REVIEW);
+    expect(
+      thrown(() => requoteFormationPayment(runner, company, legacyCaller(TENANT))),
+    ).toMatchObject(UNDER_REVIEW);
     expect(asked()).toBe(0);
 
     decide("accepted");
     // The door checks ask the wallet again (its verdict is two days old), then the quote's own
     // clock answers: no residence code.
-    await expect(settleFormationPayment(runner, company, SIGNED)).resolves.toMatchObject({
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).resolves.toMatchObject({
       ok: false,
       reason: expect.stringContaining("this quote has expired"),
     });
     expect(asked()).toBeGreaterThan(0);
-    expect(requoteFormationPayment(runner, company)).toEqual({
+    expect(requoteFormationPayment(runner, company, legacyCaller(TENANT))).toEqual({
       ok: false,
       reason: "this company already has a live quote",
     });
@@ -928,20 +949,26 @@ describe("the payment of a formed company", () => {
 
     // The door checks ask the wallet again (its verdict is two days old), then the quote's own
     // clock answers: no residence code.
-    await expect(settleFormationPayment(runner, company, SIGNED)).resolves.toMatchObject({
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).resolves.toMatchObject({
       ok: false,
       reason: expect.stringContaining("this quote has expired"),
     });
     expect(asked()).toBeGreaterThan(0);
-    expect(requoteFormationPayment(runner, company)).toEqual({
+    expect(requoteFormationPayment(runner, company, legacyCaller(TENANT))).toEqual({
       ok: false,
       reason: "this company already has a live quote",
     });
 
     // Withdrawn: from the next request, neither settles nor takes a new quote.
     recordException(residences, TENANT, ESP, "withdrawn");
-    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(NOT_SERVED);
-    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(NOT_SERVED);
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).rejects.toMatchObject(NOT_SERVED);
+    expect(
+      thrown(() => requoteFormationPayment(runner, company, legacyCaller(TENANT))),
+    ).toMatchObject(NOT_SERVED);
     expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
     expect(chain.sent).toHaveLength(0);
   });
@@ -951,10 +978,12 @@ describe("the payment of a formed company", () => {
     const company = writtenCompany();
     const { runner } = payer(charterDeps());
 
-    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(
-      NOT_DECLARED,
-    );
-    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(NOT_DECLARED);
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).rejects.toMatchObject(NOT_DECLARED);
+    expect(
+      thrown(() => requoteFormationPayment(runner, company, legacyCaller(TENANT))),
+    ).toMatchObject(NOT_DECLARED);
   });
 
   test("production deps on the October pair, with a record that throws on any read: both go on as before", async () => {
@@ -967,8 +996,12 @@ describe("the payment of a formed company", () => {
       }),
     );
 
-    await expect(settleFormationPayment(runner, company, SIGNED)).resolves.toEqual(NO_PAYMENT);
-    expect(requoteFormationPayment(runner, company)).toMatchObject({ ok: true });
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).resolves.toEqual(NO_PAYMENT);
+    expect(requoteFormationPayment(runner, company, legacyCaller(TENANT))).toMatchObject({
+      ok: true,
+    });
   });
 
   test("a company for agents and a customer's own company, on the Charter with a record that throws on any read: never asked", async () => {
@@ -979,10 +1012,16 @@ describe("the payment of a formed company", () => {
       charterDeps({ guardianScope: { residences: unreadResidences(), onSandbox: false } }),
     );
 
-    await expect(settleFormationPayment(runner, forAgents, SIGNED)).resolves.toEqual(NO_PAYMENT);
-    expect(requoteFormationPayment(runner, forAgents)).toMatchObject({ ok: true });
-    await expect(settleFormationPayment(runner, customers, SIGNED)).resolves.toEqual(NOT_CHECKED);
-    expect(requoteFormationPayment(runner, customers)).toEqual(NOT_CHECKED);
+    await expect(
+      settleFormationPayment(runner, forAgents, legacyCaller(TENANT), SIGNED),
+    ).resolves.toEqual(NO_PAYMENT);
+    expect(requoteFormationPayment(runner, forAgents, legacyCaller(TENANT))).toMatchObject({
+      ok: true,
+    });
+    await expect(
+      settleFormationPayment(runner, customers, legacyCaller(TENANT), SIGNED),
+    ).resolves.toEqual(NOT_CHECKED);
+    expect(requoteFormationPayment(runner, customers, legacyCaller(TENANT))).toEqual(NOT_CHECKED);
   });
 
   test("the cancel never asks: for the Guardian of the first case after NC, it gives its own answer", async () => {
@@ -1003,16 +1042,20 @@ describe("the payment of a formed company", () => {
     const company = writtenCompany({ environment: "sandbox" });
 
     const asking = payer(sandboxDeps({ guardianScope: { residences, onSandbox: true } })).runner;
-    await expect(settleFormationPayment(asking, company, SIGNED)).rejects.toMatchObject(
-      NOT_DECLARED,
-    );
-    expect(thrown(() => requoteFormationPayment(asking, company))).toMatchObject(NOT_DECLARED);
+    await expect(
+      settleFormationPayment(asking, company, legacyCaller(TENANT), SIGNED),
+    ).rejects.toMatchObject(NOT_DECLARED);
+    expect(
+      thrown(() => requoteFormationPayment(asking, company, legacyCaller(TENANT))),
+    ).toMatchObject(NOT_DECLARED);
 
     const off = payer(
       sandboxDeps({ guardianScope: { residences: unreadResidences(), onSandbox: false } }),
     ).runner;
-    await expect(settleFormationPayment(off, company, SIGNED)).resolves.toEqual(NO_PAYMENT);
-    expect(requoteFormationPayment(off, company)).toMatchObject({ ok: true });
+    await expect(
+      settleFormationPayment(off, company, legacyCaller(TENANT), SIGNED),
+    ).resolves.toEqual(NO_PAYMENT);
+    expect(requoteFormationPayment(off, company, legacyCaller(TENANT))).toMatchObject({ ok: true });
   });
 
   test("the create door's deps with a production pin and no pair: both throw the wiring fault, never a silent pass", async () => {
@@ -1022,8 +1065,10 @@ describe("the payment of a formed company", () => {
     const fault =
       "formation: the payment of a formed company needs the pair of legal texts this deployment serves";
 
-    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toThrow(fault);
-    expect(() => requoteFormationPayment(runner, company)).toThrow(fault);
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(TENANT), SIGNED),
+    ).rejects.toThrow(fault);
+    expect(() => requoteFormationPayment(runner, company, legacyCaller(TENANT))).toThrow(fault);
   });
 });
 

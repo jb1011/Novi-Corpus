@@ -14,6 +14,7 @@ import {
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
   assertNoFullProductGrants,
+  assertStartVersionOffered,
 } from "../adapters/arc/bootVerify";
 import {
   managerAccount,
@@ -42,6 +43,7 @@ import { TurnkeySigner } from "../adapters/turnkey/turnkeySigner";
 import { createAgentBookRegistrar } from "../adapters/worldid/agentBookRegistrar";
 import { arcBatchingConfig } from "../adapters/x402/pocket";
 import { derivePocketKey } from "../adapters/x402/pocketDerivation";
+import { newAccountLimiter } from "../auth/accountLimiter";
 import { SqliteNonceStore } from "../auth/nonceStore";
 import { MULTICALL3_BY_CHAIN } from "../chains";
 import { worldExceptionBootLine } from "../cli/worldException";
@@ -75,6 +77,7 @@ import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import { startGrantPresence } from "../legalBody/grantPresence";
 import { assertGrantSafetyWiring } from "../legalBody/grantSafety";
 import type { GuardianEmailDeps } from "../legalBody/guardianEmail";
 import type { LegalBodyPotDeps } from "../legalBody/pot";
@@ -89,9 +92,11 @@ import {
 import {
   PRODUCTION_NEEDS_BUILT,
   adoptionRuleOfVersion,
+  assertAdoptionWordsServed,
   assertContractFactsProvable,
   assertProductionNeedsBuilt,
   assertSetUsable,
+  assertStartVersionAllowed,
   declarationAccepted,
   legalTextsOf,
 } from "../legalBody/texts/sets";
@@ -108,6 +113,7 @@ import { buildPocketFunding } from "../payments/pocketFunding";
 import { buildSellerTrust } from "../payments/sellerTrust";
 import { buildReadExposure } from "../payments/standingExposure";
 import { SqliteAccessListRepository } from "../persistence/accessListRepository";
+import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteAgentBookRepository } from "../persistence/agentBookRepository";
 import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
@@ -128,8 +134,11 @@ import { SqliteFormationPartyRepository } from "../persistence/formationPartyRep
 import { SqliteFormationPaymentRepository } from "../persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../persistence/grantNoticeLinkRepository";
+import { SqliteGrantPresenceCheckRepository } from "../persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../persistence/guardianEmailRepository";
+import { SqliteGuardianWorldSessionRepository } from "../persistence/guardianWorldSessionRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
+import { SqliteLegalBodyNoticeCursorRepository } from "../persistence/legalBodyNoticeCursorRepository";
 import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../persistence/legalBodyStatementRepository";
@@ -140,6 +149,7 @@ import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
 import { SqliteResidenceRepository } from "../persistence/residenceRepository";
 import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
+import { SqliteSessionStore } from "../persistence/sessionStore";
 import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -182,9 +192,10 @@ import { websiteCallerAddress } from "./websiteCaller";
 
 /**
  * The legal-body factory's kind as the start check proved it: a number of versions, or `null` for
- * a factory proved to create fixed copies. A deployment that builds the legal-body chain has run
- * that check (the config requires a controller with a legal-body factory), so a missing answer is
- * a fault of this start sequence, and nothing guesses one instead.
+ * a factory proved to create fixed copies, which the start version's check then refuses, so a
+ * running process holds a number. A deployment that builds the legal-body chain has run that
+ * check (the config requires a controller with a legal-body factory), so a missing answer is a
+ * fault of this start sequence, and nothing guesses one instead.
  */
 function factoryKindProved(versionCount: bigint | null | undefined): bigint | null {
   if (versionCount === undefined)
@@ -197,21 +208,31 @@ function factoryKindProved(versionCount: bigint | null | undefined): bigint | nu
 async function main() {
   const cfg = loadConfig();
   console.log(`[boot] CRITICAL lines to the alert channel: ${startCriticalAlerts(cfg)}`);
+  // The version of the legal body's code new legal bodies are offered (LEGAL_BODY_START_VERSION,
+  // or the default when unset), read once, here: the pair's start version check below passes on
+  // it, and the start version the factory is checked for and the legal-body chain is offered
+  // (`legalBodyStartVersion`) is built from it, so the two are the same number.
+  const legalBodyStartVersionSetting =
+    cfg.legalBodyFlow?.startVersion ?? LEGAL_BODY_FLOW_DEFAULTS.startVersion;
   /**
    * The pair of legal texts this deployment serves, chosen once here by the setting
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
    * customer company doors its declaration, and the config answer the status of both. A name that
-   * is not a selectable version, a pair no order can be placed on, a pair a production deployment
-   * cannot serve yet, a pair whose steps before a grant is served for signature this production
-   * deployment cannot take (World ID set for production, the email provider's sender), or a pair
-   * whose contract facts have no legal-body factory to be proved against stops the boot before
-   * the database is opened.
+   * is not a selectable version, a pair no order can be placed on, a pair that describes a start on
+   * another version of the legal body's code than LEGAL_BODY_START_VERSION, a pair a production
+   * deployment cannot serve yet, a pair whose steps before a grant is served for signature this
+   * production deployment cannot take (World ID set for production, the email provider's sender), a
+   * pair whose contract facts have no legal-body factory to be proved against, or a pair with no
+   * words of adoption the named legal-body factory takes stops the boot before the database is
+   * opened.
    */
   const legalTexts = legalTextsOf(cfg.legalBodyAgreementVersion);
   assertSetUsable(legalTexts);
+  assertStartVersionAllowed(legalTexts, legalBodyStartVersionSetting);
   assertProductionNeedsBuilt(legalTexts, legalBodyEnvironment(cfg), PRODUCTION_NEEDS_BUILT);
   assertGrantSafetyWiring(legalTexts, legalBodyEnvironment(cfg), cfg);
   assertContractFactsProvable(legalTexts, cfg.legalBodyFactory);
+  assertAdoptionWordsServed(legalTexts, cfg.legalBodyFactory);
   console.log(
     `[boot] legal texts: agreement ${legalTexts.agreement.text.version} (${legalTexts.agreement.text.status}), declaration ${legalTexts.declaration.version} (${legalTexts.declaration.status})`,
   );
@@ -321,10 +342,16 @@ async function main() {
       signer: executor.address,
     });
   }
-  // The legal-body factory's kind as the start check proved it: a number of versions, `null` for a
-  // factory of fixed copies, or unset when no legal-body factory is wired. The public statement
-  // states each body's code from it for as long as this process runs.
+  // The number of versions the legal-body factory lists, as the start check proved it, or unset
+  // when no legal-body factory is wired. A factory with no list of versions (`null`, its legal
+  // bodies fixed copies) stops the start at the start version's check below, so a running process
+  // always holds a number. The public statement states each body's code from it for as long as
+  // this process runs.
   let legalBodyFactoryVersionCount: bigint | null | undefined;
+  // The version new legal bodies are offered (LEGAL_BODY_START_VERSION), from the one reading of
+  // the setting at the top of the start, the number the pair's start version check passed on: one
+  // number, the one the start checks below and the one the legal-body chain offers.
+  const legalBodyStartVersion = BigInt(legalBodyStartVersionSetting);
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
     const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,
@@ -336,26 +363,39 @@ async function main() {
     console.log(
       `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants${
         versionCount === null
-          ? ", a factory with no list of versions: its legal bodies are fixed copies"
-          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
+          ? ", a factory with no list of versions (its legal bodies are fixed copies): no start version can be offered on it"
+          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors and the take-back selector pinned and not granted to the executor`
       }`,
     );
     legalBodyFactoryVersionCount = versionCount;
+    // The version new legal bodies are offered is the setting's, never the latest the factory
+    // lists: the factory must list it, not withdrawn, old enough and with the code the factory
+    // recorded for it, or the start stops.
+    const start = await assertStartVersionOffered(publicClient, {
+      factory: cfg.legalBodyFactory,
+      startVersion: legalBodyStartVersion,
+    });
+    console.log(`[boot] legal-body start version ${start.version} (${start.implementation})`);
     if (legalTexts.contractFacts !== null) {
       await assertLegalBodyContractFacts(publicClient, {
         factory: cfg.legalBodyFactory,
         facts: legalTexts.contractFacts,
         agreementVersion: legalTexts.agreement.text.version,
+        start,
       });
       console.log(
         `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: ${LEGAL_BODY_CONTRACT_FACTS_PROVED[legalTexts.contractFacts]}`,
       );
-      // The agreement describes the version a legal body is created on, and a legal body is still
-      // created on the first whatever has been published since. So a longer list does not stop
-      // the start: it is said, because the text served was read against the first version only.
-      if (versionCount !== null && versionCount > 1n)
+      // The agreement describes the version a legal body is created on, and a legal body is
+      // created on the start version the setting names (LEGAL_BODY_START_VERSION), whatever has
+      // been published since. The facts were proved on the first version's code, which every
+      // legal body is created from, and on the start version's, which it runs. So a version the
+      // list holds beyond those two does not stop the start: it is said, because the text served
+      // was not read against it.
+      const versionsProved = start.version > 1n ? 2n : 1n;
+      if (versionCount !== null && versionCount > versionsProved)
         console.warn(
-          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is still created on the first version. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
+          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and the contract facts of agreement ${legalTexts.agreement.text.version} were proved on ${start.version > 1n ? `the code of the first version and of the start version, ${start.version}` : "the code of the first version, the start version"} only. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
         );
     }
   }
@@ -588,7 +628,14 @@ async function main() {
   // (the declared company, the order, the formed company and its party, the identity check) and to
   // the app, which refuses to build if a mounted door holds another: where it is required
   // (ACCESS_LIST_REQUIRED, on for mainnet unless set), only an account on the list starts anything.
-  const access = accessDepsOf(cfg.accessList.required, new SqliteAccessListRepository(db));
+  // The accounts and their wallets, one repository for every reader: the sign-in, the sessions,
+  // the access list's gate and the re-check.
+  const accounts = new SqliteAccountRepository(db);
+  const access = accessDepsOf(
+    cfg.accessList.required,
+    new SqliteAccessListRepository(db),
+    accounts,
+  );
   opsLog("access_list_configured", { required: access.required });
   const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
   if (accessWarning) console.warn(accessWarning);
@@ -847,10 +894,11 @@ async function main() {
    */
   const grantNoticeLinks = new SqliteGrantNoticeLinkRepository(db);
   /**
-   * The ONE chain of the legal-body feature, for the order doors and the public statement alike.
-   * Neither believes a head more than two minutes old: a create is not sent on a stale view, and
-   * a statement never signs one. A statement's snapshot reads through the Multicall3 listed for
-   * this chain, if one is; every other read ignores it.
+   * The ONE chain of the legal-body feature, for the order doors, the public statement and the
+   * reader of the factory's changes alike. None believes a head more than two minutes old: a
+   * create is not sent on a stale view, a statement never signs one, and no window of changes is
+   * read past one. A statement's snapshot reads through the Multicall3 listed for this chain, if
+   * one is; every other read ignores it.
    */
   const legalBodyChain =
     legalBodies && cfg.legalBodyFactory
@@ -863,6 +911,7 @@ async function main() {
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
           factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
+          startVersion: legalBodyStartVersion,
         })
       : undefined;
   const legalBodyOrders =
@@ -922,6 +971,18 @@ async function main() {
               links: grantNoticeLinks,
               transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
             }),
+            // The presence check, in World App: the Guardians' World ID sessions and the checks,
+            // over the one database. Every check left pending by the last process is failed here,
+            // as its request with World is gone. No opener or settler is wired yet, so for a World
+            // ID Guardian the request door answers 503 presence_unavailable once its other steps
+            // pass; an account Novi Corpus admits without World ID passes it with no World App.
+            presence: startGrantPresence(
+              {
+                sessions: new SqliteGuardianWorldSessionRepository(db),
+                checks: new SqliteGrantPresenceCheckRepository(db),
+              },
+              undefined,
+            ),
           },
           doorBudget: new TokenBucket(20, 1),
           tenantBucket: bucketsByKey(5, 1 / 10),
@@ -1282,6 +1343,14 @@ async function main() {
    * transaction: a write made meanwhile by another connection (an operator's command) is waited
    * for, not turned into a skipped busy error. The same housekeeping clears the Guardians' previous
    * email addresses whose seven days are over, on the sweeper's clock.
+   *
+   * Every tick, after the binding checks, it reads the factory's changes and tells each body's
+   * Guardian of them, on every deployment with a legal-body factory, with no setting: through the
+   * order doors' repository, the one chain and the same document store, the notice's queue the
+   * change doors use (none without an email system: the notice is skipped with its line, a
+   * CRITICAL one on a production deployment, and the change is still noted), and its cursor over
+   * the same db handle, so the window's notes and the cursor's move are one transaction of that
+   * handle.
    */
   const legalBodySweepMs = cfg.legalBodySweepIntervalMs ?? DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS;
   const legalBodySweeper = legalBodyOrders
@@ -1289,6 +1358,17 @@ async function main() {
         ...legalBodyOrders,
         intervalMs: legalBodySweepMs,
         maxPerTick: LEGAL_BODY_SWEEP_MAX_PER_TICK,
+        changeNotices: legalBodyChain
+          ? {
+              repo: legalBodyOrders.repo,
+              chain: legalBodyChain,
+              docStore,
+              cursor: new SqliteLegalBodyNoticeCursorRepository(db),
+              notice: legalBodyOrders.grantSafety?.notice,
+              transaction: <T>(fn: () => T) => legalBodyOrders.repo.transaction(fn),
+              environment: legalBodyEnvironment(cfg),
+            }
+          : undefined,
         housekeeping: {
           expireEvidence: () =>
             expireEvidenceBytes({ documents: formationDocuments, docStore }, HOUSEKEEPING_BATCH),
@@ -1318,9 +1398,9 @@ async function main() {
 
   // The daily re-check of names and wallets (`screening/recheck.ts`), where it runs
   // (`screeningRecheckRuns`: the checks enforce and the legal-body feature is configured): the
-  // door checks built above, the source tables the subjects in use are read from, this
-  // deployment, and each agent's wallet read now through the legal-body chain. `scheduler:list`
-  // names the job by the same predicate.
+  // door checks built above, the source tables the subjects in use are read from, the wallet
+  // table each account's own wallets are read from, this deployment, and each agent's wallet read
+  // now through the legal-body chain. `scheduler:list` names the job by the same predicate.
   const screeningRecheck: RecheckDeps | undefined =
     screeningRecheckRuns(cfg) && legalBodyOrders && legalBodyChain
       ? {
@@ -1331,6 +1411,7 @@ async function main() {
           pots: legalBodyOrders.pots,
           deployment: legalBodyOrders.deployment,
           agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
+          accounts,
         }
       : undefined;
   /**
@@ -1609,6 +1690,11 @@ async function main() {
   const app = buildApiApp({
     webOrigin: cfg.webOrigin,
     nonceStore,
+    // A sign-in finds or opens the wallet's account, at most ten new ones an hour per network,
+    // and each session is a row of its own.
+    accounts,
+    sessions: new SqliteSessionStore(db),
+    newAccountLimiter: newAccountLimiter(),
     // The funnel's first stage: every box records an account's first sign-in.
     tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
     // The funnel's last stage, only where FUNNEL_SALT is set: without the salt no statement read

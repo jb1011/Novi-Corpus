@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type AccessDeps, assertListed } from "../access/access";
+import type { Caller } from "../accounts/caller";
 import {
   assertGuardianAllowed,
   assertHumanCompanyCap,
@@ -82,7 +83,7 @@ import {
   stripEntityEnding,
 } from "./intake";
 import { isKnownIndustryLabel } from "./naicsLabels";
-import { feeAtomicFor, guardianOf, insertQuote, quoteOf } from "./payment";
+import { feeAtomicFor, insertQuote, quoteOf } from "./payment";
 import { type PiiKeyring, encryptSsn, isWellFormedSsn } from "./pii";
 import { eraseSsnLogged } from "./ssnErasure";
 import { findRestrictedWord } from "./wyRestrictedWords";
@@ -281,10 +282,13 @@ class CapReached extends Error {}
 
 export function createCompany(
   deps: CreateCompanyDeps,
-  tenantId: string,
+  caller: Caller,
   intake: CompanyIntakeInput,
 ): CreateCompanyResult {
   const now = deps.now ?? Date.now;
+  // Every rule below reads the account; the checks screen, and the quote names, the caller's
+  // wallet.
+  const tenantId = caller.accountId;
 
   // 0. THE FORMED DOOR's gates, for a company that will stand behind a legal body, in this order
   //    and before anything is written. It runs under production when the doola pin OR the network
@@ -404,13 +408,14 @@ export function createCompany(
   if ("error" in validated) return validated;
   const built = validated.intake;
 
-  // 7b. THE CHECKS, for a company that will stand behind a legal body: the Guardian's wallet and
-  //     each candidate as it would be filed, in one gate, before anything is minted. Synchronous:
-  //     the doors run this function through `withScreening`, which asks the screeners between
-  //     its two passes. Nothing above writes, so a second pass repeats nothing.
+  // 7b. THE CHECKS, for a company that will stand behind a legal body: the Guardian's wallet (the
+  //     caller's, recorded under the account) and each candidate as it would be filed, in one
+  //     gate, before anything is minted. Synchronous: the doors run this function through
+  //     `withScreening`, which asks the screeners between its two passes. Nothing above writes,
+  //     so a second pass repeats nothing.
   if (formed)
     assertScreeningClear(deps.screening, door, tenantId, [
-      { kind: "wallet", address: tenantId },
+      { kind: "wallet", address: caller.wallet },
       ...formedNameSubjects(built.nameOptions),
     ]);
 
@@ -467,11 +472,13 @@ export function createCompany(
           throw new PartyBindLost();
       }
       // The quote, last and inside: a company that is `draft` because it owes a fee, and the row
-      // that says what the fee is, are one fact. Priced by the provider the row was just given.
+      // that says what the fee is, are one fact. Priced by the provider the row was just given,
+      // and made for the caller's wallet, the one that may sign it.
       if (paying && deps.payment)
         paymentId = insertQuote(
           deps.payment,
           id,
+          caller.wallet,
           now(),
           feeAtomicFor(deps.payment, deps.pin.provider),
         );
@@ -534,11 +541,7 @@ export function createCompany(
         companyId,
         // Non-null by the boot invariant: a deployment that charges reads the token's domain at
         // boot or does not start (§6.1).
-        quote: quoteOf(
-          payment,
-          guardianOf({ tenantId }),
-          deps.payment.domain as TransferAuthorizationDomain,
-        ),
+        quote: quoteOf(payment, deps.payment.domain as TransferAuthorizationDomain),
       };
     }
   }

@@ -3,7 +3,6 @@ import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
-import { signSession } from "../../src/auth/session";
 import { type PiiKeyring, encryptText, parsePiiKey } from "../../src/formation/pii";
 import { IDENTITY_AAD } from "../../src/identity/names";
 import type { IdentityDeps } from "../../src/identity/state";
@@ -14,6 +13,7 @@ import {
   type NewGuardianIdentityCheck,
   SqliteIdentityRepository,
 } from "../../src/persistence/identityRepository";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { customerCompanyDeps, recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import {
@@ -61,9 +61,12 @@ let repo: SqliteIdentityRepository;
 let identity: IdentityDeps;
 let world: WorldIdDeps;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // Both wallets sign in first: their records are under the accounts they open.
+  for (const wallet of [VERIFIED, OTHER])
+    await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   s = openLegalBodyStores(db);
   repo = new SqliteIdentityRepository(db);
   identity = {
@@ -80,6 +83,9 @@ afterEach(() => {
   db.close();
 });
 
+/** The account `wallet` signed in to. */
+const accountOf = (wallet: Address) => signedInAccountOf(db, wallet);
+
 /** The tenant's names of record, encrypted as the operator's command encrypts them. */
 function sealedNames(tenantId: string) {
   const seal = (field: "first" | "last" | "full", value: string) => {
@@ -94,11 +100,12 @@ function sealedNames(tenantId: string) {
   };
 }
 
-/** A passed identity record of the tenant, its World row beside it. */
-function verifiedGuardian(tenantId: Address, over: Partial<NewGuardianIdentityCheck> = {}): void {
-  recordHuman(s.store, tenantId, `0xnullifier-${tenantId}`, T0);
+/** A passed identity record of the account `wallet` signed in to, its World row beside it. */
+function verifiedGuardian(wallet: Address, over: Partial<NewGuardianIdentityCheck> = {}): void {
+  const tenantId = accountOf(wallet);
+  recordHuman(s.store, tenantId, `0xnullifier-${wallet}`, T0);
   const check: NewGuardianIdentityCheck = {
-    nullifier: `0xnullifier-${tenantId}`,
+    nullifier: `0xnullifier-${wallet}`,
     tenantId,
     provider: "stripe",
     providerRef: "vs_example",
@@ -144,6 +151,7 @@ function makeApp(
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo: new SqliteEntityRepository(db),
     docStore,
     worldId: world,
@@ -158,12 +166,12 @@ function makeApp(
   return buildApiApp(deps as ApiDeps);
 }
 
-/** The tenant's `GET /world-id/me` answer, and its raw text. */
+/** The `GET /world-id/me` answer to a session of `wallet`, and its raw text. */
 async function me(
   app: ReturnType<typeof makeApp>,
-  tenantId: Address,
+  wallet: Address,
 ): Promise<{ body: Json; text: string }> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+  const { token } = await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   const res = await app.request("/world-id/me", { headers: { authorization: `Bearer ${token}` } });
   expect(res.status).toBe(200);
   const text = await res.text();
@@ -196,7 +204,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 
     test("another tenant's token sees its own state, none, and no names", async () => {
       verifiedGuardian(VERIFIED);
-      recordHuman(s.store, OTHER, "0xnullifier-other", T0);
+      recordHuman(s.store, accountOf(OTHER), "0xnullifier-other", T0);
       const { body, text } = await me(makeApp(door, "production"), OTHER);
       expect(body.identity).toEqual({ required: true, automatic: false, state: "none" });
       expect(body.identity).not.toHaveProperty("firstName");
@@ -208,7 +216,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
     test("a second human who verified World ID on the account since: state none, and no names", async () => {
       verifiedGuardian(VERIFIED);
       // Another person's World ID verification on the same account, newer than the first.
-      recordHuman(s.store, VERIFIED, "0xnullifier-second-human", T0 + DAY);
+      recordHuman(s.store, accountOf(VERIFIED), "0xnullifier-second-human", T0 + DAY);
       const { body, text } = await me(makeApp(door, "production"), VERIFIED);
       expect(body.identity).toEqual({ required: true, automatic: false, state: "none" });
       expect(text).not.toContain(FIRST);
@@ -217,7 +225,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 
     test("the same human verifying World ID again: still verified", async () => {
       verifiedGuardian(VERIFIED);
-      recordHuman(s.store, VERIFIED, `0xnullifier-${VERIFIED}`, T0 + DAY);
+      recordHuman(s.store, accountOf(VERIFIED), `0xnullifier-${VERIFIED}`, T0 + DAY);
       const { body } = await me(makeApp(door, "production"), VERIFIED);
       expect(body.identity).toMatchObject({ required: true, state: "verified", firstName: FIRST });
     });
@@ -256,12 +264,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
         ...identity,
         pii: { current: parsePiiKey(Buffer.alloc(32, 9).toString("base64"), "FORMATION_PII_KEY") },
       };
-      const { token } = await signSession(
-        VERIFIED,
-        JWT_SECRET,
-        3600,
-        Math.floor(Date.now() / 1000),
-      );
+      const { token } = await signInAs(sessionDepsOf(db), { address: VERIFIED }, JWT_SECRET);
 
       const res = await makeApp(door, "production", rotatedAway).request("/world-id/me", {
         headers: { authorization: `Bearer ${token}` },
@@ -282,9 +285,9 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
           at: expect.any(String),
           level: "error",
           severity: "CRITICAL",
-          checkId: repo.latest(VERIFIED)?.checkId,
+          checkId: repo.latest(accountOf(VERIFIED))?.checkId,
           keyId: RING.current.id,
-          tenant: VERIFIED.slice(0, 10),
+          tenant: accountOf(VERIFIED).slice(0, 13),
         },
       ]);
       for (const line of [...printed, text]) {
@@ -321,7 +324,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
       repo.append(
         {
           nullifier: `0xnullifier-${VERIFIED}`,
-          tenantId: VERIFIED,
+          tenantId: accountOf(VERIFIED),
           provider: "stripe",
           providerRef: "vs_renewal",
           subject: "session-example",

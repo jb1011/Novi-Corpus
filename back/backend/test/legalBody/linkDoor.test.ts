@@ -19,6 +19,7 @@ import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { ApiError } from "../../src/errors";
 import { agreementDocNames, buildAgreement, storeAgreement } from "../../src/legalBody/agreement";
 import type { LinkRefusalCode } from "../../src/legalBody/checkLink";
+import { adoptionOfRow } from "../../src/legalBody/create";
 import {
   type LegalBodyLink,
   MAX_SERVED_LINK_TTL_SECONDS,
@@ -29,6 +30,7 @@ import {
   type LinkSubmitResult,
   MAX_LINK_SIGNATURE_BYTES,
   MIN_SERVED_LINK_TTL_SECONDS,
+  assertHeldToAdoption,
   linkMessage,
   submitLink,
 } from "../../src/legalBody/linkDoor";
@@ -43,6 +45,7 @@ import { withKeyedLock } from "../../src/payments/keyedMutex";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { type LegalBodyRecord, isDraftExpired } from "../../src/persistence/legalBodyRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -51,6 +54,8 @@ import {
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
 import {
+  AGENT_WALLET,
+  type AdoptForOptions,
   DAY_MS,
   type FakeLinkChainMembers,
   H,
@@ -119,15 +124,20 @@ function rowOf(id: string): LegalBodyRecord {
 }
 
 /** A draft of `who`, placed through the order door for a company of its own, its agreement
- *  adopted by its guardian, as every link requires. */
-function draft(who: Address = tenant): LegalBodyRecord {
+ *  adopted by its guardian, as every link requires: for agent 42 and its wallet unless `adopted`
+ *  says otherwise. */
+function draft(who: Address = tenant, adopted: AdoptForOptions = {}): LegalBodyRecord {
   const companyId = customerCompany(s, who, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), who, {
-    companyId,
-  });
-  adoptFor(s, rowOf(view.id));
+  const view = createOrder(
+    deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
+    legacyCaller(who),
+    {
+      companyId,
+    },
+  );
+  adoptFor(s, rowOf(view.id), Date.now(), adopted);
   return rowOf(view.id);
 }
 
@@ -199,7 +209,7 @@ async function submitFor(
   const signed = await signedLink({ ...linkFor(row), ...p.link });
   return submitLink(
     p.deps ?? deps(),
-    p.who ?? row.tenantId,
+    acct(p.who ?? row.tenantId),
     row.legalBodyId,
     {
       message: "message" in p ? p.message : signed.message,
@@ -266,7 +276,8 @@ function draftOnText(text: LegalText<AgreementFields>): LegalBodyRecord {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const created = s.repo.create({
-    tenantId: tenant,
+    tenantId: acct(tenant),
+    guardian: tenant,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -313,7 +324,7 @@ describe("linkMessage", () => {
     const row = draft();
     const before = snapshot();
 
-    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" });
     const deadline = LINK_HEAD.timestamp + 3_600n;
     expect(served).toEqual({
       typedData: linkTypedDataWire({
@@ -336,7 +347,7 @@ describe("linkMessage", () => {
 
     // A lifetime the caller chooses, at both ends of what is served.
     for (const ttl of [600, 85_800]) {
-      const chosen = await linkMessage(deps(), tenant, row.legalBodyId, {
+      const chosen = await linkMessage(deps(), acct(tenant), row.legalBodyId, {
         agentId: "42",
         ttlSeconds: ttl,
       });
@@ -346,12 +357,15 @@ describe("linkMessage", () => {
     expect(MIN_SERVED_LINK_TTL_SECONDS).toBe(600n);
     expect(MAX_SERVED_LINK_TTL_SECONDS).toBe(85_800n);
 
-    // The largest agentId a uint256 holds is served too.
-    const max = (2n ** 256n - 1n).toString();
-    const big = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: max });
-    expect(big.typedData.message.agentId).toBe(max);
-
     expect(snapshot()).toEqual(before);
+
+    // The largest agentId a uint256 holds is served too, to an order adopted for it.
+    const max = 2n ** 256n - 1n;
+    const forMax = draft(tenant, { agentId: max });
+    const big = await linkMessage(deps(), acct(tenant), forMax.legalBodyId, {
+      agentId: max.toString(),
+    });
+    expect(big.typedData.message.agentId).toBe(max.toString());
   });
 
   test("a lifetime below 600 or above 85,800 seconds, or not a whole number, is refused before the chain is read", async () => {
@@ -359,7 +373,7 @@ describe("linkMessage", () => {
     for (const ttl of [599, 85_801, 600.5, 0, -1, "3600", null, Number.NaN]) {
       await refusedAsync(
         () =>
-          linkMessage(deps(), tenant, row.legalBodyId, {
+          linkMessage(deps(), acct(tenant), row.legalBodyId, {
             agentId: "42",
             ttlSeconds: ttl as number,
           }),
@@ -386,7 +400,7 @@ describe("linkMessage", () => {
       undefined,
     ]) {
       await refusedAsync(
-        () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: agentId as string }),
+        () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: agentId as string }),
         "invalid_agent_id",
         400,
       );
@@ -398,7 +412,7 @@ describe("linkMessage", () => {
     const row = draft();
     chain.identityOwner.mockResolvedValueOnce(undefined);
     await refusedAsync(
-      () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" }),
       "identity_not_found",
       422,
     );
@@ -411,7 +425,7 @@ describe("linkMessage", () => {
     for (const wallet of [tenant, tenant.toLowerCase() as Address, zeroAddress]) {
       chain.agentWallet.mockResolvedValueOnce(wallet);
       await refusedAsync(
-        () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" }),
+        () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" }),
         "agent_wallet_required",
         409,
       );
@@ -424,9 +438,13 @@ describe("linkMessage", () => {
     ]);
     expect(snapshot()).toEqual(before);
 
-    // The owner's own address is a wallet of the agent's own: the owner is not the guardian.
+    // The owner's own address is a wallet of the agent's own: the owner is not the guardian. The
+    // order is adopted with that key.
+    const ownersKey = draft(tenant, { agentKey: owner.address });
     chain.agentWallet.mockResolvedValueOnce(owner.address);
-    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(deps(), acct(tenant), ownersKey.legalBodyId, {
+      agentId: "42",
+    });
     expect(served.identityOwner).toBe(owner.address);
   });
 
@@ -434,7 +452,7 @@ describe("linkMessage", () => {
     const row = draft();
     corruptAgreement(row.legalBodyId);
     await refusedAsync(
-      () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" }),
       "agreement_unreadable",
       500,
     );
@@ -445,19 +463,19 @@ describe("linkMessage", () => {
     const row = draft();
     chain.head.mockRejectedValueOnce(new TransportFailure());
     await refusedAsync(
-      () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" }),
       "chain_unavailable",
       503,
     );
     chain.identityOwner.mockRejectedValueOnce(new TransportFailure());
     await refusedAsync(
-      () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" }),
       "chain_unavailable",
       503,
     );
     chain.agentWallet.mockRejectedValueOnce(new TransportFailure());
     await refusedAsync(
-      () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" }),
       "chain_unavailable",
       503,
     );
@@ -469,7 +487,8 @@ describe("linkMessage", () => {
     const abandoned = draft();
     expect(s.repo.abandon(abandoned.legalBodyId, "tenant_request", "tenant")).toBe(true);
     const unfrozen = s.repo.create({
-      tenantId: tenant,
+      tenantId: acct(tenant),
+      guardian: tenant,
       companyId: abandoned.companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -477,7 +496,7 @@ describe("linkMessage", () => {
     });
     for (const id of [reserved.legalBodyId, abandoned.legalBodyId, unfrozen.legalBodyId])
       await refusedAsync(
-        () => linkMessage(deps(), tenant, id, { agentId: "42" }),
+        () => linkMessage(deps(), acct(tenant), id, { agentId: "42" }),
         "order_closed",
         409,
       );
@@ -492,7 +511,7 @@ function bothDoors(d: LegalBodyOrderDeps, who: Address, row: { legalBodyId: stri
   return [
     {
       name: "linkMessage",
-      run: () => linkMessage(d, who, row.legalBodyId, { agentId: "42" }),
+      run: () => linkMessage(d, acct(who), row.legalBodyId, { agentId: "42" }),
     },
     {
       name: "submitLink",
@@ -509,7 +528,7 @@ function bothDoors(d: LegalBodyOrderDeps, who: Address, row: { legalBodyId: stri
                 deadline: LINK_HEAD.timestamp + 3_600n,
               },
         );
-        return submitLink(d, who, row.legalBodyId, signed, afterReserve());
+        return submitLink(d, acct(who), row.legalBodyId, signed, afterReserve());
       },
     },
   ];
@@ -519,7 +538,8 @@ describe("rule 0: a real human, then the doors' throttles", () => {
   test("a waiver tenant and a tenant that never verified are refused on both functions, its own order included", async () => {
     const companyId = customerCompany(s, WAIVED, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
-      tenantId: WAIVED,
+      tenantId: acct(WAIVED),
+      guardian: WAIVED,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -572,9 +592,9 @@ describe("rule 1: a frozen draft of this deployment, under 24 hours old, not rev
     expect(chainReads()).toBe(0);
 
     const sooner = deps({ now: () => Date.now() + 23 * HOUR_MS });
-    expect((await linkMessage(sooner, tenant, row.legalBodyId, { agentId: "42" })).deadline).toBe(
-      Number(LINK_HEAD.timestamp) + 3_600,
-    );
+    expect(
+      (await linkMessage(sooner, acct(tenant), row.legalBodyId, { agentId: "42" })).deadline,
+    ).toBe(Number(LINK_HEAD.timestamp) + 3_600);
     expect((await submitFor(row, { deps: sooner })).status).toBe("reserved");
   });
 
@@ -603,7 +623,7 @@ describe("rule 1: a frozen draft of this deployment, under 24 hours old, not rev
     // The helper itself makes a linkable order on the current text.
     const current = draftOnText(LEGAL_BODY_OPERATING_AGREEMENT);
     expect(
-      (await linkMessage(deps(), tenant, current.legalBodyId, { agentId: "42" })).deadline,
+      (await linkMessage(deps(), acct(tenant), current.legalBodyId, { agentId: "42" })).deadline,
     ).toBe(Number(LINK_HEAD.timestamp) + 3_600);
     chain = fakeLinkChainMembers();
 
@@ -673,7 +693,7 @@ describe("submitLink: the accepted link", () => {
 
     const result = await submitLink(
       deps({ now: () => now }),
-      tenant,
+      acct(tenant),
       row.legalBodyId,
       { message: signed.message, signature: rawBit },
       a,
@@ -692,7 +712,11 @@ describe("submitLink: the accepted link", () => {
       bindingCheckIntervalMs: 30_000,
     });
     expect(s.repo.acceptedAtBlock(row.legalBodyId)).toBe(Number(LINK_HEAD.number));
-    expect(chain.estimateCreate).toHaveBeenCalledWith(link, signed.signature);
+    expect(chain.estimateCreate).toHaveBeenCalledWith(
+      link,
+      signed.signature,
+      adoptionOfRow(deps(), row),
+    );
     // The block time is the head read after the check.
     expect(a.create).toHaveBeenCalledOnce();
     expect(a.create).toHaveBeenCalledWith(reserved, Number(LATER_HEAD.timestamp));
@@ -770,7 +794,7 @@ describe("submitLink: the accepted link", () => {
       () =>
         submitLink(
           deps(),
-          otherTenant,
+          acct(otherTenant),
           "lb_00000000-0000-4000-8000-000000000000",
           { message: {}, signature: "0x" },
           afterReserve(),
@@ -788,8 +812,8 @@ describe("submitLink: the accepted link", () => {
     const a = afterReserve();
     const d = deps();
     const [one, two] = await Promise.all([
-      submitLink(d, tenant, row.legalBodyId, signed, a),
-      submitLink(d, tenant, row.legalBodyId, signed, a),
+      submitLink(d, acct(tenant), row.legalBodyId, signed, a),
+      submitLink(d, acct(tenant), row.legalBodyId, signed, a),
     ]);
     const reserved = orderViewOf(deps(), rowOf(row.legalBodyId));
     expect(one).toEqual({ status: "reserved", order: reserved });
@@ -972,7 +996,7 @@ describe("submitLink: refusals before the reserve keep the draft", () => {
 
   test("a wallet set at the message and removed before the submit is refused at the submit", async () => {
     const row = draft();
-    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" });
     expect(served.identityOwner).toBe(owner.address);
 
     chain.agentWallet.mockResolvedValue(zeroAddress);
@@ -1046,7 +1070,11 @@ describe("submitLink: refusals before the reserve keep the draft", () => {
       chain.estimateCreate.mockRejectedValueOnce(revert("BadSignature"));
       const result = await submitFor(row, { signature });
       expect(result).toMatchObject({ status: "refused", code: "unsupported_signer" });
-      expect(chain.estimateCreate).toHaveBeenCalledWith(linkFor(row), signature);
+      expect(chain.estimateCreate).toHaveBeenCalledWith(
+        linkFor(row),
+        signature,
+        adoptionOfRow(deps(), row),
+      );
     }
   });
 
@@ -1250,6 +1278,63 @@ describe("submitLink: the give-way and the reserve, in one transaction", () => {
   });
 });
 
+// ── The link held to the adoption ──────────────────────────────────────────────────────────
+
+describe("assertHeldToAdoption", () => {
+  /** `run` refused with `code` (409) and its sentence. */
+  function refusedNow(run: () => void, code: string, name: string): void {
+    let caught: unknown;
+    try {
+      run();
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught, `${name}: expected the refusal ${code}`).toBeInstanceOf(ApiError);
+    const err = caught as ApiError;
+    expect({ code: err.code, status: err.status, message: err.message }, name).toEqual({
+      code,
+      status: 409,
+      message: LEGAL_BODY_SENTENCES[code],
+    });
+  }
+
+  test("in order: the order's own adoption in the factory's form (agreement_not_adopted), for the link's agent (agent_differs_from_adoption), with the registry's wallet as its key (agent_key_changed), and no older at the link's deadline than the factory takes (adoption_expired)", () => {
+    const row = draft();
+    const adoption = s.adoptions.find(row.legalBodyId);
+    if (adoption?.factory == null) throw new Error("no adoption in the factory's form");
+    const four = adoption.factory;
+    // The factory takes an adoption 604,800 seconds old, and not one second older.
+    const latest = BigInt(adoption.issuedAt) + 604_800n;
+    const otherWallet = getAddress("0x00000000000000000000000000000000000000b2");
+    const held =
+      (over: object, agentId = "42", wallet: Address = AGENT_WALLET, deadline = latest) =>
+      () =>
+        assertHeldToAdoption(row, { ...adoption, ...over }, agentId, wallet, deadline);
+
+    expect(held({})).not.toThrow();
+    // The same key in other letters is the key.
+    expect(held({}, "42", AGENT_WALLET.toLowerCase() as Address)).not.toThrow();
+
+    const cases: [string, () => void, string][] = [
+      [
+        "an earlier form, for another agent",
+        held({ factory: null }, "43"),
+        "agreement_not_adopted",
+      ],
+      ["another order's", held({ legalBodyId: "lb_other" }), "agreement_not_adopted"],
+      ["over another agreement", held({ manifestHash: H("e") }), "agreement_not_adopted"],
+      [
+        "for another agent, with another key",
+        held({ factory: { ...four, agentId: "43" } }, "42", otherWallet),
+        "agent_differs_from_adoption",
+      ],
+      ["with another key, too old", held({}, "42", otherWallet, latest + 1n), "agent_key_changed"],
+      ["a second too old", held({}, "42", AGENT_WALLET, latest + 1n), "adoption_expired"],
+    ];
+    for (const [name, run, code] of cases) refusedNow(run, code, name);
+  });
+});
+
 // ── The draft's lifetime, as the repository counts it ───────────────────────────────────────
 
 describe("isDraftExpired", () => {
@@ -1284,6 +1369,10 @@ describe("the link door's codes", () => {
       already_created: true,
       gas_too_high: true,
       create_would_revert: true,
+      adoption_not_accepted: true,
+      adoption_expired: true,
+      adoption_already_used: true,
+      start_version_not_offered: true,
     };
     for (const code of [
       ...Object.keys(checkCodes),

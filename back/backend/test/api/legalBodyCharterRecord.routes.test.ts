@@ -404,6 +404,26 @@ const changeOf = (row: LegalBodyRecord, from: Grant, to: Grant | null, changedAt
     changedAt,
   });
 
+test("a served change of a grant has the seven keys it always had: the signer its row names is not among them", async () => {
+  const { row, grant } = linkedCharterBody();
+  const again: GrantChoices = { ...Y, endsOn: "2027-06-30" };
+  await changeOf(row, grant, at(Y, 2), CLOCK_S - 60);
+  await changeOf(row, at(Y, 2), at(again, 3), CLOCK_S - 50);
+  await changeOf(row, at(again, 3), null, CLOCK_S - 40);
+  for (const lookup of [byAgent, (app: App) => byAddress(app, OWNER)]) {
+    const served = (await (await lookup(makeApp())).json()).charter.grants[0];
+    // The change that made the current version, the one that made an earlier one, the revocation.
+    for (const change of [served.change, served.history[1].change, served.revocation])
+      expect(Object.keys(change).sort()).toEqual(
+        ["kind", "statement", "at", "issuedAt", "guardian", "signedDigest", "signature"].sort(),
+      );
+  }
+  // The rows do name it.
+  expect(s.grantChanges.list(row.legalBodyId).map((c) => c.signer)).toEqual(
+    Array.from({ length: 3 }, () => ({ kind: "key", key: TENANT.toLowerCase() })),
+  );
+});
+
 describe("at once: a change of the grant shows from the second it is written", () => {
   const lookups: [string, (app: App) => Promise<Response>][] = [
     ["by agent", (app) => byAgent(app)],

@@ -28,6 +28,7 @@ import {
 } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { listedOnly } from "../helpers/accessFixtures";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 
 /** anvil's published account 1. */
 const account = privateKeyToAccount(
@@ -63,6 +64,7 @@ function app(tenantFirstSeen: TenantFirstSeenRepository | undefined, access?: Ac
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     now: () => clock,
     tenantFirstSeen,
@@ -92,19 +94,23 @@ async function signIn(a: App, o: { badSignature?: boolean } = {}) {
   });
 }
 
+// The column is `account_id` (it holds an account id of either form): a sign-in writes the id of
+// the account it signed in to.
 const rows = () =>
-  db.prepare("SELECT address, first_seen_at FROM tenant_first_seen").all() as {
+  db.prepare("SELECT account_id AS address, first_seen_at FROM tenant_first_seen").all() as {
     address: string;
     first_seen_at: number;
   }[];
 
 test("two sign-ins of one account write one row, at the first sign-in's time", async () => {
   const a = app(new SqliteTenantFirstSeenRepository(db));
-  expect((await signIn(a)).status).toBe(200);
+  const first = await signIn(a);
+  expect(first.status).toBe(200);
+  const { accountId } = await first.json();
   clock = T0 + 3 * 86_400_000;
   expect((await signIn(a)).status).toBe(200);
 
-  expect(rows()).toEqual([{ address: account.address, first_seen_at: T0 }]);
+  expect(rows()).toEqual([{ address: accountId, first_seen_at: T0 }]);
 });
 
 test("the account is kept in one spelling, checksummed", async () => {
@@ -177,11 +183,13 @@ test("with the list on, an unlisted wallet signs in, gets its session, and no fi
 });
 
 test("a listed wallet's first sign-in is recorded as before", async () => {
-  const a = app(new SqliteTenantFirstSeenRepository(db), listedOnly([account.address]));
+  // Its account is opened first, so the list can name it.
+  const { accountId } = await signInAs(sessionDepsOf(db), account, "s");
+  const a = app(new SqliteTenantFirstSeenRepository(db), listedOnly([accountId]));
   expect((await signIn(a)).status).toBe(200);
   clock = T0 + 86_400_000;
   expect((await signIn(a)).status).toBe(200);
-  expect(rows()).toEqual([{ address: account.address, first_seen_at: T0 }]);
+  expect(rows()).toEqual([{ address: accountId, first_seen_at: T0 }]);
   expect(opsLines()).toEqual([]);
 });
 
@@ -190,8 +198,10 @@ test("with the list off, every first sign-in is recorded as before", async () =>
     throw new Error("the list was read");
   });
   const a = app(new SqliteTenantFirstSeenRepository(db), { required: false, isListed });
-  expect((await signIn(a)).status).toBe(200);
-  expect(rows()).toEqual([{ address: account.address, first_seen_at: T0 }]);
+  const res = await signIn(a);
+  expect(res.status).toBe(200);
+  const { accountId } = await res.json();
+  expect(rows()).toEqual([{ address: accountId, first_seen_at: T0 }]);
   expect(isListed).not.toHaveBeenCalled();
   expect(opsLines()).toEqual([]);
 });
@@ -216,7 +226,7 @@ test("a list that cannot be read never fails the sign-in: no row, and one access
 
 test("a malformed account or time is refused before any write", () => {
   const repo = new SqliteTenantFirstSeenRepository(db);
-  expect(() => repo.recordFirstSeen("0x1234", T0)).toThrow(/address/);
+  expect(() => repo.recordFirstSeen("0x1234", T0)).toThrow(/account id/);
   expect(() => repo.recordFirstSeen(account.address, 0)).toThrow(/milliseconds/);
   expect(() => repo.recordFirstSeen(account.address, 1.5)).toThrow(/milliseconds/);
   expect(rows()).toEqual([]);
@@ -354,6 +364,8 @@ test("a later sign-in of a backfilled account keeps the backfilled time", async 
   const earlier = T0 - 7 * 86_400_000;
   companyOf(account.address.toLowerCase(), earlier);
   asBeforeTheTable();
+  // Nor had it the accounts: the migrate writes the account of before, as on such a database.
+  db.prepare("DELETE FROM meta WHERE key = 'accounts_backfill_2026_12'").run();
   migrate(db);
   expect(rows()).toEqual([{ address: account.address, first_seen_at: earlier }]);
 

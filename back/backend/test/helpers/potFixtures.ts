@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex, zeroAddress } from "viem";
 import { type Mock, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { SafePotChainPort } from "../../src/adapters/arc/safePotChain";
 import type { GrantChoices } from "../../src/legalBody/grant";
 import { createOrder } from "../../src/legalBody/orders";
@@ -23,6 +24,7 @@ import {
   SqliteLegalBodyPotRepository,
 } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "./accounts";
 import { ACTION, recordHuman } from "./customerCompanyFixtures";
 import { type LegalBodyStores, customerCompany, legalBodyOrderDeps } from "./legalBodyFixtures";
 import {
@@ -126,23 +128,33 @@ export const NO_SPENDING: GrantChoices = {
 let made = 0;
 
 /**
- * A body of `tenant` (G unless told otherwise) placed through the order door's own domain function,
- * so its agreement is stored and reads back, then brought to `state` (linked unless told otherwise)
- * through the repository's own moves, for an agent of its own. On the October agreement, which
- * takes no grant, unless `grant` is given: then on the Charter, with that grant.
+ * A body of `tenant` (G unless told otherwise), the guardian's wallet, placed through the order
+ * door's own domain function, so its agreement is stored and reads back, then brought to `state`
+ * (linked unless told otherwise) through the repository's own moves, for an agent of its own. Its
+ * rows are under `account`: the legacy id of `tenant` unless told otherwise, or the account a
+ * test's sign-in opened for it. On the October agreement, which takes no grant, unless `grant` is
+ * given: then on the Charter, with that grant.
  */
 export function potBody(
   s: LegalBodyStores,
-  o: { tenant?: Address; grant?: GrantChoices; state?: "linked" | "deployed"; nowMs?: number } = {},
+  o: {
+    tenant?: Address;
+    account?: AccountId;
+    grant?: GrantChoices;
+    state?: "linked" | "deployed";
+    nowMs?: number;
+  } = {},
 ): LegalBodyRecord {
   made += 1;
   const n = made;
   const tenant = o.tenant ?? G;
+  // The rows' owner as given: the account, or the wallet as written (its legacy id).
+  const owner = o.account ?? tenant;
   const nowMs = o.nowMs ?? Date.now();
-  if (s.store.findByTenant(tenant, ACTION) === undefined)
-    recordHuman(s.store, tenant, `nullifier-pot-${tenant.toLowerCase()}`, nowMs - 60_000);
+  if (s.store.findByTenant(owner, ACTION) === undefined)
+    recordHuman(s.store, owner, `nullifier-pot-${owner.toLowerCase()}`, nowMs - 60_000);
   const charter = o.grant !== undefined;
-  const companyId = customerCompany(s, tenant, {
+  const companyId = customerCompany(s, owner, {
     filingNumber: `TEST-P${String(n).padStart(4, "0")}`,
     // The Charter's own declaration wording, never a copy of its version: a later draft moves it.
     ...(charter ? { wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version } : {}),
@@ -151,10 +163,14 @@ export function potBody(
     texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
     now: () => nowMs,
   });
-  const view = createOrder(orders, tenant, {
-    companyId,
-    ...(charter ? { grant: o.grant } : {}),
-  });
+  const view = createOrder(
+    orders,
+    { accountId: o.account ?? acct(tenant), wallet: getAddress(tenant) },
+    {
+      companyId,
+      ...(charter ? { grant: o.grant } : {}),
+    },
+  );
   const id = view.id;
   const reserved = s.repo.reserve(id, {
     agentId: String(7_000 + n),
@@ -308,7 +324,8 @@ export function statedPotBody(
 }
 
 /** A note of the body's pot written straight into the record, as the doors write one: declared
- *  (with `birth`, V3's unless told) or removed, of `address` (V3 unless told), at `at`. */
+ *  (with `birth`, V3's unless told, and the body's guardian) or removed, of `address` (V3 unless
+ *  told), at `at`. */
 export function notePot(
   pots: LegalBodyPotRepository,
   row: LegalBodyRecord,
@@ -321,6 +338,7 @@ export function notePot(
     address: o.address ?? V3_ADDRESS,
     birth: act === "declared" ? (o.birth ?? BIRTH_V3) : null,
     declarationVersion: act === "declared" ? "pot-declaration-1" : null,
+    guardian: act === "declared" ? row.guardian : null,
     at: o.at,
   });
 }

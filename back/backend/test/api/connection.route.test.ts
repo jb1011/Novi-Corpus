@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -9,6 +10,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const account = privateKeyToAccount(
@@ -21,6 +23,8 @@ const MCP_URL = "https://mcp.example.com/mcp";
 let db: Database.Database;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
+/** The account the wallet signed in to. */
+let accountId: AccountId;
 
 function makeApp() {
   const runSaga = async (i: { idempotencyKey: string }): Promise<EntityRecord> => {
@@ -42,6 +46,7 @@ function makeApp() {
     passkeyRpId: "wizard.local",
     apiKeys,
     mcpPublicUrl: MCP_URL,
+    ...sessionDepsOf(db),
   } as never);
   return { app, runner };
 }
@@ -67,9 +72,11 @@ async function login(app: ReturnType<typeof buildApiApp>, signer = account) {
   return body.token as string;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallet signs in first: its entities are under the account it opens.
+  ({ accountId } = await signInAs(sessionDepsOf(db), account, "s"));
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
 });
@@ -98,7 +105,7 @@ test("mints an entity-scoped connection package for an owned entity", async () =
     createTxHash: null,
     bindTxHash: null,
     fundTxHash: null,
-    ownerTenantId: account.address,
+    ownerTenantId: accountId,
   } as EntityRecord);
 
   const res = await app.request("/connection-package", {
@@ -113,7 +120,7 @@ test("mints an entity-scoped connection package for an owned entity", async () =
   expect(body.snippets.claudeCode).toContain(body.apiKey);
   // the minted key is scoped to the entity + capability
   expect(apiKeys.verify(body.apiKey)).toMatchObject({
-    tenantId: account.address,
+    tenantId: accountId,
     entityId: "ent-1",
     capability: "spend",
   });
@@ -154,7 +161,7 @@ test("mints an entity-scoped connection package with explicit capability:'provis
     createTxHash: null,
     bindTxHash: null,
     fundTxHash: null,
-    ownerTenantId: account.address,
+    ownerTenantId: accountId,
   } as EntityRecord);
 
   const res = await app.request("/connection-package", {
@@ -166,7 +173,7 @@ test("mints an entity-scoped connection package with explicit capability:'provis
   const body = await res.json();
   expect(body.capability).toBe("provision");
   expect(apiKeys.verify(body.apiKey)).toMatchObject({
-    tenantId: account.address,
+    tenantId: accountId,
     entityId: "ent-provision",
     capability: "provision",
   });

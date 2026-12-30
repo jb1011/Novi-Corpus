@@ -9,8 +9,9 @@
  * accounts.
  */
 import type Database from "better-sqlite3";
-import { type Hex, getAddress, keccak256, toHex } from "viem";
+import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { LegalBodyChainPort, LegalBodyCreated } from "../../src/adapters/arc/legalBodyChain";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { TokenBucket } from "../../src/api/routes/agentBook";
@@ -25,6 +26,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -47,7 +49,6 @@ import {
   fakeLinkChainMembers,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. The guardian and a
@@ -108,7 +109,15 @@ function fakeChain() {
 }
 type FakeChain = ReturnType<typeof fakeChain>;
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
@@ -117,9 +126,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, guardian.address, "3001", Date.now());
-  recordHuman(s.store, stranger.address, "3002", Date.now());
-  recordHuman(s.store, waived.address, "3003", Date.now(), "waiver");
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, guardianAccount, "3001", Date.now());
+  recordHuman(s.store, strangerAccount, "3002", Date.now());
+  recordHuman(s.store, waivedAccount, "3003", Date.now(), "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -143,6 +155,7 @@ function makeApp(legalBodyOrders?: LegalBodyOrderDeps) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -176,12 +189,11 @@ function rowOf(id: string): LegalBodyRecord {
 
 /** A draft of `who` for a checked company of its own, as the order door makes one. */
 async function ordered(app: App, who = guardian): Promise<LegalBodyRecord> {
-  const companyId = customerCompany(s, who.address, {
+  const { token, accountId } = await signInAs(sessionDepsOf(db), who);
+  const companyId = customerCompany(s, accountId, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const res = await answerOf(
-    await call(app, "POST", "/legal-body-orders", await sessionOf(who), { companyId }),
-  );
+  const res = await answerOf(await call(app, "POST", "/legal-body-orders", token, { companyId }));
   expect(res.status).toBe(201);
   return rowOf(res.body.id);
 }
@@ -283,7 +295,7 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 describe("with the feature off", () => {
   test("both doors are a 404, with a session and without one", async () => {
     const app = makeApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     for (const t of [token, undefined]) {
       expect((await call(app, "GET", bindingPath("lb_any"), t)).status).toBe(404);
       expect((await call(app, "POST", refreshPath("lb_any"), t, {})).status).toBe(404);
@@ -298,7 +310,7 @@ describe("the binding as stored", () => {
     const app = makeApp(orderDeps());
     const row = deploy((await ordered(app)).legalBodyId);
     const res = await answerOf(
-      await call(app, "GET", bindingPath(row.legalBodyId), await sessionOf(guardian)),
+      await call(app, "GET", bindingPath(row.legalBodyId), await tokenOf(guardian)),
     );
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -323,7 +335,7 @@ describe("the binding as stored", () => {
 
   test("a linked order and a dissolved one carry no intent; a body broken while active carries one again", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const linked = link((await ordered(app)).legalBodyId);
     const dissolved = brk((await ordered(app)).legalBodyId, "dissolved");
     const unpointed = brk((await ordered(app)).legalBodyId, "not_linked");
@@ -355,7 +367,7 @@ describe("the binding as stored", () => {
     const app = makeApp(orderDeps());
     const row = await ordered(app);
     const res = await answerOf(
-      await call(app, "GET", bindingPath(row.legalBodyId), await sessionOf(guardian)),
+      await call(app, "GET", bindingPath(row.legalBodyId), await tokenOf(guardian)),
     );
     expect(res).toMatchObject({
       status: 200,
@@ -376,7 +388,7 @@ describe("the binding as stored", () => {
 describe("a refresh of the binding", () => {
   test("after the pointer is written, a refresh answers linked, seen at the head's time, with no intent", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = deploy((await ordered(app)).legalBodyId);
     chain.linkedLegalBody.mockResolvedValue(bodyOf(row));
 
@@ -402,7 +414,7 @@ describe("a refresh of the binding", () => {
     const app = makeApp(orderDeps());
     const row = deploy((await ordered(app)).legalBodyId);
     const res = await answerOf(
-      await call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian)),
+      await call(app, "POST", refreshPath(row.legalBodyId), await tokenOf(guardian)),
     );
     expect(res.status).toBe(200);
     expect(res.body).toEqual(storedView(row.legalBodyId));
@@ -417,7 +429,7 @@ describe("a refresh of the binding", () => {
     const row = link((await ordered(app)).legalBodyId);
     chain.bodyStatus.mockResolvedValue("dissolved");
     const res = await answerOf(
-      await call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian)),
+      await call(app, "POST", refreshPath(row.legalBodyId), await tokenOf(guardian)),
     );
     expect(res.status).toBe(200);
     expect(res.body).toEqual(storedView(row.legalBodyId));
@@ -444,10 +456,15 @@ describe("a refresh of the binding", () => {
       deployedAt: nowSeconds() - 5,
     };
     chain.createdState.mockResolvedValue("created");
-    chain.createOutcome.mockResolvedValue({ status: "created", created });
+    // The adoption the factory used up: a placeholder, as this order holds none.
+    chain.createOutcome.mockResolvedValue({
+      status: "created",
+      created,
+      adoptionDigest: keccak256(toHex("adoption-digest")),
+    });
 
     const res = await answerOf(
-      await call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian)),
+      await call(app, "POST", refreshPath(row.legalBodyId), await tokenOf(guardian)),
     );
     expect(res.status).toBe(200);
     expect(res.body).toEqual(storedView(row.legalBodyId));
@@ -465,7 +482,7 @@ describe("a refresh of the binding", () => {
     const row = await ordered(app);
     const before = snapshot();
     const res = await answerOf(
-      await call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian)),
+      await call(app, "POST", refreshPath(row.legalBodyId), await tokenOf(guardian)),
     );
     expect(res).toMatchObject({ status: 200, body: { state: "draft", intent: null } });
     expect(calledMembers()).toEqual([]);
@@ -490,7 +507,7 @@ describe("a refresh of the binding", () => {
     // itself, in real time, not a count of event-loop turns: a count of 200 ran out once on a
     // loaded CI machine before the read was made.
     const ownedRead = vi.spyOn(s.repo, "findOwned");
-    const refreshing = call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian));
+    const refreshing = call(app, "POST", refreshPath(row.legalBodyId), await tokenOf(guardian));
     await vi.waitFor(() => expect(ownedRead).toHaveBeenCalled(), { timeout: 5_000, interval: 5 });
     for (let i = 0; i < 10; i++) await settle();
     expect(chain.head).not.toHaveBeenCalled();
@@ -506,7 +523,7 @@ describe("a refresh of the binding", () => {
     const app = makeApp(
       orderDeps({ tenantBucket: bucketsByKey(5, 1 / 10), doorBudget: new TokenBucket(20, 1) }),
     );
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = deploy((await ordered(app)).legalBodyId);
     for (let i = 0; i < 5; i++)
       expect(
@@ -530,15 +547,16 @@ describe("a refresh of the binding", () => {
 
   test("a refresh on an order of another factory is a 409 other_deployment that reads no chain; the plain read still serves it", async () => {
     const app = makeApp(orderDeps());
-    const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0800" });
+    const companyId = customerCompany(s, guardianAccount, { filingNumber: "TEST-0800" });
     const other = s.repo.create({
-      tenantId: guardian.address,
+      tenantId: guardianAccount,
+      guardian: guardian.address,
       companyId,
       chainId: CHAIN_ID,
       factory: OTHER_FACTORY,
       amendmentDelay: 172_800,
     });
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const before = snapshot();
     const res = await answerOf(await call(app, "POST", refreshPath(other.legalBodyId), token));
     expect(res).toMatchObject({
@@ -559,7 +577,7 @@ describe("a refresh of the binding", () => {
 describe("when the chain cannot answer", () => {
   test("a refresh is a 503 chain_unavailable with no http in the body or the log, for a binding check and for a resolver pass; the plain read still answers the stored state", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const deployed = deploy((await ordered(app)).legalBodyId);
     const reserved = reserve((await ordered(app)).legalBodyId);
 
@@ -583,6 +601,31 @@ describe("when the chain cannot answer", () => {
       expect(read.body.state).toBe(row.bindingState);
     }
   });
+
+  test("a refresh's 503 chain_unavailable carries Retry-After: 2, for a binding check and for a resolver pass; its 409 other_deployment carries none", async () => {
+    const app = makeApp(orderDeps());
+    const token = await tokenOf(guardian);
+    const deployed = deploy((await ordered(app)).legalBodyId);
+    const reserved = reserve((await ordered(app)).legalBodyId);
+    for (const row of [deployed, reserved]) {
+      chain.head.mockRejectedValueOnce(new TransportFailure());
+      const res = await call(app, "POST", refreshPath(row.legalBodyId), token);
+      expect(res.status, row.bindingState).toBe(503);
+      expect(res.headers.get("retry-after"), row.bindingState).toBe("2");
+    }
+    const companyId = customerCompany(s, guardianAccount, { filingNumber: "TEST-0950" });
+    const other = s.repo.create({
+      tenantId: guardianAccount,
+      guardian: guardian.address,
+      companyId,
+      chainId: CHAIN_ID,
+      factory: OTHER_FACTORY,
+      amendmentDelay: 172_800,
+    });
+    const res = await call(app, "POST", refreshPath(other.legalBodyId), token);
+    expect(res.status).toBe(409);
+    expect(res.headers.get("retry-after")).toBeNull();
+  });
 });
 
 // ── Who may use the doors ───────────────────────────────────────────────────────────────────
@@ -597,15 +640,16 @@ describe("who may use the binding doors", () => {
   test("a waiver tenant is refused on both doors, its own order included, and its refresh takes no token", async () => {
     const tenantBucket = vi.fn(() => ({ take: () => true }));
     const app = makeApp(orderDeps({ tenantBucket }));
-    const companyId = customerCompany(s, waived.address, { filingNumber: "TEST-0900" });
+    const companyId = customerCompany(s, waivedAccount, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
-      tenantId: waived.address,
+      tenantId: waivedAccount,
+      guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
       amendmentDelay: 172_800,
     });
-    const token = await sessionOf(waived);
+    const token = await tokenOf(waived);
     const before = snapshot();
     for (const [method, path] of [
       ["GET", bindingPath(own.legalBodyId)],
@@ -625,7 +669,7 @@ describe("who may use the binding doors", () => {
   test("another tenant gets the uniform 404 on both doors, a deployed order included, never the binding", async () => {
     const app = makeApp(orderDeps());
     const row = deploy((await ordered(app)).legalBodyId);
-    const theirs = await sessionOf(stranger);
+    const theirs = await tokenOf(stranger);
     const notFound = {
       status: 404,
       body: { error: { code: "not_found", message: LEGAL_BODY_SENTENCES.not_found } },
@@ -651,7 +695,7 @@ describe("who may use the binding doors", () => {
 describe("what an answer may carry", () => {
   test("both doors answer the binding's fields and no other, and no hex but the body's address: no calldata, no encoded pointer", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = deploy((await ordered(app)).legalBodyId);
     for (const [method, path] of [
       ["GET", bindingPath(row.legalBodyId)],
@@ -667,7 +711,7 @@ describe("what an answer may carry", () => {
 
   test("an error a door did not choose answers 500 internal_error with the fixed sentence, and its line names the door", async () => {
     const app = makeApp(orderDeps());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const row = await ordered(app);
     // The real-human check, the first step of both doors, reads this store.
     vi.spyOn(s.store, "findByTenant").mockImplementation(() => {

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {LegalManager} from "../src/LegalManager.sol";
+import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {LegalBodyNumberedMock} from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
@@ -10,17 +10,40 @@ import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
     address internal body;
 
+    /// @dev The words of the change of guardian in this suite.
+    string internal constant CHANGE_WORDS =
+        "The guardian of this legal body changes to the new wallet, which takes it under the Charter now in force.";
+    uint256 internal constant NEW_GUARDIAN_PK = 0xC0FFEE;
+
     function setUp() public override {
         super.setUp();
         body = _create();
     }
 
-    /// @dev A body for `g` with `delay`; `oa` keeps each link digest distinct.
-    function _createFor(address g, uint256 delay, bytes32 oa) internal returns (address lb) {
+    /// @dev `count` bytes: the two-byte character "é" repeated, then one "a" if `count` is odd.
+    function _statementOfBytes(uint256 count) internal pure returns (string memory) {
+        bytes memory b = new bytes(count);
+        uint256 i;
+        for (; i + 1 < count; i += 2) {
+            b[i] = 0xC3;
+            b[i + 1] = 0xA9;
+        }
+        if (i < count) b[i] = "a";
+        return string(b);
+    }
+
+    function _linkDigestOf(LegalBodyFactory.Link memory link) internal view returns (bytes32) {
+        return factory.linkDigest(
+            link.agentId, link.guardian, link.amendmentDelay, link.operatingAgreementHash, link.deadline
+        );
+    }
+
+    /// @dev A body for `g` with `delay`, adopted with `adopterPk`'s signature; `oa` keeps each
+    ///      link digest distinct.
+    function _createFor(address g, uint256 adopterPk, uint256 delay, bytes32 oa) internal returns (address lb) {
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signLink(ownerPk, agentId, g, delay, oa, deadline);
-        vm.prank(novi);
-        lb = factory.createLegalBody(agentId, g, delay, oa, deadline, sig);
+        lb = _createFrom(_linkOf(agentId, g, delay, oa, deadline), sig, adopterPk);
     }
 
     /// @dev Publishes `LegalBodyNumberedMock`s until `count` versions are listed.
@@ -48,7 +71,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
     function testFuzz_executeSucceedsExactlyInsideWindow(address caller, uint256 offset) public {
         _publishV2();
         uint256 executableAt = _schedule(body, 2);
-        uint256 windowEnd = executableAt + factory.UPGRADE_EXECUTION_WINDOW();
+        uint256 windowEnd = executableAt + factory.EXECUTION_WINDOW();
         offset = bound(offset, 0, windowEnd - block.timestamp + 365 days);
         vm.warp(block.timestamp + offset);
 
@@ -138,7 +161,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
         pk = boundPrivateKey(pk);
         vm.assume(pk != walletSignerPk);
         MockERC1271Wallet wallet = new MockERC1271Wallet(vm.addr(walletSignerPk));
-        address lb = _createFor(address(wallet), DELAY, keccak256("oa-1271"));
+        address lb = _createFor(address(wallet), walletSignerPk, DELAY, keccak256("oa-1271"));
         _publishV2();
         uint256 deadline = block.timestamp + 1 hours;
 
@@ -226,7 +249,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
     function testFuzz_executableAtIsNowPlusRecordedDelay(uint256 delay, uint256 later) public {
         delay = bound(delay, factory.MIN_AMENDMENT_DELAY(), factory.MAX_AMENDMENT_DELAY());
         later = bound(later, 0, 3650 days);
-        address lb = _createFor(guardian, delay, keccak256(abi.encode("oa", delay)));
+        address lb = _createFor(guardian, guardianPk, delay, keccak256(abi.encode("oa", delay)));
         LegalBodyNumberedMock v2 = new LegalBodyNumberedMock(2);
         _publish(address(v2));
 
@@ -234,7 +257,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
         assertEq(recordedGuardian, guardian);
         assertEq(recordedDelay, delay);
         assertEq(recordedVersion, 1);
-        assertEq(LegalManager(payable(lb)).amendmentDelay(), delay);
+        assertEq(LegalBody(lb).amendmentDelay(), delay);
 
         vm.warp(block.timestamp + later);
         uint256 deadline = block.timestamp + 1 hours;
@@ -244,5 +267,123 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
         vm.prank(stranger);
         factory.scheduleLegalBodyUpgrade(lb, 2, deadline, sig);
         assertEq(_executableAt(lb), block.timestamp + delay);
+    }
+
+    // ------------------------------------------------------------------
+    // The change of guardian: its wait and its window
+    // ------------------------------------------------------------------
+
+    /// For any delay from 48 hours to 30 days, a change of guardian completes exactly when the
+    /// time since it was scheduled is from the longer of the delay and 14 days to 30 days after
+    /// that, and is refused on either side with the error naming the side it missed. A refused
+    /// completion leaves the guardian and the pending change as they were.
+    function testFuzz_guardianChangeWindow(uint256 delay, uint256 wait) public {
+        delay = bound(delay, 48 hours, 30 days);
+        uint256 minWait = delay > 14 days ? delay : 14 days;
+        // Before the wait ends, inside the window, and as long again after it.
+        wait = bound(wait, 0, minWait + 60 days);
+        address lb = _createFor(guardian, guardianPk, delay, keccak256(abi.encode("oa-change", delay)));
+        address next = vm.addr(NEW_GUARDIAN_PK);
+
+        uint256 start = vm.getBlockTimestamp();
+        uint256 deadline = start + 1 hours;
+        bytes32 digest = factory.guardianChangeDigest(
+            CHANGE_WORDS,
+            lb,
+            guardian,
+            next,
+            LegalBody(lb).operatingAgreementHash(),
+            factory.guardianNonce(lb),
+            deadline
+        );
+        bytes memory currentSig = _sign(guardianPk, digest);
+        bytes memory nextSig = _sign(NEW_GUARDIAN_PK, digest);
+        vm.prank(stranger);
+        factory.scheduleGuardianChange(lb, next, CHANGE_WORDS, deadline, currentSig, nextSig);
+        (, uint64 executableAt,,) = factory.pendingGuardianChange(lb);
+        assertEq(executableAt, start + minWait);
+
+        vm.warp(start + wait);
+        vm.prank(stranger);
+        if (wait < minWait) {
+            vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+            factory.executeGuardianChange(lb);
+        } else if (wait > minWait + 30 days) {
+            vm.expectRevert(LegalBodyFactory.GuardianChangeExpired.selector);
+            factory.executeGuardianChange(lb);
+        } else {
+            factory.executeGuardianChange(lb);
+            (address completed,,) = factory.bodyRecord(lb);
+            assertEq(completed, next);
+            assertEq(LegalBody(lb).guardian(), next);
+            (address nothingPending,,,) = factory.pendingGuardianChange(lb);
+            assertEq(nothingPending, address(0));
+            return;
+        }
+        (address recorded,,) = factory.bodyRecord(lb);
+        assertEq(recorded, guardian);
+        assertEq(LegalBody(lb).guardian(), guardian);
+        (address pendingNew, uint64 pendingAt,,) = factory.pendingGuardianChange(lb);
+        assertEq(pendingNew, next);
+        assertEq(pendingAt, executableAt);
+    }
+
+    // ------------------------------------------------------------------
+    // The adoption: its age and its words
+    // ------------------------------------------------------------------
+
+    /// A creation passes exactly when its adoption was signed at most 7 days before. A refused
+    /// one leaves no body and the adoption unused.
+    function testFuzz_adoptionAge(uint256 age) public {
+        // Fresh, as much past the limit as inside it.
+        age = bound(age, 0, 14 days);
+        uint256 t = vm.getBlockTimestamp();
+        LegalBodyFactory.Link memory link = _linkOf(agentId, guardian, DELAY, keccak256("oa-age"), t + 1 hours);
+        bytes memory linkSig = _signLinkOf(ownerPk, link);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 1, t - age);
+        address predicted = factory.predictLegalBody(_linkDigestOf(link));
+        bytes32 adopted =
+            factory.adoptionDigest(link, adoption.statement, adoption.agentKey, 1, factory.implementation(), t - age);
+
+        vm.prank(novi);
+        if (age <= 7 days) {
+            address lb = factory.createLegalBody(link, linkSig, adoption);
+            assertEq(lb, predicted);
+            assertTrue(factory.isLegalBody(lb));
+            assertEq(factory.versionOf(lb), 1);
+        } else {
+            vm.expectRevert(LegalBodyFactory.BadAdoptionTime.selector);
+            factory.createLegalBody(link, linkSig, adoption);
+            assertEq(predicted.code.length, 0);
+            assertFalse(factory.isLegalBody(predicted));
+            assertFalse(factory.adoptionUsed(adopted), "the adoption is not used up");
+        }
+    }
+
+    /// A creation passes exactly when the words of adoption are 1 to 2048 bytes long, counted in
+    /// bytes of their UTF-8 encoding and not in characters: the words are made of the two-byte
+    /// "é". A refused one leaves no body.
+    function testFuzz_statementLength(uint16 length) public {
+        string memory words = _statementOfBytes(length);
+        assertEq(bytes(words).length, length);
+        uint256 t = vm.getBlockTimestamp();
+        LegalBodyFactory.Link memory link = _linkOf(agentId, guardian, DELAY, keccak256("oa-statement"), t + 1 hours);
+        bytes memory linkSig = _signLinkOf(ownerPk, link);
+        bytes32 digest = factory.adoptionDigest(link, words, agentKey, 1, factory.implementation(), t);
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: t, signature: _sign(guardianPk, digest)
+        });
+        address predicted = factory.predictLegalBody(_linkDigestOf(link));
+
+        vm.prank(novi);
+        if (length >= 1 && length <= 2048) {
+            address lb = factory.createLegalBody(link, linkSig, adoption);
+            assertEq(lb, predicted);
+            assertTrue(factory.isLegalBody(lb));
+        } else {
+            vm.expectRevert(LegalBodyFactory.BadStatement.selector);
+            factory.createLegalBody(link, linkSig, adoption);
+            assertEq(predicted.code.length, 0);
+        }
     }
 }

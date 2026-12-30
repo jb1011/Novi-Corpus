@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @notice Minimal subset of the ERC-8004 IdentityRegistry we interact with.
 /// @dev Signatures verified 2026-06-04 against the live Arc-testnet implementation

@@ -1,4 +1,5 @@
 import type { Address } from "viem";
+import { type AccountId, accountTag } from "../accounts/accountId";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
 import {
@@ -57,8 +58,8 @@ import {
  * row, `served` the row's stored flag, with `excepted: true` added only when the account's live
  * exception lets the place through; and two CRITICAL lines an operator acts on the same hour,
  * `guardian_residence_held` and `guardian_residence_blocked_country`, each `{ level, severity,
- * tenant, declarationId }`. The tenant is shortened to ten characters, as the identity lines
- * shorten it. Nothing here is read by `/world-id/me`.
+ * tenant, declarationId }`. The tenant is the account's short tag (`accountTag`), as the identity
+ * lines name it. Nothing here is read by `/world-id/me`.
  */
 
 /** The declarations one Guardian may make in 24 hours, out of scope or not. */
@@ -176,7 +177,7 @@ const WORDING: ResidenceWording = Object.freeze({
  *  lives. */
 export function readGuardianResidence(
   deps: GuardianResidenceDoorDeps,
-  tenantId: Address,
+  tenantId: AccountId,
 ): GuardianResidenceView {
   const mode = modeOf(deps);
   assertDraftsServable(deps.environment, textsShown(mode));
@@ -267,7 +268,7 @@ export function residencePlaceOf(
  */
 export function declareGuardianResidence(
   deps: GuardianResidenceDoorDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   body: unknown,
 ): DeclaredResidenceAnswer {
   const mode = modeOf(deps);
@@ -307,7 +308,7 @@ export function declareGuardianResidence(
     return { row: written, standing: declarationStanding(deps, written) };
   });
 
-  const tenant = tenantId.slice(0, 10);
+  const tenant = accountTag(tenantId);
   opsLog("guardian_residence_declared", {
     tenant,
     served: row.served,

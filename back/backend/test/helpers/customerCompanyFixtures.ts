@@ -28,6 +28,7 @@ import type {
 } from "../../src/persistence/identityRepository";
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { withScreening } from "../../src/screening/screen";
+import { legacyCaller } from "./accounts";
 import { clearScreening, runWithClearChecks } from "./screeningFixtures";
 
 /**
@@ -40,7 +41,7 @@ import { clearScreening, runWithClearChecks } from "./screeningFixtures";
  * company and filing number is an invention.
  */
 
-/** anvil's published accounts #2, #3 and #4: test keys, never real wallets. */
+/** anvil's published accounts #2, #3, #4 and #5: test keys, never real wallets. */
 export const ANVIL_ACCOUNT_2 = privateKeyToAccount(
   "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
 );
@@ -49,6 +50,9 @@ export const ANVIL_ACCOUNT_3 = privateKeyToAccount(
 );
 export const ANVIL_ACCOUNT_4 = privateKeyToAccount(
   "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
+);
+export const ANVIL_ACCOUNT_5 = privateKeyToAccount(
+  "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
 );
 export type Signer = typeof ANVIL_ACCOUNT_2;
 
@@ -204,10 +208,11 @@ export interface CustomerStores {
   store: SqliteWorldStore;
 }
 
-/** A verification row, recorded as the verify route records one. `verifiedAt` is milliseconds. */
+/** A verification row, recorded as the verify route records one, under the account `tenantId`
+ *  (an account id, or a wallet that is its legacy id). `verifiedAt` is milliseconds. */
 export function recordHuman(
   store: SqliteWorldStore,
-  tenantId: Address,
+  tenantId: string,
   nullifier: string,
   verifiedAt: number,
   credential = "proof_of_human",
@@ -305,7 +310,7 @@ export function createThroughChecks(
   input: CustomerCompanyInput,
 ): Promise<{ companyId: string; created: boolean }> {
   return withScreening(deps.screening, tenantId, () =>
-    createCustomerCompany(deps, tenantId, input),
+    createCustomerCompany(deps, legacyCaller(tenantId), input),
   );
 }
 
@@ -320,6 +325,6 @@ export function prepareThroughChecks(
   input: CustomerStatementInput,
 ): ReturnType<typeof prepareCustomerStatement> {
   return runWithClearChecks(deps.screening, tenantId, () =>
-    prepareCustomerStatement(deps, tenantId, input),
+    prepareCustomerStatement(deps, legacyCaller(tenantId), input),
   );
 }

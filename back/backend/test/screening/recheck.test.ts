@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Config, loadConfig } from "../../src/config/env";
 import { toSecret } from "../../src/formation/pii";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import type { CompanyStatus } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
@@ -46,6 +47,7 @@ import {
 import { sealCheckedName } from "../../src/screening/sealedName";
 import { type Subject, subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { seedLegacyAccount } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -165,6 +167,8 @@ beforeEach(() => {
   pots = new SqliteLegalBodyPotRepository(db);
   fake = { names: fakeNames(), wallets: fakeWallets() };
   registry = { wallet: AGENT, byAgent: new Map(), fail: false, reads: [] };
+  seedLegacyAccount(db, T);
+  seedLegacyAccount(db, T2);
   deps = {
     screening: {
       repo: new SqliteScreeningRepository(db),
@@ -180,6 +184,7 @@ beforeEach(() => {
     bodies: s.repo,
     pots,
     deployment: { chainId: CHAIN_ID, factory: FACTORY },
+    accounts: new SqliteAccountRepository(db),
     agentWallet: async (agentId: bigint) => {
       registry.reads.push(agentId);
       if (registry.fail) throw new Error("the node did not answer");
@@ -334,6 +339,7 @@ describe("the subjects in use", () => {
       stale: 0,
       staleNames: 0,
       staleWallets: 0,
+      accountsWithoutWallets: 0,
     });
     expect([fake.wallets.calls, fake.names.calls]).toEqual([0, 0]);
     expect(opsLines("screening_stale")).toEqual([]);

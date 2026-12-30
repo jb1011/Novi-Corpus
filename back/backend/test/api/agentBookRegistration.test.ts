@@ -4,6 +4,7 @@ import { createPublicClient, createWalletClient, getAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { ContractRevertError } from "../../src/adapters/arc/relay";
 import {
   type RegistrarOptions,
@@ -12,12 +13,12 @@ import {
 } from "../../src/adapters/worldid/agentBookRegistrar";
 import { buildApiApp } from "../../src/api/app";
 import { TokenBucket } from "../../src/api/routes/agentBook";
-import { signSession } from "../../src/auth/session";
 import { SqliteAgentBookRepository } from "../../src/persistence/agentBookRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   FAKE_RPC_URL,
   type NodeAnswer,
@@ -50,13 +51,21 @@ let abRepo: SqliteAgentBookRepository;
 /** The status route's plain-lookup path. A spy, so a test can prove it was NOT consulted. */
 let reader: { lookupHuman: ReturnType<typeof vi.fn> };
 let logs: string[];
+/** The account TENANT signed in to, and the session's token: its rows are under the account. */
+let account: AccountId;
+let session: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
   world = new SqliteWorldStore(db);
   abRepo = new SqliteAgentBookRepository(db);
+  ({ accountId: account, token: session } = await signInAs(
+    sessionDepsOf(db),
+    { address: TENANT },
+    JWT_SECRET,
+  ));
   reader = { lookupHuman: vi.fn(async () => null) };
   logs = [];
   vi.spyOn(console, "log").mockImplementation((...a) => {
@@ -93,7 +102,7 @@ const entity = (over: Partial<EntityRecord> = {}): EntityRecord =>
     createTxHash: null,
     bindTxHash: null,
     fundTxHash: null,
-    ownerTenantId: TENANT,
+    ownerTenantId: account,
     walletProvider: "circle",
     publicId: "33333333-3333-3333-3333-333333333333",
     ...over,
@@ -104,7 +113,7 @@ function verifyGuardian(credential = "proof_of_human") {
   world.recordVerification({
     nullifier: "0xguardian",
     action: ACTION,
-    tenantId: TENANT,
+    tenantId: account,
     issuerSchemaId: null,
     credential,
     environment: "staging",
@@ -167,6 +176,7 @@ function makeApp(
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     worldId: {
       cfg: {
@@ -192,8 +202,7 @@ function makeApp(
   } as never);
 }
 
-const token = async () =>
-  (await signSession(TENANT, JWT_SECRET, 3600, Math.floor(Date.now() / 1000))).token;
+const token = async () => session;
 const callEntity = async (
   app: ReturnType<typeof buildApiApp>,
   entityId: string,
@@ -286,7 +295,7 @@ test("caps: three lifetime rows close the door on a fourth session", async () =>
     const row = abRepo.createSession({
       sessionId: randomUUID(),
       entityKey: "agent-1",
-      tenantId: TENANT,
+      tenantId: account,
       address: POCKET,
       nonce: "0",
       expiresAt: Date.now() + 60_000,
@@ -622,7 +631,7 @@ test("register: another submission already in flight for this agent is a 409, an
   const other = abRepo.createSession({
     sessionId: randomUUID(),
     entityKey: "agent-1",
-    tenantId: TENANT,
+    tenantId: account,
     address: POCKET,
     nonce: "0",
     expiresAt: Date.now() + 60_000,
@@ -682,7 +691,7 @@ test("a deployment with no submitter key refuses both write routes with 503 and 
     expect(b.error.message).toBe("AgentBook registration is not configured on this deployment");
   }
   // No session row was created: the refusal lands before any cap or repository work.
-  expect(abRepo.countSessionsSince(TENANT, 0)).toBe(0);
+  expect(abRepo.countSessionsSince(account, 0)).toBe(0);
   const cfg = await (await app.request("/config")).json();
   expect(cfg.agentBookRegistrationAvailable).toBe(false);
 });
@@ -775,7 +784,7 @@ const seedRow = (
   abRepo.createSession({
     sessionId,
     entityKey: "agent-1",
-    tenantId: TENANT,
+    tenantId: account,
     address: POCKET,
     nonce: "0",
     expiresAt: Date.now() + 60_000,
@@ -802,7 +811,7 @@ const seedAbandoned = (status: "pending" | "expired") => {
   abRepo.createSession({
     sessionId,
     entityKey: "agent-1",
-    tenantId: TENANT,
+    tenantId: account,
     address: POCKET,
     nonce: "0",
     expiresAt: Date.now() + 60_000,

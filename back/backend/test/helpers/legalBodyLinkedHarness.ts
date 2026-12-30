@@ -6,6 +6,7 @@ import {
   type PrivateKeyAccount,
   type PublicClient,
   type WalletClient,
+  createTestClient,
   createWalletClient,
   encodeAbiParameters,
   isAddressEqual,
@@ -16,10 +17,16 @@ import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { expect } from "vitest";
 import {
   iIdentityRegistryAbi,
-  legalManagerAbi,
+  legalBodyAbi,
   mockIdentityRegistryAbi,
 } from "../../src/abis/generated";
-import { signSession } from "../../src/auth/session";
+import type { AccountId } from "../../src/accounts/accountId";
+import type { Caller } from "../../src/accounts/caller";
+import {
+  assertLegalBodyContractFacts,
+  assertStartVersionOffered,
+} from "../../src/adapters/arc/bootVerify";
+import type { SessionStores } from "../../src/auth/session";
 import { anvilChain } from "../../src/chains";
 import {
   type CustomerCompanyDeps,
@@ -27,13 +34,22 @@ import {
   prepareCustomerStatement,
 } from "../../src/legalBody/customerCompany";
 import { buildStatementMessage, statementTypedDataWire } from "../../src/legalBody/statement";
+import {
+  assertAdoptionWordsServed,
+  assertContractFactsProvable,
+  assertSetUsable,
+  assertStartVersionAllowed,
+  legalTextsOf,
+} from "../../src/legalBody/texts/sets";
 import type {
   CompanyCheck,
   CompanyCheckRepository,
 } from "../../src/persistence/companyCheckRepository";
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { addDays, wyomingDate } from "../../src/util/wyomingCalendar";
+import { JWT_SECRET, signInAs } from "./accounts";
 import { recordHuman } from "./customerCompanyFixtures";
+import { A } from "./grantFixtures";
 import { type Json, type RequestTarget, answerOf, call } from "./legalBodyFixtures";
 import type { LegalBodyStack } from "./legalBodyStack";
 
@@ -47,6 +63,13 @@ import type { LegalBodyStack } from "./legalBodyStack";
  * The legal-body flow's own integration file keeps these steps to itself; they are copied here,
  * with the facts of the guardian's check made a parameter, so a file about what happens after the
  * link can start from a linked body.
+ *
+ * The orders are placed on the Charter pair (`CHARTER_VERSION`): the Charter of the legal body
+ * whose Guardian Wallet can be changed and whose adoption is written on chain, whose agreement has
+ * the words of adoption the factory's form signs. Each carries grant `A` of the grant fixtures: a
+ * deployment the harness runs on serves that pair, and declares its companies under that pair's
+ * declaration. A file proves first, before any order, that its own factory passes the checks the
+ * server runs at start for the pair it serves (`assertServedAtStart`).
  *
  * Every key is derived from anvil's published test mnemonic, never a real wallet, and every name
  * and filing number is an invention.
@@ -65,9 +88,16 @@ export function keyAt(addressIndex: number): PrivateKeyAccount {
   return privateKeyToAccount(toHex(privateKey));
 }
 
-export const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
+/** The session secret of the files' apps: the tests' own. */
+export { JWT_SECRET };
 /** The name every guardian here declares for its company. */
 export const COMPANY_NAME = "Example Test Holdings LLC";
+/** The Charter pair, by its agreement's version, as a deployment names it: the Charter of the
+ *  changeable guardian, with its declaration `2026-12-draft-4`. */
+export const CHARTER_VERSION = "2026-12-draft-8";
+/** The version of the legal body's code the files' chain adapters offer new legal bodies, as the
+ *  setting LEGAL_BODY_START_VERSION gives it by default. */
+const START_VERSION = 1;
 /** The identity-metadata key the factory reads the pointer under, and the pointer's version. */
 const POINTER_KEY = "legalBody";
 const POINTER_VERSION = 1n;
@@ -88,6 +118,8 @@ export interface LinkedHarness {
   tick: () => Promise<void>;
   checks: CompanyCheckRepository;
   store: SqliteWorldStore;
+  /** The accounts and the sessions the app reads: a guardian signs in through them. */
+  sessionStores: SessionStores;
   customerDeps: CustomerCompanyDeps;
   /** The clock the app, the sweeper and the chain adapter share, in milliseconds. */
   now: () => number;
@@ -96,6 +128,8 @@ export interface LinkedHarness {
 export interface Guardian {
   account: PrivateKeyAccount;
   address: Address;
+  /** The account its sign-in found or opened: its rows are under it. */
+  accountId: AccountId;
   /** A session for the order doors. */
   token: string;
   companyId: string;
@@ -120,6 +154,45 @@ export async function mined(pub: PublicClient, hash: Hex) {
   const receipt = await pub.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`setup transaction ${hash} reverted`);
   return receipt;
+}
+
+/**
+ * The checks the server runs at start for the pair it serves (`src/api/main.ts`), in its order,
+ * with the calling file's own client and factory. Off chain: an order can be placed on the pair
+ * named `agreementVersion`, it describes a start on the version new legal bodies start on here
+ * (`START_VERSION`), there is a factory to prove its contract facts against, and it has words of
+ * adoption that factory takes. On chain: the factory offers that version to new legal bodies, and
+ * what the pair's agreement says of the legal body's contract is proved on the factory's code.
+ * Each throws as the start stops. A pair that states no fact of the contract is refused: a chain
+ * file proves on the factory it deploys the pair it serves.
+ *
+ * Not run here: the gates of a production deployment, which a sandbox passes at once, and the
+ * check of the factory's wiring (owner, registry, controller grants), which is not the pair's and
+ * which `test/adapters/arc/legalBodyChain.int.test.ts` runs on a stack deployed the same way.
+ */
+export async function assertServedAtStart(
+  pub: PublicClient,
+  p: { factory: Address; agreementVersion: string },
+): Promise<void> {
+  const set = legalTextsOf(p.agreementVersion);
+  assertSetUsable(set);
+  assertStartVersionAllowed(set, START_VERSION);
+  assertContractFactsProvable(set, p.factory);
+  assertAdoptionWordsServed(set, p.factory);
+  const start = await assertStartVersionOffered(pub, {
+    factory: p.factory,
+    startVersion: BigInt(START_VERSION),
+  });
+  if (set.contractFacts === null)
+    throw new Error(
+      `the pair ${p.agreementVersion} states no fact of the legal body's contract: nothing is proved on the factory`,
+    );
+  await assertLegalBodyContractFacts(pub, {
+    factory: p.factory,
+    facts: set.contractFacts,
+    agreementVersion: set.agreement.text.version,
+    start,
+  });
 }
 
 /** The Wyoming date `days` days before the shared clock's: a formation date `days` days back. */
@@ -161,9 +234,10 @@ export function recordPassedCheck(
 }
 
 /**
- * A guardian of its own: the key at `index`, a verified human in the World store, and a customer
- * company declared through the company functions with the guardian's signed statement, then
- * checked as the operator records a passed check with `filings`.
+ * A guardian of its own: the key at `index`, signed in first (its account found or opened, its
+ * session for the order doors), a verified human in the World store under that account, and a
+ * customer company declared through the company functions with the guardian's signed statement,
+ * then checked as the operator records a passed check with `filings`.
  */
 export async function newGuardian(
   h: LinkedHarness,
@@ -171,12 +245,14 @@ export async function newGuardian(
   filings: CheckedFilings = {},
 ): Promise<Guardian> {
   const account = keyAt(index);
-  recordHuman(h.store, account.address, String(5_000 + index), h.now());
+  const { accountId, token } = await signInAs(h.sessionStores, account);
+  const caller: Caller = { accountId, wallet: account.address };
+  recordHuman(h.store, accountId, String(5_000 + index), h.now());
 
   const cc = h.customerDeps;
   const filingNumber = `TEST-${String(index).padStart(4, "0")}`;
   const declared = { companyName: COMPANY_NAME, filingNumber, synthetic: true };
-  const { fields } = prepareCustomerStatement(cc, account.address, declared);
+  const { fields } = prepareCustomerStatement(cc, caller, declared);
   const issuedAt = BigInt(Math.floor(h.now() / 1_000));
   const statement = statementTypedDataWire(
     cc.chainId,
@@ -184,21 +260,14 @@ export async function newGuardian(
     buildStatementMessage(fields, cc.text, issuedAt),
   );
   const signature = await account.signTypedData(JSON.parse(JSON.stringify(statement)));
-  const { companyId, created } = await createCustomerCompany(cc, account.address, {
+  const { companyId, created } = await createCustomerCompany(cc, caller, {
     ...declared,
     issuedAt: issuedAt.toString(),
     signature,
   });
   expect(created).toBe(true);
   recordPassedCheck(h, companyId, filingNumber, filings);
-
-  const { token } = await signSession(
-    account.address,
-    JWT_SECRET,
-    3_600,
-    Math.floor(Date.now() / 1_000),
-  );
-  return { account, address: account.address, token, companyId, filingNumber };
+  return { account, address: account.address, accountId, token, companyId, filingNumber };
 }
 
 /** The identity id the registry minted in this receipt. */
@@ -319,7 +388,7 @@ export async function asGuardian(
     h.pub,
     await walletOf(h.rpcUrl, g.account).writeContract({
       address: body,
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       functionName,
       account: g.account,
       chain: anvilChain,
@@ -339,10 +408,10 @@ async function door(
 }
 
 /**
- * A new order of `g`, whose agreement `g` adopts with its own wallet (the served adoption message,
- * signed as it arrives, as the web app has it do before any link), linked for `agentId` by
- * `owner`'s signature of the served link message as it arrives: the link door answers it
- * `deployed`.
+ * A new order of `g` on the Charter with grant `A`, whose agreement `g` adopts with its own wallet
+ * for `agentId` (the served adoption message, in the factory's form, signed as it arrives, as the
+ * web app has it do before any link), linked for `agentId` by `owner`'s signature of the served
+ * link message as it arrives: the link door answers it `deployed`.
  */
 export async function deployedOrder(
   h: LinkedHarness,
@@ -351,12 +420,23 @@ export async function deployedOrder(
   agentId: bigint,
   ttlSeconds = 3_600,
 ): Promise<{ id: string; body: Address }> {
-  const ordered = await door(h, "POST", ORDERS, g, { companyId: g.companyId });
+  const ordered = await door(h, "POST", ORDERS, g, {
+    companyId: g.companyId,
+    grant: structuredClone(A),
+  });
   expect(ordered.status).toBe(201);
   const id: string = ordered.body.id;
-  const adoption = await door(h, "POST", `${ORDERS}/${id}/adoption-message`, g, {});
+  // A block after the order is placed, as the chain makes one every half second: the message door
+  // dates the adoption by the head, and takes no head from before the second the order was placed.
+  await createTestClient({ chain: anvilChain, mode: "anvil", transport: http(h.rpcUrl) }).mine({
+    blocks: 1,
+  });
+  const adoption = await door(h, "POST", `${ORDERS}/${id}/adoption-message`, g, {
+    agentId: agentId.toString(),
+  });
   expect(adoption.status).toBe(200);
   const adopted = await door(h, "POST", `${ORDERS}/${id}/adoption`, g, {
+    agentId: agentId.toString(),
     issuedAt: adoption.body.issuedAt,
     signature: await g.account.signTypedData(adoption.body.typedData),
   });

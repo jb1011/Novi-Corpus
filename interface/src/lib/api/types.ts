@@ -2280,13 +2280,19 @@ export const GRANT_VIEW_KEYS = [
   "scheduleA",
 ] as const satisfies readonly (keyof GrantView)[];
 
-/** `GET /legal-body-orders/:id/grant-safety`. Times are unix seconds. */
+/** `GET /legal-body-orders/:id/grant-safety`. Times are unix seconds. `presence.status` is of the
+ *  check the adoption doors would take, else of the newest check of the order's own grant:
+ *  `pending` while its request is open, `passed` inside its 15 minutes, `expired` after them,
+ *  `used` once adopted, `none` otherwise (no check, a failed one, a request never answered).
+ *  `presence.admitted`: where the check is required, whether the account is one Novi Corpus admits
+ *  without World ID, whose check passes at once with no World App (never enrolled). */
 export type GrantSafetyView = {
   needed: boolean;
   presence: {
     required: boolean;
     enrolled: boolean;
-    status: string;
+    admitted: boolean;
+    status: "none" | "pending" | "passed" | "expired" | "used";
     passedAt: number | null;
     validUntil: number | null;
   };
@@ -2374,4 +2380,74 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<GrantSafetyView["notice"]["status"], (typeof GRANT_SAFETY_NOTICE_STATUSES)[number]>>,
   Exhaustive<Exclude<keyof GuardianEmailView, (typeof GUARDIAN_EMAIL_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof RecordedGuardianEmail, (typeof RECORDED_GUARDIAN_EMAIL_KEYS)[number]>>,
+];
+
+/* ── The presence check in World App, before a grant is served for signature ─────────────────── */
+
+/** The presence block of `GET /legal-body-orders/:id/grant-safety`. */
+export const GRANT_SAFETY_PRESENCE_KEYS = [
+  "required",
+  "enrolled",
+  "admitted",
+  "status",
+  "passedAt",
+  "validUntil",
+] as const satisfies readonly (keyof GrantSafetyView["presence"])[];
+export const GRANT_SAFETY_PRESENCE_STATUSES = [
+  "none",
+  "pending",
+  "passed",
+  "expired",
+  "used",
+] as const satisfies readonly GrantSafetyView["presence"]["status"][];
+
+/** `POST /legal-body-orders/:id/presence`: the check, the link World App opens, and the end of its
+ *  request (unix seconds). The same check is answered again while its request is open. For an
+ *  account Novi Corpus admits without World ID the check passed at once: `admitted` true and no
+ *  link (`connectorURI` null). */
+export type PresenceRequestAnswer = {
+  checkId: string;
+  connectorURI: string | null;
+  /** For an admitted account, the row's request end, which may be past when the same check is
+   *  answered again: the times that matter there are the view's `passedAt` and `validUntil`. */
+  expiresAt: number;
+  admitted: boolean;
+};
+export const PRESENCE_REQUEST_ANSWER_KEYS = [
+  "checkId",
+  "connectorURI",
+  "expiresAt",
+  "admitted",
+] as const satisfies readonly (keyof PresenceRequestAnswer)[];
+
+/** `GET /legal-body-orders/:id/presence/:checkId`. `code` and `message` (the code's sentence) are
+ *  set when the check failed; `passedAt` and `validUntil` when it passed. Unix seconds. */
+export type PresenceCheckStatus = {
+  status: "pending" | "passed" | "failed" | "expired";
+  code: string | null;
+  message: string | null;
+  passedAt: number | null;
+  validUntil: number | null;
+};
+export const PRESENCE_CHECK_STATUS_KEYS = [
+  "status",
+  "code",
+  "message",
+  "passedAt",
+  "validUntil",
+] as const satisfies readonly (keyof PresenceCheckStatus)[];
+export const PRESENCE_CHECK_STATUSES = [
+  "pending",
+  "passed",
+  "failed",
+  "expired",
+] as const satisfies readonly PresenceCheckStatus["status"][];
+
+/** Fails `tsc` when a presence view has a key, or a status, its runtime list leaves out. */
+export type PresenceKeyListsAreExhaustive = [
+  Exhaustive<Exclude<keyof GrantSafetyView["presence"], (typeof GRANT_SAFETY_PRESENCE_KEYS)[number]>>,
+  Exhaustive<Exclude<GrantSafetyView["presence"]["status"], (typeof GRANT_SAFETY_PRESENCE_STATUSES)[number]>>,
+  Exhaustive<Exclude<keyof PresenceRequestAnswer, (typeof PRESENCE_REQUEST_ANSWER_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof PresenceCheckStatus, (typeof PRESENCE_CHECK_STATUS_KEYS)[number]>>,
+  Exhaustive<Exclude<PresenceCheckStatus["status"], (typeof PRESENCE_CHECK_STATUSES)[number]>>,
 ];

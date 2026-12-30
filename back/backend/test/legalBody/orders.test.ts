@@ -35,6 +35,7 @@ import { withKeyedLock } from "../../src/payments/keyedMutex";
 import type { CompanyCheckResult } from "../../src/persistence/companyCheckRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -167,7 +168,7 @@ function reserve(id: string, deadline = Math.floor(Date.now() / 1000) + 3600): v
 describe("createOrder", () => {
   test("a verified human orders a body for a checked customer company: a draft with its agreement frozen, in one write", () => {
     const companyId = company(tenant);
-    const view = createOrder(orderDeps(), tenant, { companyId });
+    const view = createOrder(orderDeps(), legacyCaller(tenant), { companyId });
 
     const row = s.repo.findById(view.id);
     expect(row).toBeDefined();
@@ -218,9 +219,13 @@ describe("createOrder", () => {
   });
 
   test("the agreement takes the deployment's amendment delay", () => {
-    const view = createOrder(orderDeps({ amendmentDelaySeconds: 2_592_000 }), tenant, {
-      companyId: company(tenant),
-    });
+    const view = createOrder(
+      orderDeps({ amendmentDelaySeconds: 2_592_000 }),
+      legacyCaller(tenant),
+      {
+        companyId: company(tenant),
+      },
+    );
     expect(view.amendmentDelay).toBe(2_592_000);
     const verified = readVerifiedAgreement(s.docStore, view.id, view.agreement?.hash as Hex);
     expect(JSON.parse(verified?.manifest ?? "{}").amendmentDelay).toBe(2_592_000);
@@ -240,17 +245,17 @@ describe("createOrder", () => {
 
     // 1. A real human: before the wording, on a production deployment too.
     refused(
-      () => createOrder(orderDeps(), unverified, { companyId: ofUnverified }),
+      () => createOrder(orderDeps(), legacyCaller(unverified), { companyId: ofUnverified }),
       "guardian_not_verified",
       403,
     );
     refused(
-      () => createOrder(production, unverified, { companyId: ofUnverified }),
+      () => createOrder(production, legacyCaller(unverified), { companyId: ofUnverified }),
       "guardian_not_verified",
       403,
     );
     refused(
-      () => createOrder(orderDeps({ world: undefined }), tenant, { companyId: mine }),
+      () => createOrder(orderDeps({ world: undefined }), legacyCaller(tenant), { companyId: mine }),
       "unavailable",
       503,
     );
@@ -258,7 +263,7 @@ describe("createOrder", () => {
     // 2. The wording: a production deployment does not serve a draft, before any company is read.
     for (const companyId of [mine, theirs, "co_unknown"]) {
       const err = refused(
-        () => createOrder(production, tenant, { companyId }),
+        () => createOrder(production, legacyCaller(tenant), { companyId }),
         "legal_text_not_approved",
         503,
       );
@@ -267,19 +272,19 @@ describe("createOrder", () => {
 
     // 3. The tenant's company, with one answer for not-yours and unknown, then its eligibility.
     const notYours = refused(
-      () => createOrder(orderDeps(), tenant, { companyId: theirs }),
+      () => createOrder(orderDeps(), legacyCaller(tenant), { companyId: theirs }),
       "not_found",
       404,
     );
     const unknown = refused(
-      () => createOrder(orderDeps(), tenant, { companyId: "co_unknown" }),
+      () => createOrder(orderDeps(), legacyCaller(tenant), { companyId: "co_unknown" }),
       "not_found",
       404,
     );
     expect(notYours.message).toBe(unknown.message);
     expect(notYours.details).toEqual(unknown.details);
     const ineligible = refused(
-      () => createOrder(orderDeps(), tenant, { companyId: unchecked }),
+      () => createOrder(orderDeps(), legacyCaller(tenant), { companyId: unchecked }),
       "company_not_eligible",
       409,
     );
@@ -303,7 +308,7 @@ describe("createOrder", () => {
     });
     for (const companyId of [passed, passedOwingPayment, recheckedAfterReinstatement]) {
       expect(companyEligible(deps, companyId), companyId).toBe(true);
-      expect(createOrder(deps, tenant, { companyId }).state).toBe("draft");
+      expect(createOrder(deps, legacyCaller(tenant), { companyId }).state).toBe("draft");
     }
 
     const abandoned = company(tenant, { filingNumber: filing() });
@@ -323,7 +328,11 @@ describe("createOrder", () => {
     const before = rowCount();
     for (const [name, companyId] of Object.entries(refusedCases)) {
       expect(companyEligible(deps, companyId), name).toBe(false);
-      refused(() => createOrder(deps, tenant, { companyId }), "company_not_eligible", 409);
+      refused(
+        () => createOrder(deps, legacyCaller(tenant), { companyId }),
+        "company_not_eligible",
+        409,
+      );
     }
     expect(companyEligible(deps, "co_unknown")).toBe(false);
     expect(rowCount()).toBe(before);
@@ -336,40 +345,56 @@ describe("createOrder", () => {
     const theirs = company(otherTenant, { filingNumber: "TEST-0003" });
 
     // The other tenant fills its own cap first: it does not count against this tenant.
-    for (let i = 0; i < 3; i++) createOrder(deps, otherTenant, { companyId: theirs });
-    refused(() => createOrder(deps, otherTenant, { companyId: theirs }), "legal_body_cap", 409);
+    for (let i = 0; i < 3; i++) createOrder(deps, legacyCaller(otherTenant), { companyId: theirs });
+    refused(
+      () => createOrder(deps, legacyCaller(otherTenant), { companyId: theirs }),
+      "legal_body_cap",
+      409,
+    );
 
-    const a = createOrder(deps, tenant, { companyId: first });
-    createOrder(deps, tenant, { companyId: first });
-    createOrder(deps, tenant, { companyId: second });
+    const a = createOrder(deps, legacyCaller(tenant), { companyId: first });
+    createOrder(deps, legacyCaller(tenant), { companyId: first });
+    createOrder(deps, legacyCaller(tenant), { companyId: second });
     for (const companyId of [first, second]) {
-      const err = refused(() => createOrder(deps, tenant, { companyId }), "legal_body_cap", 409);
+      const err = refused(
+        () => createOrder(deps, legacyCaller(tenant), { companyId }),
+        "legal_body_cap",
+        409,
+      );
       expect(err.message).toBe(LEGAL_BODY_SENTENCES.legal_body_cap);
     }
     expect(s.repo.listByTenant(tenant)).toHaveLength(3);
 
     // A reserved order is still open; an abandoned draft is not.
     reserve(a.id);
-    refused(() => createOrder(deps, tenant, { companyId: first }), "legal_body_cap", 409);
+    refused(
+      () => createOrder(deps, legacyCaller(tenant), { companyId: first }),
+      "legal_body_cap",
+      409,
+    );
     const [, b] = s.repo.listByTenant(tenant);
-    await abandonOrder(deps, tenant, b?.legalBodyId ?? "");
-    expect(createOrder(deps, tenant, { companyId: second }).state).toBe("draft");
+    await abandonOrder(deps, acct(tenant), b?.legalBodyId ?? "");
+    expect(createOrder(deps, legacyCaller(tenant), { companyId: second }).state).toBe("draft");
   });
 
   test("the daily order cap refuses the eleventh order in 24 hours, abandoned ones included", async () => {
     const companyId = company(tenant);
     const deps = orderDeps();
     for (let i = 0; i < 10; i++) {
-      const view = createOrder(deps, tenant, { companyId });
-      await abandonOrder(deps, tenant, view.id);
+      const view = createOrder(deps, legacyCaller(tenant), { companyId });
+      await abandonOrder(deps, acct(tenant), view.id);
     }
-    const err = refused(() => createOrder(deps, tenant, { companyId }), "legal_body_orders", 429);
+    const err = refused(
+      () => createOrder(deps, legacyCaller(tenant), { companyId }),
+      "legal_body_orders",
+      429,
+    );
     expect(err.message).toBe(LEGAL_BODY_SENTENCES.legal_body_orders);
     expect(rowCount()).toBe(10);
 
     // The window is 24 hours: a day later the same tenant may order again.
     const later = orderDeps({ now: () => Date.now() + DAY_MS + 2_000 });
-    expect(createOrder(later, tenant, { companyId }).state).toBe("draft");
+    expect(createOrder(later, legacyCaller(tenant), { companyId }).state).toBe("draft");
   });
 
   test("two orders at once with one place left create exactly one, each on its own connection", async () => {
@@ -385,11 +410,11 @@ describe("createOrder", () => {
       const companyId = company(tenant, {}, one);
       const first = orderDeps({}, one);
       const second = orderDeps({}, two);
-      createOrder(first, tenant, { companyId });
-      createOrder(first, tenant, { companyId });
+      createOrder(first, legacyCaller(tenant), { companyId });
+      createOrder(first, legacyCaller(tenant), { companyId });
 
       const results = await Promise.allSettled(
-        [first, second].map(async (deps) => createOrder(deps, tenant, { companyId })),
+        [first, second].map(async (deps) => createOrder(deps, legacyCaller(tenant), { companyId })),
       );
       expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
@@ -413,7 +438,7 @@ describe("createOrder", () => {
     }
     const docStore = new ManifestWriteFails();
     const companyId = company(tenant);
-    expect(() => createOrder(orderDeps({ docStore }), tenant, { companyId })).toThrow(
+    expect(() => createOrder(orderDeps({ docStore }), legacyCaller(tenant), { companyId })).toThrow(
       "the disk is full",
     );
     expect(rowCount()).toBe(0);
@@ -430,7 +455,7 @@ describe("createOrder", () => {
     const repo = Object.create(s.repo) as SqliteLegalBodyRepository;
     repo.freezeAgreement = () => false;
     const companyId = company(tenant);
-    expect(() => createOrder(orderDeps({ repo }), tenant, { companyId })).toThrow();
+    expect(() => createOrder(orderDeps({ repo }), legacyCaller(tenant), { companyId })).toThrow();
     expect(rowCount()).toBe(0);
     expect(eventCount()).toBe(0);
     // At most two orphan files, named by an id no row holds.
@@ -443,8 +468,8 @@ describe("createOrder", () => {
 describe("abandonOrder", () => {
   test("a draft becomes abandoned, written by the tenant", async () => {
     const deps = orderDeps();
-    const view = createOrder(deps, tenant, { companyId: company(tenant) });
-    const after = await abandonOrder(deps, tenant, view.id);
+    const view = createOrder(deps, legacyCaller(tenant), { companyId: company(tenant) });
+    const after = await abandonOrder(deps, acct(tenant), view.id);
     expect(after.state).toBe("abandoned");
     expect(after).toEqual(orderViewOf(deps, rowOf(view.id)));
     const last = s.repo.listEvents(view.id).at(-1);
@@ -453,7 +478,7 @@ describe("abandonOrder", () => {
 
     // Nothing leaves `abandoned`.
     const again = await refusedAsync(
-      () => abandonOrder(deps, tenant, view.id),
+      () => abandonOrder(deps, acct(tenant), view.id),
       "order_closed",
       409,
     );
@@ -462,30 +487,34 @@ describe("abandonOrder", () => {
 
   test("a reserved order is a 409 and stays reserved", async () => {
     const deps = orderDeps();
-    const view = createOrder(deps, tenant, { companyId: company(tenant) });
+    const view = createOrder(deps, legacyCaller(tenant), { companyId: company(tenant) });
     reserve(view.id);
-    await refusedAsync(() => abandonOrder(deps, tenant, view.id), "order_closed", 409);
+    await refusedAsync(() => abandonOrder(deps, acct(tenant), view.id), "order_closed", 409);
     expect(s.repo.findById(view.id)?.bindingState).toBe("reserved");
   });
 
   test("another tenant's order and an unknown id get the same 404, and nothing moves", async () => {
     const deps = orderDeps();
-    const view = createOrder(deps, tenant, { companyId: company(tenant) });
+    const view = createOrder(deps, legacyCaller(tenant), { companyId: company(tenant) });
     const notYours = await refusedAsync(
-      () => abandonOrder(deps, otherTenant, view.id),
+      () => abandonOrder(deps, acct(otherTenant), view.id),
       "not_found",
       404,
     );
     const unknown = await refusedAsync(
-      () => abandonOrder(deps, otherTenant, "lb_00000000-0000-4000-8000-000000000000"),
+      () => abandonOrder(deps, acct(otherTenant), "lb_00000000-0000-4000-8000-000000000000"),
       "not_found",
       404,
     );
     expect(notYours.message).toBe(unknown.message);
     expect(s.repo.findById(view.id)?.bindingState).toBe("draft");
 
-    expect(requireOwnedOrder(deps, tenant, view.id).legalBodyId).toBe(view.id);
-    const read = refused(() => requireOwnedOrder(deps, otherTenant, view.id), "not_found", 404);
+    expect(requireOwnedOrder(deps, acct(tenant), view.id).legalBodyId).toBe(view.id);
+    const read = refused(
+      () => requireOwnedOrder(deps, acct(otherTenant), view.id),
+      "not_found",
+      404,
+    );
     expect(read.message).toBe(notYours.message);
   });
 
@@ -493,24 +522,26 @@ describe("abandonOrder", () => {
     const deps = orderDeps();
     const companyId = company(tenant);
     const otherFactory = s.repo.create({
-      tenantId: tenant,
+      tenantId: acct(tenant),
+      guardian: tenant,
       companyId,
       chainId: CHAIN_ID,
       factory: OTHER_FACTORY,
       amendmentDelay: 172_800,
     });
     const otherChain = s.repo.create({
-      tenantId: tenant,
+      tenantId: acct(tenant),
+      guardian: tenant,
       companyId,
       chainId: CHAIN_ID + 1,
       factory: FACTORY,
       amendmentDelay: 172_800,
     });
     for (const row of [otherFactory, otherChain]) {
-      const owned = requireOwnedOrder(deps, tenant, row.legalBodyId);
+      const owned = requireOwnedOrder(deps, acct(tenant), row.legalBodyId);
       expect(orderViewOf(deps, owned).state).toBe("draft");
       const err = await refusedAsync(
-        () => abandonOrder(deps, tenant, row.legalBodyId),
+        () => abandonOrder(deps, acct(tenant), row.legalBodyId),
         "other_deployment",
         409,
       );
@@ -521,7 +552,7 @@ describe("abandonOrder", () => {
 
   test("the abandon waits for the order's lock, and two at once abandon once", async () => {
     const deps = orderDeps();
-    const view = createOrder(deps, tenant, { companyId: company(tenant) });
+    const view = createOrder(deps, legacyCaller(tenant), { companyId: company(tenant) });
     expect(orderLockKey(view.id)).toBe(`legal-body:${view.id}`);
 
     let release: () => void = () => {};
@@ -533,8 +564,8 @@ describe("abandonOrder", () => {
         }),
     );
     const results = Promise.allSettled([
-      abandonOrder(deps, tenant, view.id),
-      abandonOrder(deps, tenant, view.id),
+      abandonOrder(deps, acct(tenant), view.id),
+      abandonOrder(deps, acct(tenant), view.id),
     ]);
     await new Promise((resolve) => setImmediate(resolve));
     expect(s.repo.findById(view.id)?.bindingState).toBe("draft");
@@ -554,7 +585,7 @@ describe("abandonOrder", () => {
 describe("toOrderView", () => {
   test("the view serialises with JSON.stringify, and carries ids, hex, decimals and numbers only", () => {
     const deps = orderDeps();
-    const view = createOrder(deps, tenant, { companyId: company(tenant) });
+    const view = createOrder(deps, legacyCaller(tenant), { companyId: company(tenant) });
     reserve(view.id, 1_900_000_000);
     expect(s.repo.markDeployed(view.id, { txHash: H("c"), deployedAt: 1_800_000_000 })).toBe(true);
     const row = rowOf(view.id);

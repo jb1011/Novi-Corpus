@@ -21,6 +21,7 @@ import {
   type StatementEvidence,
   type StatementRecord,
 } from "../../src/persistence/legalBodyStatementRepository";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
 import {
   H,
@@ -61,7 +62,8 @@ let otherBodyId: string;
 /** A new legal body, a draft, of the company above: on the deployment above unless told otherwise. */
 function newBody(over: Partial<Deployment> = {}): string {
   return stores.repo.create({
-    tenantId: ANVIL_ACCOUNT_2.address,
+    tenantId: acct(ANVIL_ACCOUNT_2.address),
+    guardian: ANVIL_ACCOUNT_2.address,
     companyId,
     ...DEPLOYMENT,
     ...over,
@@ -73,7 +75,8 @@ function newBody(over: Partial<Deployment> = {}): string {
 function bodyIn(other: Database.Database): string {
   const s = openLegalBodyStores(other);
   return s.repo.create({
-    tenantId: ANVIL_ACCOUNT_2.address,
+    tenantId: acct(ANVIL_ACCOUNT_2.address),
+    guardian: ANVIL_ACCOUNT_2.address,
     companyId: customerCompany(s, ANVIL_ACCOUNT_2.address),
     ...DEPLOYMENT,
     amendmentDelay: 172_800,
@@ -656,7 +659,7 @@ describe("beside the legal-body schema step", () => {
       migrate(v1);
 
       expect(v1.prepare(LEGAL_BODY_OBJECTS).all()).toEqual(definedLegalBodies);
-      expect(storedVersion(v1)).toBe("2");
+      expect(storedVersion(v1)).toBe("3");
       expect(v1.prepare(LOG_OBJECTS).all()).toEqual(definedLog);
       expect(v1.inTransaction).toBe(false);
       // The log works against the tables created again: its foreign key holds them.

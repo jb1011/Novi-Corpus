@@ -1,4 +1,5 @@
 import type { Address } from "viem";
+import { type AccountId, accountTag, sameAccount } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import type { FormationPartyRepository } from "../persistence/formationPartyRepository";
@@ -33,7 +34,8 @@ import { refusal } from "./sentences";
  *
  * Both doors start with the real-human check. The address is the Guardian's own entry; it is shown
  * to the signed-in Guardian and is not confirmed by a code. No ops line holds an address: a write
- * is one line, `guardian_email_recorded`, with the version and the tenant's first ten characters.
+ * is one line, `guardian_email_recorded`, with the version and the account's short tag
+ * (`accountTag`).
  */
 
 /** The address's deps beside the order doors': the record, the parties a formed company's
@@ -41,8 +43,8 @@ import { refusal } from "./sentences";
 export interface GuardianEmailDeps {
   emails: GuardianEmailRepository;
   parties: Pick<FormationPartyRepository, "findByCompanyId">;
-  /** The bucket of changes of the address of one Guardian, by the tenant's wallet in lower case:
-   *  a change takes one token; a first recording and the same address again take none. */
+  /** The bucket of changes of the address of one Guardian, by the account id in lower case: a
+   *  change takes one token; a first recording and the same address again take none. */
   changeBucket: (tenantId: string) => { take(): boolean };
 }
 
@@ -97,7 +99,7 @@ function alsoNotifiedUntil(row: GuardianEmail, at: number): number | null {
 function proposedFor(
   orders: LegalBodyOrderDeps,
   deps: GuardianEmailDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   orderId: string | undefined,
 ): string | null {
   if (orderId === undefined || orderId === "") return null;
@@ -110,7 +112,7 @@ function proposedFor(
     party === undefined ||
     party.deletedAt !== null ||
     party.synthetic ||
-    party.tenantId.toLowerCase() !== tenantId.toLowerCase()
+    !sameAccount(party.tenantId, tenantId)
   )
     return null;
   return guardianEmailOf(party.email) ?? null;
@@ -120,7 +122,7 @@ function proposedFor(
 export function readGuardianEmail(
   orders: LegalBodyOrderDeps,
   deps: GuardianEmailDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   orderId: string | undefined,
 ): GuardianEmailView {
   assertRealHuman(orders.world, tenantId, orders.environment);
@@ -151,7 +153,7 @@ export function readGuardianEmail(
 export function recordGuardianEmail(
   orders: LegalBodyOrderDeps,
   deps: GuardianEmailDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   body: unknown,
 ): RecordedGuardianEmail {
   assertRealHuman(orders.world, tenantId, orders.environment);
@@ -177,7 +179,7 @@ export function recordGuardianEmail(
   if (written)
     opsLog("guardian_email_recorded", {
       level: "info",
-      tenant: tenantId.slice(0, 10),
+      tenant: accountTag(tenantId),
       version: row.version,
     });
   return {

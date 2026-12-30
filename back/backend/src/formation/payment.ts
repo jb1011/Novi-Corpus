@@ -166,7 +166,7 @@ export interface FormationPaymentView {
    * authorizer to be got wrong, in a package that already relays the transfer message rather than
    * building it — and the authorizer is the part a client cannot get right on its own: it is the
    * address that SIGNED, which is `payer_address` once a settle has been attempted and the
-   * guardian's wallet only before that.
+   * quote's payer (`quote_payer`) only before that.
    */
   cancelTypedData?: {
     domain: TransferAuthorizationDomain;
@@ -194,28 +194,34 @@ export function newPaymentNonce(): Hex {
   return `0x${randomBytes(32).toString("hex")}` as Hex;
 }
 
-/** The guardian's own wallet — the address that must sign, and the only one that may.
- *
- *  A company's `tenant_id` IS the guardian's wallet: sessions are minted by SIWE over that
- *  address, and the onboard door forces `roles.guardian` to it. So "the guardian of this company"
- *  and "the tenant that owns this company row" are the same address by construction, and this
- *  function exists to say so in one place rather than have four call sites each decide. */
-export function guardianOf(company: { tenantId: string }): Address {
-  return company.tenantId as Address;
+/**
+ * The wallet a quote names as its payer (`quote_payer`): the one wallet that may sign it, and the
+ * authorizer of its authorization until a settle names one. Throws for a quote that names none: a
+ * row of before that the one-time fill of the accounts could not name. Such a quote is never
+ * served, signed or settled, and nothing is read in its place: a company's account id is not a
+ * wallet.
+ */
+export function quotePayerOf(
+  payment: Pick<FormationPaymentRecord, "paymentId" | "quotePayer">,
+): Address {
+  if (payment.quotePayer === null)
+    throw new Error(`formation payment ${payment.paymentId}: the quote names no payer`);
+  return payment.quotePayer;
 }
 
 /**
  * Build the signable quote for a `quoted` row.
  *
- * Every number the guardian signs comes off the ROW (`amount_usdc`, `nonce`, `valid_before`) and
- * every address comes from the pinned config. Nothing is read from live config, which is the
- * point: §6.3's "value == the STORED quote amount, never live config".
+ * Every number the guardian signs comes off the ROW (`amount_usdc`, `nonce`, `valid_before`), and
+ * so do the payee and the payer (`pay_to`, `quote_payer`). Nothing is read from live config, which
+ * is the point: §6.3's "value == the STORED quote amount, never live config". A row that names no
+ * payer throws (`quotePayerOf`).
  */
 export function quoteOf(
   payment: FormationPaymentRecord,
-  guardian: Address,
   domain: TransferAuthorizationDomain,
 ): FormationQuote {
+  const from = quotePayerOf(payment);
   const value = payment.amountUsdc.toString();
   const validBefore = String(payment.validBefore);
   return {
@@ -237,7 +243,7 @@ export function quoteOf(
       types: TRANSFER_WITH_AUTHORIZATION_TYPES,
       primaryType: "TransferWithAuthorization",
       message: {
-        from: guardian,
+        from,
         to: payment.payTo,
         value,
         validAfter: "0",
@@ -255,10 +261,12 @@ export function quoteOf(
  * though the sweeper has not got to it yet, and offering its typed data would walk a guardian
  * through a wallet prompt for an authorization the token would reject. The clock is the truth;
  * the row's status is a record of when we last looked at it.
+ *
+ * A live row that names no payer, and whose settle named none either, throws (`quotePayerOf`):
+ * there is no wallet to serve a quote or a cancellation for.
  */
 export function paymentView(
   payment: FormationPaymentRecord,
-  guardian: Address,
   cfg: Pick<FormationPaymentConfig, "domain">,
   nowSec: number,
 ): FormationPaymentView {
@@ -270,7 +278,7 @@ export function paymentView(
   // A cancellation is offerable while the row is LIVE — including the `settling` one the fast
   // path exists for, and the `quoted` one whose TTL has passed while its authorization has not.
   // The AUTHORIZER is the address that signed: `payer_address` once a settle has been attempted,
-  // and the guardian's wallet before that. Nothing else is cancellable: a terminal row's nonce is
+  // and the quote's payer before that. Nothing else is cancellable: a terminal row's nonce is
   // already retired or already dead.
   const live = payment.status === "quoted" || payment.status === "settling";
   return {
@@ -287,14 +295,17 @@ export function paymentView(
     refundTxHash: payment.refundTxHash,
     nonce: payment.nonce,
     domain: cfg.domain ?? null,
-    ...(signable && cfg.domain ? { quote: quoteOf(payment, guardian, cfg.domain) } : {}),
+    ...(signable && cfg.domain ? { quote: quoteOf(payment, cfg.domain) } : {}),
     ...(live && cfg.domain
       ? {
           cancelTypedData: {
             domain: cfg.domain,
             types: CANCEL_AUTHORIZATION_TYPES,
             primaryType: "CancelAuthorization" as const,
-            message: { authorizer: payment.payerAddress ?? guardian, nonce: payment.nonce },
+            message: {
+              authorizer: payment.payerAddress ?? quotePayerOf(payment),
+              nonce: payment.nonce,
+            },
           },
         }
       : {}),
@@ -329,6 +340,9 @@ export function feeAtomicFor(
  * `amountAtomic` is what the row asks for, the formation fee unless the caller passes the fee of
  * the company's provider (`feeAtomicFor`). Like the payee, it is copied onto the row here and
  * never read from config again for this payment.
+ *
+ * `payer` is the wallet of the caller that asks for the quote, the one wallet that may sign it:
+ * the row keeps it (`quote_payer`), and every later read of the payer is the row's.
  */
 export function insertQuote(
   cfg: Pick<
@@ -336,6 +350,7 @@ export function insertQuote(
     "feeAtomic" | "quoteTtlMs" | "payments" | "revenueAddress" | "chainHead" | "settleGraceMs"
   >,
   companyId: string,
+  payer: Address,
   nowMs: number,
   amountAtomic: bigint = cfg.feeAtomic,
 ): string {
@@ -353,6 +368,9 @@ export function insertQuote(
     // the served quote, local verification, the executor's calldata, the cancel message — takes
     // the payee off the row.
     payTo: cfg.revenueAddress,
+    // The payer, from the caller and never from the company: an account may hold more than one
+    // wallet, and the quote is for the one that asked.
+    quotePayer: payer,
     // …and the window floor for the log-based resolver (B1 gate A3).
     quotedBlock: head === null ? null : Number(head),
   });

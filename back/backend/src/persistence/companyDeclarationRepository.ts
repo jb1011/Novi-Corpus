@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { Address, Hex } from "viem";
+import { type AccountId, requireAccountId } from "../accounts/accountId";
 
 /**
  * A CUSTOMER'S DECLARATION: the statement of authority by which a guardian names an existing
@@ -21,7 +22,7 @@ export const filingKeyOf = (filingNumber: string): string =>
 
 export interface CompanyDeclaration {
   companyId: string;
-  tenantId: Address;
+  tenantId: AccountId;
   humanNullifier: string;
   declarantName: string | null; // null once erased
   declarantTitle: string | null;
@@ -95,7 +96,7 @@ interface Row {
 function toDeclaration(r: Row): CompanyDeclaration {
   return {
     companyId: r.company_id,
-    tenantId: r.tenant_id as Address,
+    tenantId: requireAccountId("tenantId", r.tenant_id),
     humanNullifier: r.human_nullifier,
     declarantName: r.declarant_name,
     declarantTitle: r.declarant_title,
@@ -169,8 +170,9 @@ export class SqliteCompanyDeclarationRepository implements CompanyDeclarationRep
   insert(d: NewCompanyDeclaration): void {
     this.stmts.insert.run({
       company_id: d.companyId,
-      // Stored as it arrives from the session, already checksummed.
-      tenant_id: d.tenantId,
+      // An account id, in its one spelling: a legacy id given in another letter case is written in
+      // EIP-55, and anything that is not an account id is refused here, before the write.
+      tenant_id: requireAccountId("tenantId", d.tenantId),
       human_nullifier: d.humanNullifier,
       declarant_name: d.declarantName,
       declarant_title: d.declarantTitle,

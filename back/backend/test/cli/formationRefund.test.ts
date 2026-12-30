@@ -78,6 +78,7 @@ function seed(status: "settled" | "quoted"): { companyId: string; paymentId: str
     nonce: `0x${"a1".repeat(32)}` as Hex,
     validBefore: 2_000_000_000,
     payTo: REVENUE,
+    quotePayer: "0x000000000000000000000000000000000000000A" as Address,
   });
   if (status === "settled") {
     payments.markSettling(paymentId, {
@@ -215,6 +216,7 @@ test("an ABANDONED formed company's settled payment is refunded: the command rea
     nonce: `0x${"b2".repeat(32)}` as Hex,
     validBefore: 2_000_000_000,
     payTo: REVENUE,
+    quotePayer: tenantId as Address,
   });
   payments.markSettling(paymentId, { payerAddress: tenantId, signature: `0x${"11".repeat(65)}` });
   payments.markSettled(paymentId, TX);

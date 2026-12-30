@@ -1,4 +1,5 @@
 import { getAddress } from "viem";
+import type { Caller } from "../accounts/caller";
 import { CANCEL_AUTHORIZATION_TYPES, resolveAuthorizationOutcome } from "../adapters/arc/usdcToken";
 import type { CreateCompanyDeps } from "../formation/company";
 import {
@@ -12,9 +13,9 @@ import {
   type FormationPaymentConfig,
   type FormationQuote,
   feeAtomicFor,
-  guardianOf,
   insertQuote,
   quoteOf,
+  quotePayerOf,
 } from "../formation/payment";
 import { assertGuardianResidenceAtDoor } from "../identity/residence";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
@@ -258,10 +259,11 @@ function assertFormedPaymentResidence(deps: FormationPaymentDeps, company: Compa
  *
  * The order is the design's, and every step of it is load-bearing:
  *
- *  0. a company for a legal body passes the door checks first: the Guardian's wallet and the
- *     company's names, each asked again when its verdict is more than a day old, and any open
- *     hold of the account. A refusal is THROWN, with its code and fixed sentence, before anything
- *     is read of the payment: no money moves for an account under review;
+ *  0. a company for a legal body passes the door checks first: the Guardian's wallet (the
+ *     caller's) and the company's names, each asked again when its verdict is more than a day
+ *     old, and any open hold of the account. A refusal is THROWN, with its code and fixed
+ *     sentence, before anything is read of the payment: no money moves for an account under
+ *     review;
  *     then a customer's own company must have passed its check and have a linked legal body,
  *     at this moment rather than at quote time: a quote stays signable for its whole window
  *     and its grace, and a revocation inside that window must stop the settlement
@@ -270,10 +272,12 @@ function assertFormedPaymentResidence(deps: FormationPaymentDeps, company: Compa
  *     owns; accepting a second signature for it is the double charge;
  *  2. the clock, before anything expensive. A quote past `validBefore` cannot settle, and saying
  *     so here is kinder than a revert;
- *  3. `from` must be THE COMPANY'S GUARDIAN — the tenant that owns the row, which is the wallet
- *     SIWE minted the session over and the address the onboard door forces `roles.guardian` to.
- *     Not "the caller": the caller is already authenticated as that tenant, and this check is
- *     what stops a body naming somebody else's wallet as the payer;
+ *  3. `from` must be THE WALLET THE QUOTE NAMES (`quote_payer`), and so must the caller's wallet:
+ *     the quote was made for one wallet of the account, and only that wallet signs it, sent by a
+ *     caller of that wallet. This check is what stops a body naming somebody else's wallet as the
+ *     payer, and what keeps the wallet screened at this door and the wallet that pays one wallet
+ *     when an account holds two. Either failure is the same refusal. A quote that names no payer
+ *     throws (`quotePayerOf`);
  *  4. the five EIP-3009 checks, through the SHARED helper, against the STORED amount;
  *  5. sign, then CAS `quoted → settling` WITH the bytes, then broadcast. Signing before the CAS
  *     is deliberate: a signature that loses the CAS was never sent and costs nothing, whereas a
@@ -286,6 +290,7 @@ function assertFormedPaymentResidence(deps: FormationPaymentDeps, company: Compa
 export async function settleFormationPayment(
   deps: FormationPaymentDeps,
   company: CompanyRecord,
+  caller: Caller,
   body: { signature: Hex; from: Address },
 ): Promise<SettleResult> {
   assertFormedPaymentResidence(deps, company);
@@ -295,7 +300,7 @@ export async function settleFormationPayment(
       deps.companyDeps ? formedDoorEnvironmentOf(deps.companyDeps) : company.environment,
       company.tenantId,
       [
-        { kind: "wallet", address: guardianOf(company) },
+        { kind: "wallet", address: caller.wallet },
         ...namesOfCompany(company).map((name) => ({ kind: "company_name" as const, name })),
       ],
     );
@@ -319,14 +324,17 @@ export async function settleFormationPayment(
   if (row.ttlAt <= nowSec(deps))
     return { ok: false, reason: "this quote has expired — request a new one" };
 
-  const guardian = guardianOf(company);
+  const payer = quotePayerOf(row);
   let from: Address;
   try {
     from = getAddress(body.from) as Address;
   } catch {
     return { ok: false, reason: "from is not an address" };
   }
-  if (from.toLowerCase() !== guardian.toLowerCase())
+  if (
+    from.toLowerCase() !== payer.toLowerCase() ||
+    caller.wallet.toLowerCase() !== payer.toLowerCase()
+  )
     return {
       ok: false,
       reason: "the payment must be signed by this company's guardian wallet",
@@ -340,7 +348,7 @@ export async function settleFormationPayment(
   // code used to, twice, once for verification and once for the executor — is three chances for
   // one field to differ, and every difference yields a signature that verifies locally and
   // reverts on-chain.
-  const quote = quoteOf(row, guardian, domain);
+  const quote = quoteOf(row, domain);
   const verdict = await verifyTransferAuthorization({
     authorization: quote.typedData.message,
     signature: body.signature,
@@ -451,8 +459,9 @@ async function finishSettle(
     // re-quote and charges the guardian twice for one company, and the paid-row detector cannot
     // see it because a `failed` row is not a paid row.
     //
-    // So the token is asked before anything is written.
-    const authorizer = row.payerAddress ?? guardianOf(company);
+    // So the token is asked before anything is written. The authorizer is the wallet that signed,
+    // or, before a settle named one, the wallet the quote names.
+    const authorizer = row.payerAddress ?? quotePayerOf(row);
     const used = await authorizationUsed(deps.executor, authorizer, row.nonce);
     if (used) {
       const verdict = await resolveAuthorizationOutcome({
@@ -578,7 +587,8 @@ export async function advancePaymentOnChain(
   company: CompanyRecord,
   row: FormationPaymentRecord,
 ): Promise<"settled" | "expired" | "failed" | "pending"> {
-  const guardian = row.payerAddress ?? guardianOf(company);
+  // The wallet that signed, or, before a settle named one, the wallet the quote names.
+  const guardian = row.payerAddress ?? quotePayerOf(row);
 
   // ── 1. ASK THE TOKEN'S LOGS (B1 gate A3) ────────────────────────────────────────────────
   //
@@ -675,7 +685,7 @@ export async function advancePaymentOnChain(
     deps,
     row,
     toSettleAuthorization(
-      quoteOf(row, guardian, deps.payment.domain as TransferAuthorizationDomain).typedData.message,
+      quoteOf(row, deps.payment.domain as TransferAuthorizationDomain).typedData.message,
     ),
     row.signature,
   );
@@ -742,13 +752,14 @@ export function checkForDoublePayment(
  * for. Returns the payment ids it flagged.
  */
 export async function flagMineableTerminalRows(
-  deps: Pick<FormationPaymentDeps, "payment" | "entities" | "executor" | "companies">,
+  deps: Pick<FormationPaymentDeps, "payment" | "entities" | "executor">,
   rows: FormationPaymentRecord[],
 ): Promise<string[]> {
   const flagged: string[] = [];
   for (const row of rows) {
-    const company = deps.companies.find(row.companyId);
-    const authorizer = row.payerAddress ?? (company ? guardianOf(company) : null);
+    // The wallet that signed, or the wallet the quote names; a row that names neither has no
+    // authorization to ask about.
+    const authorizer = row.payerAddress ?? row.quotePayer;
     if (!authorizer) continue;
     if (!(await authorizationUsed(deps.executor, authorizer, row.nonce))) continue;
     flagged.push(row.paymentId);
@@ -812,7 +823,8 @@ export async function cancelFormationPayment(
   if (!row) return { ok: false, reason: "no live payment for this company" };
   const domain = deps.payment.domain;
   if (!domain) return { ok: false, reason: "this deployment does not take formation payments" };
-  const guardian = row.payerAddress ?? guardianOf(company);
+  // The wallet that signed, or, before a settle named one, the wallet the quote names.
+  const guardian = row.payerAddress ?? quotePayerOf(row);
 
   // Verified LOCALLY first, exactly as the settle is — through the SAME helper and the same
   // client, so a smart-account guardian whose settle we accepted cannot have its cancellation
@@ -883,10 +895,13 @@ export async function cancelFormationPayment(
  * A formed legal-body company's Guardian is first asked where they live, as at the formed door
  * (`assertFormedPaymentResidence`): 409 `residence_not_declared`, 403 `residence_not_served`, 409
  * `residence_under_review`, thrown before anything is read.
+ *
+ * The new quote names the wallet of the caller that asks for it (`quote_payer`).
  */
 export function requoteFormationPayment(
   deps: FormationPaymentDeps,
   company: CompanyRecord,
+  caller: Caller,
 ): { ok: true; quote: FormationQuote } | { ok: false; reason: string } {
   assertFormedPaymentResidence(deps, company);
   const unchecked = checkRefusal(deps, company);
@@ -928,6 +943,7 @@ export function requoteFormationPayment(
     return insertQuote(
       deps.payment,
       company.companyId,
+      caller.wallet,
       nowMs(deps),
       feeAtomicFor(deps.payment, company.provider),
     );
@@ -944,6 +960,6 @@ export function requoteFormationPayment(
   });
   return {
     ok: true,
-    quote: quoteOf(row, guardianOf(company), deps.payment.domain as TransferAuthorizationDomain),
+    quote: quoteOf(row, deps.payment.domain as TransferAuthorizationDomain),
   };
 }

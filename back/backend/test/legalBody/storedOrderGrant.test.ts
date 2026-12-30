@@ -46,6 +46,7 @@ import type {
 import type { CharterGrantRow } from "../../src/persistence/charterGrantRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import {
   insertChangeRow,
@@ -126,10 +127,14 @@ function charterOrder() {
   const companyId = customerCompany(s, guardian, {
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
-  const view = createOrder(legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS }), guardian, {
-    companyId,
-    grant: structuredClone(A),
-  });
+  const view = createOrder(
+    legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS }),
+    legacyCaller(guardian),
+    {
+      companyId,
+      grant: structuredClone(A),
+    },
+  );
   const body = s.repo.findById(view.id);
   if (body === undefined) throw new Error(`order ${view.id} is not stored`);
   const rows = s.grants.list(view.id);
@@ -172,6 +177,7 @@ const unsignedAct = (
   fromVersion: 1,
   fromDigest: v1.digest,
   guardian: body.guardian,
+  signer: { kind: "key", key: body.guardian },
   issuedAt: AT,
   signature: NO_ONES,
   signedDigest: H("5"),
@@ -193,6 +199,7 @@ const changeRow = (
   fromDigest: v1.digest,
   toDigest: v2.digest,
   guardian: body.guardian.toLowerCase() as Address,
+  signer: { kind: "key", key: body.guardian },
   issuedAt: AT,
   signature: NO_ONES,
   signedDigest: H("5"),
@@ -279,6 +286,7 @@ const stubNarrowing = (row: CharterGrantRow, to: Grant): CharterGrantChangeRow =
   fromDigest: row.digest,
   toDigest: to.digest,
   guardian: guardian.toLowerCase() as Address,
+  signer: { kind: "key", key: guardian },
   issuedAt: AT,
   signature: NO_ONES,
   signedDigest: H("5"),

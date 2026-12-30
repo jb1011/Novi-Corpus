@@ -36,6 +36,7 @@ import {
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL, newExceptionReference } from "../../src/persistence/worldStore";
+import { seedLegacyAccount, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ACTION,
   CHAIN_ID,
@@ -167,6 +168,26 @@ describe("on production the body answer states guardianIdentityVerified, unsigne
     ).resolves.toBe(true);
   });
 
+  test("a guardian whose account a sign-in opened, its id not an address: the record is read under that account id, and the body answer says true", async () => {
+    const { accountId } = await signInAs(sessionDepsOf(s.db), { address: TENANT });
+    expect(accountId).toMatch(/^acct_[0-9a-f]{32}$/);
+    const companyId = readyCompany(s, { account: accountId });
+    s.checks.append(passedCheck(companyId));
+    const row = bodyIn("linked", s, companyId, { account: accountId });
+    chain.link(row);
+    expect(row.tenantId).toBe(accountId);
+    recordIdentity(identityRepo, accountId, {
+      at: CLOCK_MS - 30 * DAY_MS,
+      expiresAt: CLOCK_MS + 3 * 365 * DAY_MS,
+    });
+    const read = vi.spyOn(identityRepo, "latest");
+
+    const body = await answerOf(production());
+    expect(body.guardianIdentityVerified).toBe(true);
+    expect(read).toHaveBeenCalledWith(accountId);
+    expect(read).not.toHaveBeenCalledWith(TENANT);
+  });
+
   test("an expired record: false", async () => {
     linkedBody();
     passedRecord(CLOCK_MS - DAY_MS);
@@ -280,6 +301,9 @@ describe("on production, a guardian Novi Corpus admits without World ID", () => 
   let row: LegalBodyRecord;
 
   beforeEach(() => {
+    // The account of before, as the backfill writes it: its exception record is served through
+    // the wallet table.
+    seedLegacyAccount(s.db, TENANT);
     // The tenant's only World row is the exception's: no World ID verification is recorded.
     const companyId = readyCompany(s, { human: false });
     s.checks.append(passedCheck(companyId));

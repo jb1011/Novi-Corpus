@@ -2,15 +2,16 @@ import type Database from "better-sqlite3";
 import { type Address, getAddress, isAddress } from "viem";
 
 /**
- * THE WORLD ID EXCEPTION LIST: the accounts Novi Corpus admits without World ID, put on the list by
- * an operator. One row per account, stored and compared checksummed through viem's `getAddress`,
- * as the access list's (`accessListRepository.ts`), so an address pasted in lower case is the
- * account id a session carries. A row is active while it has no removal; a removal is kept, with
- * when, who and why, and an address added again reuses its row.
+ * THE WORLD ID EXCEPTION LIST: the wallets whose account Novi Corpus admits without World ID, put
+ * on the list by an operator. One row per wallet, never an account id, stored and compared
+ * checksummed through viem's `getAddress`, as the access list's (`accessListRepository.ts`), so an
+ * address pasted in lower case is the same wallet. The exception serves the account that holds or
+ * held the wallet (`worldStore.ts`). A row is active while it has no removal; a removal is kept,
+ * with when, who and why, and an address added again reuses its row.
  *
- * `reference` is the nullifier of the account's human record (`EXCEPTION_CREDENTIAL` in
- * `worldStore.ts`). It is stored at the first add and kept by the row through a removal and a new
- * add, so the record written at the first add is the account's record again once it is back on the
+ * `reference` is the nullifier of the human record of the wallet's account (`EXCEPTION_CREDENTIAL`
+ * in `worldStore.ts`). It is stored at the first add and kept by the row through a removal and a
+ * new add, so the record written at the first add is served again once the wallet is back on the
  * list.
  *
  * Every write that changes the list inserts its line in `world_id_exception_changes`, in the same
@@ -172,7 +173,7 @@ function addressOrUndefined(value: string): Address | undefined {
 function addressOf(value: string): Address {
   const address = addressOrUndefined(value);
   if (address === undefined)
-    throw new Error("world_id_exceptions: the account must be a 0x address");
+    throw new Error("world_id_exceptions: the wallet must be a 0x address");
   return address;
 }
 

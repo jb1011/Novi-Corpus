@@ -8,6 +8,7 @@ import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const account = privateKeyToAccount(
@@ -33,6 +34,7 @@ function makeApp() {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,

@@ -48,14 +48,14 @@ const deploy = (id = lb("1")) =>
     )
     .run(H("c"), id);
 
-test("migrate is idempotent and creates both tables", () => {
+test("migrate is idempotent and creates both tables, and beside them, outside their schema, the notice cursor's", () => {
   expect(() => migrate(db)).not.toThrow();
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'legal_bod%'")
     .all()
     .map((r) => (r as { name: string }).name)
     .sort();
-  expect(names).toEqual(["legal_bodies", "legal_body_events"]);
+  expect(names).toEqual(["legal_bodies", "legal_body_events", "legal_body_notice_cursor"]);
 });
 
 test("a draft needs no link fields; binding_state defaults to draft", () => {
@@ -65,15 +65,44 @@ test("a draft needs no link fields; binding_state defaults to draft", () => {
   });
 });
 
-test("guardian must equal tenant, structurally", () => {
-  expect(() =>
+test("3.3 the guardian is a wallet apart from the account: a guardian other than the tenant, and a tenant of the new shape, are taken; a tenant of neither shape, and a guardian that is no address, are refused", () => {
+  const insert = (id: string, tenant: string, company: string, guardian: string) =>
     db
       .prepare(
         `INSERT INTO legal_bodies (legal_body_id, public_id, tenant_id, company_id, chain_id, factory, guardian, amendment_delay)
-         VALUES ('${lb("x")}', '${pub("x")}', ?, 'co_1', 5042002, ?, ?, 172800)`,
+         VALUES (?, ?, ?, ?, 5042002, ?, ?, 172800)`,
       )
-      .run(TENANT, FACTORY, OWNER),
-  ).toThrow(/CHECK/);
+      .run(lb(id), pub(id), tenant, company, FACTORY, guardian);
+  /** A company of `tenant`: the company trigger asks a legal body's tenant to be its company's. */
+  const companyOf = (id: string, tenant: string) => {
+    db.prepare(
+      `INSERT INTO companies (company_id, tenant_id, status, provider, environment, name_options, business_purpose, industry_label)
+       VALUES (?, ?, 'ready', 'customer', 'sandbox', '["Acme LLC"]', 'existing', 'existing')`,
+    ).run(id, tenant);
+    return id;
+  };
+  const NEW_ID = `acct_${"0123456789abcdef".repeat(2)}`;
+
+  expect(() => insert("x", TENANT, "co_1", OWNER)).not.toThrow();
+  expect(() => insert("n", NEW_ID, companyOf("co_new", NEW_ID), OWNER)).not.toThrow();
+  for (const [label, tenant] of [
+    ["acct_ and 31 hex digits", `acct_${"a".repeat(31)}`],
+    ["acct_ and upper-case hex", `acct_${"A".repeat(32)}`],
+    ["an address too short", "0x1234"],
+    ["no id at all", "not-an-id"],
+  ] as const) {
+    // The company takes any tenant: the refusal is the legal body's own CHECK.
+    const company = companyOf(`co_${label}`, tenant);
+    expect(() => insert(`t${label.length}`, tenant, company, OWNER), label).toThrow(/CHECK/);
+  }
+  for (const guardian of ["0x1234", NEW_ID, "not-an-address"])
+    expect(() => insert(`g${guardian.length}`, TENANT, "co_1", guardian), guardian).toThrow(
+      /CHECK/,
+    );
+  expect(db.prepare("SELECT tenant_id, guardian FROM legal_bodies ORDER BY rowid").all()).toEqual([
+    { tenant_id: TENANT, guardian: OWNER },
+    { tenant_id: NEW_ID, guardian: OWNER },
+  ]);
 });
 
 test("amendment delay outside 48 hours .. 30 days is refused", () => {

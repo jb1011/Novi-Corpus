@@ -1,5 +1,6 @@
 import { encodeFunctionData } from "viem";
 import { iErc8183JobAbi } from "../abis/generated";
+import { accountIdFromStored } from "../accounts/accountId";
 import type { SubmitAndConfirmOptions } from "../adapters/circle/circleExec";
 import { CircleTxFailedError, submitAndConfirm } from "../adapters/circle/circleExec";
 import { circleRefId } from "../adapters/circle/circleRefId";
@@ -26,17 +27,15 @@ import type { ProviderJobOps } from "./runJob";
  */
 const JOB_RUN = /^\d{10,}-[0-9a-f]{8}$/;
 
-/** The tenant (guardian) address an entity key is prefixed with: `<tenant>:<user key>`. */
-const TENANT_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-
 /**
  * Split a job key into the two parts a BOUNDED refId is built from.
  *
  * Every mint site — MCP `run_job`, `POST /jobs`, the CLI's `run-job` — builds
- * `<entity key>:<timestamp>-<suffix>`, and an entity key is itself `<tenant address>:<user key>`.
- * So there are two shapes to accept, and the tenant address is dropped from both: it identifies
- * nothing the entity key does not already identify, and its 43 characters are exactly what pushed
- * `job:<jobKey>:<step>` past Circle's 100-character refId ceiling.
+ * `<entity key>:<timestamp>-<suffix>`, and an entity key is itself `<account id>:<user key>`, the
+ * account id of either form (`accountIdFromStored`: an address, for an account of before, or a
+ * new id). So there are two shapes to accept, and the account id is dropped from both: it
+ * identifies nothing the entity key does not already identify, and its 43 or 37 characters are
+ * exactly what pushed `job:<jobKey>:<step>` past Circle's 100-character refId ceiling.
  *
  * It REFUSES anything else rather than guessing. A shortened refId has to stay unique — Circle
  * lets us filter transactions by refId, so it is a lookup key — and uniqueness is a property of
@@ -56,7 +55,7 @@ export function jobRefIdParts(jobKey: string): { entity: string; run: string } {
   if (!JOB_RUN.test(run)) return refuse();
   const firstColon = entityKey.indexOf(":");
   const entity =
-    firstColon > 0 && TENANT_ADDRESS.test(entityKey.slice(0, firstColon))
+    firstColon > 0 && accountIdFromStored(entityKey.slice(0, firstColon)) !== null
       ? entityKey.slice(firstColon + 1)
       : entityKey;
   if (entity === "") return refuse();

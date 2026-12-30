@@ -30,6 +30,7 @@ import {
   requoteFormationPayment,
   settleFormationPayment,
 } from "../../src/workflow/formationPayment";
+import { legacyCaller } from "../helpers/accounts";
 import {
   REVENUE,
   USDC_DOMAIN,
@@ -96,6 +97,7 @@ function quoteFor(c: CompanyRecord, validBefore = nowSec + 1800, ttlAt = validBe
     validBefore,
     ttlAt,
     payTo: REVENUE,
+    quotePayer: TENANT,
   });
 }
 
@@ -132,7 +134,7 @@ async function sign(
   }> = {},
 ): Promise<Hex> {
   const row = payments.findLive(c.companyId, "formation")!;
-  const served = quoteOf(row, TENANT, domain).typedData;
+  const served = quoteOf(row, domain).typedData;
   return (await (over.signer ?? guardian).signTypedData({
     domain: served.domain,
     types: served.types,
@@ -154,7 +156,7 @@ test("a valid signature settles: rows terminal, company READY, one broadcast", a
   const c = company();
   const id = quoteFor(c);
   const chain = fakeChain();
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -182,7 +184,7 @@ test("the AUTHORIZATION is persisted BEFORE anything is broadcast (§6.4, gate A
     rowAtSend = { status: row.status, signature: row.signature };
     return send(args);
   };
-  await settleFormationPayment(deps(chain.executor), c, {
+  await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -196,7 +198,7 @@ test("a signature from anyone but the GUARDIAN is refused, and nothing is broadc
   const c = company();
   quoteFor(c);
   const chain = fakeChain();
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c, { signer: stranger }),
     from: TENANT,
   });
@@ -208,7 +210,7 @@ test("`from` naming a wallet that is not the guardian is refused before any veri
   const c = company();
   quoteFor(c);
   const chain = fakeChain();
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: stranger.address as Address,
   });
@@ -222,7 +224,7 @@ test("an authorization for a DIFFERENT amount or a DIFFERENT payee never reaches
   const cheap = company();
   quoteFor(cheap);
   expect(
-    await settleFormationPayment(deps(chain.executor), cheap, {
+    await settleFormationPayment(deps(chain.executor), cheap, legacyCaller(TENANT), {
       signature: await sign(cheap, { value: 1n }),
       from: TENANT,
     }),
@@ -231,7 +233,7 @@ test("an authorization for a DIFFERENT amount or a DIFFERENT payee never reaches
   const elsewhere = company();
   quoteFor(elsewhere);
   expect(
-    await settleFormationPayment(deps(chain.executor), elsewhere, {
+    await settleFormationPayment(deps(chain.executor), elsewhere, legacyCaller(TENANT), {
       signature: await sign(elsewhere, { to: stranger.address as Address }),
       from: TENANT,
     }),
@@ -246,7 +248,7 @@ test("⚠ a settle INSIDE THE GRACE but past the QUOTE is refused with a re-quot
   const c = company();
   quoteFor(c, nowSec + 900, nowSec - 1);
   const chain = fakeChain();
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -259,7 +261,7 @@ test("an EXPIRED quote is refused by the clock, before anything expensive", asyn
   const c = company();
   quoteFor(c, nowSec - 1);
   const chain = fakeChain();
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -275,11 +277,17 @@ test("a SECOND settle while the first is STILL SETTLING is refused — one broad
   const id = quoteFor(c);
   const chain = fakeChain({ receipt: "timeout" }); // the row stays `settling`
   const signature = await sign(c);
-  const first = await settleFormationPayment(deps(chain.executor), c, { signature, from: TENANT });
+  const first = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
+    signature,
+    from: TENANT,
+  });
   expect(first).toMatchObject({ ok: true, status: "pending" });
   expect(payments.find(id)?.status).toBe("settling");
 
-  const again = await settleFormationPayment(deps(chain.executor), c, { signature, from: TENANT });
+  const again = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
+    signature,
+    from: TENANT,
+  });
   expect(again).toMatchObject({ ok: false });
   expect((again as { reason: string }).reason).toMatch(/already being settled/);
   expect(chain.sent).toHaveLength(1);
@@ -291,7 +299,7 @@ test("a REVERT is an outcome we saw: the row is `failed` and the company stays d
   const c = company();
   const id = quoteFor(c);
   const chain = fakeChain({ receipt: "reverted" });
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -306,7 +314,7 @@ test("a TIMEOUT is NOT a failure: the row stays `settling` and the guardian is n
   const c = company();
   const id = quoteFor(c);
   const chain = fakeChain({ receipt: "timeout" });
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -322,7 +330,10 @@ test("resume re-submits THE SAME AUTHORIZATION in a freshly composed transaction
   const id = quoteFor(c);
   const stalled = fakeChain({ receipt: "timeout" });
   const signature = await sign(c);
-  await settleFormationPayment(deps(stalled.executor), c, { signature, from: TENANT });
+  await settleFormationPayment(deps(stalled.executor), c, legacyCaller(TENANT), {
+    signature,
+    from: TENANT,
+  });
   expect(payments.find(id)!.signature).toBe(signature);
 
   const recovered = fakeChain();
@@ -343,7 +354,7 @@ test("⚠ a resume settles even when another transaction consumed the submitter'
   const c = company();
   const id = quoteFor(c);
   const stalled = fakeChain({ receipt: "timeout", accountNonce: 7 });
-  await settleFormationPayment(deps(stalled.executor), c, {
+  await settleFormationPayment(deps(stalled.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -362,7 +373,7 @@ test("resume does NOT expire a row whose window is still open and whose nonce is
   const c = company();
   const id = quoteFor(c);
   const stalled = fakeChain({ receipt: "timeout" });
-  await settleFormationPayment(deps(stalled.executor), c, {
+  await settleFormationPayment(deps(stalled.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -452,7 +463,7 @@ test("⚠ a THIRD PARTY's settlement resolves SETTLED — never `failed` (gate A
   const c = company();
   const id = quoteFor(c);
   const stalled = fakeChain({ receipt: "timeout" });
-  await settleFormationPayment(deps(stalled.executor), c, {
+  await settleFormationPayment(deps(stalled.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -496,7 +507,9 @@ test("an OUT-OF-BAND cancellation resolves `expired`, and the guardian may re-qu
   expect(await advancePaymentOnChain(deps(chain.executor), c, row)).toBe("expired");
   expect(payments.find(id)?.status).toBe("expired");
   expect(companies.find(c.companyId)?.status).toBe("draft");
-  expect(requoteFormationPayment(deps(chain.executor), c)).toMatchObject({ ok: true });
+  expect(requoteFormationPayment(deps(chain.executor), c, legacyCaller(TENANT))).toMatchObject({
+    ok: true,
+  });
 });
 
 test("an AuthorizationUsed with NO matching transfer is NOT our settlement", async () => {
@@ -529,7 +542,7 @@ test("the guardian's CancelAuthorization retires the row immediately", async () 
   const c = company();
   const id = quoteFor(c);
   const chain = fakeChain({ receipt: "timeout" });
-  await settleFormationPayment(deps(chain.executor), c, {
+  await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -569,17 +582,19 @@ test("RE-QUOTE is two-step: refused while anything is live, allowed once it is t
   const chain = fakeChain();
 
   // A live quote: refused.
-  expect(requoteFormationPayment(deps(chain.executor), c)).toMatchObject({ ok: false });
+  expect(requoteFormationPayment(deps(chain.executor), c, legacyCaller(TENANT))).toMatchObject({
+    ok: false,
+  });
 
   // A SETTLING row: refused, and with the reason that matters — the transfer may still land.
   payments.markSettling(id, { payerAddress: TENANT, signature: `0x${"11".repeat(65)}` });
-  const mid = requoteFormationPayment(deps(chain.executor), c);
+  const mid = requoteFormationPayment(deps(chain.executor), c, legacyCaller(TENANT));
   expect(mid).toMatchObject({ ok: false });
   expect((mid as { reason: string }).reason).toMatch(/still settling/);
 
   // Terminal: a NEW row with a NEW nonce.
   payments.markExpired(id, "settling");
-  const requoted = requoteFormationPayment(deps(chain.executor), c);
+  const requoted = requoteFormationPayment(deps(chain.executor), c, legacyCaller(TENANT));
   expect(requoted).toMatchObject({ ok: true });
   const fresh = payments.findLive(c.companyId, "formation")!;
   expect(fresh.nonce).not.toBe(payments.find(id)!.nonce);
@@ -591,7 +606,7 @@ test("RE-QUOTE is two-step: refused while anything is live, allowed once it is t
 test("a READY company has nothing left to pay for", async () => {
   const c = company("ready");
   const chain = fakeChain();
-  const result = requoteFormationPayment(deps(chain.executor), c);
+  const result = requoteFormationPayment(deps(chain.executor), c, legacyCaller(TENANT));
   expect(result).toMatchObject({ ok: false });
   expect((result as { reason: string }).reason).toMatch(/nothing left to pay/);
 });
@@ -617,7 +632,7 @@ test("a `pending` settle answers with the hash of the bytes we actually broadcas
   const c = company();
   quoteFor(c);
   const chain = fakeChain({ receipt: "timeout" });
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
@@ -697,6 +712,7 @@ function settledRow(c: CompanyRecord, nonce: string): string {
     nonce: nonce as Hex,
     validBefore: nowSec + 1800,
     payTo: REVENUE,
+    quotePayer: TENANT,
   });
   payments.markSettling(id, { payerAddress: TENANT, signature: `0x${"11".repeat(65)}` });
   payments.markSettled(id, `0x${"cc".repeat(32)}`);
@@ -753,7 +769,7 @@ test("a settle that lands on an ALREADY-PAID company trips the detector on the s
   const orig = console.log;
   console.log = (l: string) => lines.push(l);
   try {
-    await settleFormationPayment(deps(chain.executor), c, {
+    await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
       signature: await sign(c),
       from: TENANT,
     });
@@ -830,7 +846,10 @@ test("⚠ R1: an underpriced first attempt is REPLACED at the same nonce, not qu
   const signature = await sign(c);
   // The first broadcast is accepted and then sits there: pending count moves, confirmed does not.
   const stalled = fakeChain({ receipt: "timeout", accountNonce: 7, stuckNonces: [7] });
-  await settleFormationPayment(deps(stalled.executor), c, { signature, from: TENANT });
+  await settleFormationPayment(deps(stalled.executor), c, legacyCaller(TENANT), {
+    signature,
+    from: TENANT,
+  });
   expect(payments.find(id)).toMatchObject({ status: "settling", lastNonce: 7 });
   const firstFee = payments.find(id)!.lastMaxFeePerGas!;
 
@@ -852,7 +871,10 @@ test("⚠ R1: a revert on a SPENT nonce resolves SETTLED — never `failed`", as
   const id = quoteFor(c);
   const signature = await sign(c);
   const stalled = fakeChain({ receipt: "timeout" });
-  await settleFormationPayment(deps(stalled.executor), c, { signature, from: TENANT });
+  await settleFormationPayment(deps(stalled.executor), c, legacyCaller(TENANT), {
+    signature,
+    from: TENANT,
+  });
   const row = payments.find(id)!;
   const theirs = `0x${"ba".repeat(32)}` as Hex;
 
@@ -898,7 +920,9 @@ test("⚠ R1: a revert on a SPENT nonce resolves SETTLED — never `failed`", as
   expect(companies.find(c.companyId)?.status).toBe("ready");
   // ONE paid row, and the re-quote door stays shut — which is the whole point.
   expect(payments.countPaid(c.companyId)).toBe(1);
-  expect(requoteFormationPayment(deps(withLateLogs), c)).toMatchObject({ ok: false });
+  expect(requoteFormationPayment(deps(withLateLogs), c, legacyCaller(TENANT))).toMatchObject({
+    ok: false,
+  });
 });
 
 test("R1: a revert with the nonce STILL UNUSED is `failed`, exactly as before", async () => {
@@ -907,14 +931,16 @@ test("R1: a revert with the nonce STILL UNUSED is `failed`, exactly as before", 
   const c = company();
   const id = quoteFor(c);
   const chain = fakeChain({ receipt: "reverted" });
-  const result = await settleFormationPayment(deps(chain.executor), c, {
+  const result = await settleFormationPayment(deps(chain.executor), c, legacyCaller(TENANT), {
     signature: await sign(c),
     from: TENANT,
   });
   expect(result).toMatchObject({ ok: false, outcome: "failed" });
   expect(payments.find(id)?.status).toBe("failed");
   expect(companies.find(c.companyId)?.status).toBe("draft");
-  expect(requoteFormationPayment(deps(chain.executor), c)).toMatchObject({ ok: true });
+  expect(requoteFormationPayment(deps(chain.executor), c, legacyCaller(TENANT))).toMatchObject({
+    ok: true,
+  });
 });
 
 test("R1: a revert on a nonce spent by a CANCELLATION expires the row", async () => {

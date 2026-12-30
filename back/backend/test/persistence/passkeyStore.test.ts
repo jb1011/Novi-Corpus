@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { legacyCaller, seedLegacyAccount } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const OTHER = "0x000000000000000000000000000000000000000B";
@@ -22,17 +23,20 @@ let store: SqlitePasskeyStore;
 beforeEach(() => {
   db = openDatabase(":memory:");
   migrate(db);
+  // A passkey counts only while its wallet is current in its account: TENANT's account of before,
+  // as the backfill writes it.
+  seedLegacyAccount(db, TENANT);
   store = new SqlitePasskeyStore(db);
 });
 afterEach(() => db.close());
 
 test("store then get round-trips the full GuardianPasskey for the owning tenant", () => {
-  const id = store.store(TENANT, PK);
+  const id = store.store(legacyCaller(TENANT), PK);
   expect(store.get(TENANT, id)).toEqual(PK);
 });
 
 test("get is tenant-scoped: another tenant sees null", () => {
-  const id = store.store(TENANT, PK);
+  const id = store.store(legacyCaller(TENANT), PK);
   expect(store.get(OTHER, id)).toBeNull();
 });
 
@@ -41,7 +45,7 @@ test("get returns null for an unknown handle", () => {
 });
 
 test("list returns secret-free metadata for the tenant only", () => {
-  store.store(TENANT, PK);
+  store.store(legacyCaller(TENANT), PK);
   expect(store.list(OTHER)).toHaveLength(0);
   const views = store.list(TENANT);
   expect(views).toHaveLength(1);
@@ -50,7 +54,7 @@ test("list returns secret-free metadata for the tenant only", () => {
 });
 
 test("revoke hides the passkey from get() but keeps it in list() with revokedAt", () => {
-  const id = store.store(TENANT, PK);
+  const id = store.store(legacyCaller(TENANT), PK);
   expect(store.get(TENANT, id)).not.toBeNull();
   expect(store.revoke(TENANT, id)).toBe(true);
   expect(store.get(TENANT, id)).toBeNull(); // can no longer authorize onboard/bootstrap
@@ -60,7 +64,7 @@ test("revoke hides the passkey from get() but keeps it in list() with revokedAt"
 });
 
 test("revoke is tenant-scoped and idempotent-safe", () => {
-  const id = store.store(TENANT, PK);
+  const id = store.store(legacyCaller(TENANT), PK);
   expect(store.revoke(OTHER, id)).toBe(false); // wrong tenant → no-op
   expect(store.get(TENANT, id)).not.toBeNull();
   expect(store.revoke(TENANT, id)).toBe(true);

@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { getAddress } from "viem";
+import { callerOf } from "../../accounts/caller";
 import type { GuardianPasskey } from "../../adapters/turnkey/provisioner";
 import type { AuthVars } from "../../auth/middleware";
 import { custodyUnavailableMessage, fullProductUnavailableMessage } from "../../custody";
@@ -17,7 +17,7 @@ import {
   updateCompanyIntake,
   updateCompanyParty,
 } from "../../formation/company";
-import { FORMATION_PRODUCT, guardianOf, paymentView } from "../../formation/payment";
+import { FORMATION_PRODUCT, paymentView } from "../../formation/payment";
 import { deriveFormationStatus, hasLivePayment } from "../../formation/status";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
@@ -101,13 +101,15 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // No-op when World isn't configured / WORLD_REQUIRE_GUARDIAN is false.
     assertGuardianAllowed(deps.worldId, tenantId);
 
-    // Server owns the guardian + manager: force guardian to the authenticated tenant and manager
-    // to the platform manager address before validation (audit fix C — the caller can't discover
-    // or misconfigure the on-chain manager, which must equal the wallet the saga signs txs as).
+    // Server owns the guardian + manager: force guardian to the wallet the session was made with
+    // and manager to the platform manager address before validation (audit fix C — the caller
+    // can't discover or misconfigure the on-chain manager, which must equal the wallet the saga
+    // signs txs as).
+    const caller = callerOf(c);
     const rawSpec = (body.spec ?? {}) as Record<string, unknown>;
     const roles = {
       ...((rawSpec.roles as object) ?? {}),
-      guardian: tenantId,
+      guardian: caller.wallet,
       manager: deps.platformManagerAddress,
     };
     const spec = AgentSpecSchema.parse({ ...rawSpec, roles }); // throws ZodError → 400
@@ -119,7 +121,8 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const { id, status } = deps.runner.start({
       spec,
       userKey,
-      tenantId: getAddress(tenantId),
+      tenantId,
+      guardian: caller.wallet,
       guardianPasskey: body.guardianPasskey as GuardianPasskey,
       custody,
       companyId,
@@ -171,7 +174,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           transaction: (fn) => deps.repo.transaction(fn),
           fullProductAvailable: deps.fullProductAvailable,
         },
-        tenantId,
+        callerOf(c),
         {
           partyId: body.data.partyId,
           names: body.data.names,
@@ -226,7 +229,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const row = payment.payments.findCurrent(company.companyId, FORMATION_PRODUCT);
     if (!row) throw new ApiError("not_found", 404, "payment not found");
     const now = Math.floor((deps.now ? deps.now() : Date.now()) / 1000);
-    return c.json(paymentView(row, guardianOf(company), payment, now));
+    return c.json(paymentView(row, payment, now));
   });
 
   /**
@@ -260,7 +263,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
       throw new ApiError("validation_error", 400, "signature is required");
     if (typeof from !== "string") throw new ApiError("validation_error", 400, "from is required");
     const result = await withKeyedLock(`payment:${company.companyId}`, () =>
-      settleFormationPayment(runner, company, {
+      settleFormationPayment(runner, company, callerOf(c), {
         signature: signature as `0x${string}`,
         from: from as `0x${string}`,
       }),
@@ -302,7 +305,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
   app.post("/companies/:companyId/payment/requote", (c) => {
     const company = requireOwnedCompany(deps, c);
     const runner = paymentRunner();
-    const result = requoteFormationPayment(runner, company);
+    const result = requoteFormationPayment(runner, company, callerOf(c));
     if (!result.ok) throw new ApiError("validation_error", 400, result.reason);
     return c.json(result.quote, 201);
   });

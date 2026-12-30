@@ -3,20 +3,20 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { getAddress } from "viem";
+import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { buildApiApp } from "../../src/api/app";
 import { assertGuardianAllowed } from "../../src/api/routes/worldId";
-import { signSession } from "../../src/auth/session";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { FileDocumentStore } from "../../src/persistence/documentStore";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 
 const ACTION = "guardian-verification";
-// requireAuth sets the CHECKSUMMED address as tenantId, so store rows written by routes carry
-// this exact casing — fixtures must match or lookups silently miss.
+// The wallets, CHECKSUMMED. The direct store cases name the tenant by TENANT; through the routes
+// each wallet signs in first, and the rows the routes write are under its account.
 const TENANT = getAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 const OTHER = getAddress("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
 const JWT_SECRET = "s";
@@ -78,6 +78,7 @@ function makeApp() {
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo: new SqliteEntityRepository(db),
     docStore: new FileDocumentStore(mkdtempSync(join(tmpdir(), "waiver-"))),
     worldId: {
@@ -94,12 +95,23 @@ function makeApp() {
   } as never);
 }
 
-async function bearer(tenant: string) {
-  const { token } = await signSession(tenant, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+/** A session of `wallet`, signed in as the API signs it in. */
+async function bearer(wallet: Address) {
+  const { token } = await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   return { Authorization: `Bearer ${token}`, "content-type": "application/json" };
 }
 
+/** Signs both wallets in, as a test through the routes does first. */
+async function signInBoth(): Promise<void> {
+  for (const wallet of [TENANT, OTHER])
+    await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
+}
+/** The account `wallet` signed in to. */
+const accountOf = (wallet: Address) => signedInAccountOf(db, wallet);
+
 describe("POST /world-id/waiver", () => {
+  beforeEach(signInBoth);
+
   test("redeeming a valid code satisfies the guardian gate, honestly labeled", async () => {
     store.createWaiver({ codeHash: hash("nvw_good"), note: "colleague", createdAt: 1 });
     const app = makeApp();
@@ -119,7 +131,7 @@ describe("POST /world-id/waiver", () => {
       store,
       requireGuardian: true,
     };
-    expect(() => assertGuardianAllowed(world as never, TENANT)).not.toThrow();
+    expect(() => assertGuardianAllowed(world as never, accountOf(TENANT))).not.toThrow();
 
     // …and /me reports the truthful credential.
     const me = (await (
@@ -138,7 +150,7 @@ describe("POST /world-id/waiver", () => {
     });
     expect(res.status).toBe(404);
     const world = { cfg: { action: ACTION } as never, store, requireGuardian: true };
-    expect(() => assertGuardianAllowed(world as never, TENANT)).toThrow(/World ID/);
+    expect(() => assertGuardianAllowed(world as never, accountOf(TENANT))).toThrow(/World ID/);
   });
 
   test("a code cannot be redeemed by a second tenant", async () => {
@@ -162,7 +174,7 @@ describe("POST /world-id/waiver", () => {
     store.recordVerification({
       nullifier: "999",
       action: ACTION,
-      tenantId: TENANT,
+      tenantId: accountOf(TENANT),
       issuerSchemaId: 1,
       credential: "proof_of_human",
       environment: "staging",
@@ -188,6 +200,7 @@ describe("POST /world-id/waiver", () => {
 // ── Metadata honesty ────────────────────────────────────────────────────────────────────────────
 
 describe("metadata — a waiver never claims a verified human", () => {
+  beforeEach(signInBoth);
   const PUBLIC_ID = "33333333-3333-3333-3333-333333333333";
   const KEY = "0xAAA:agent";
 
@@ -215,7 +228,7 @@ describe("metadata — a waiver never claims a verified human", () => {
       bindTxHash: null,
       fundTxHash: null,
       publicId: PUBLIC_ID,
-      ownerTenantId: TENANT,
+      ownerTenantId: accountOf(TENANT),
     };
     repo.upsert(rec);
     docStore.put(`meta-${KEY}.json`, JSON.stringify({ name: "A" }));
@@ -224,6 +237,7 @@ describe("metadata — a waiver never claims a verified human", () => {
     const app = buildApiApp({
       webOrigin: "*",
       jwtSecret: JWT_SECRET,
+      ...sessionDepsOf(db),
       repo,
       docStore,
       worldId: {

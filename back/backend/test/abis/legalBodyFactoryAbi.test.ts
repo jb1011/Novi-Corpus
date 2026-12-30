@@ -9,8 +9,12 @@ test("the generated LegalBodyFactory ABI carries every function the backend will
     if (!item || item.type !== "function") throw new Error(`missing ${name}`);
     return toFunctionSelector(item);
   };
+  // The link as one tuple of its five fields, its signature, then the guardian's adoption as one
+  // tuple of its five fields.
   expect(sig("createLegalBody")).toBe(
-    toFunctionSelector("createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)"),
+    toFunctionSelector(
+      "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
+    ),
   );
   expect(sig("scheduleOperatingAgreementUpdate")).toBe(
     toFunctionSelector("scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)"),
@@ -18,17 +22,23 @@ test("the generated LegalBodyFactory ABI carries every function the backend will
   for (const name of [
     "linkDigest",
     "amendmentDigest",
+    "adoptionDigest",
     "predictLegalBody",
-    "identityOwnerAtCreation",
+    "identityOwnerOf",
+    "linkRecord",
+    "bodyRecord",
     "isLegalBody",
     "linkedLegalBody",
     "encodePointer",
     "pendingAmendment",
     "executeOperatingAgreementUpdate",
+    "EXECUTION_WINDOW",
     "owner",
     "pendingOwner",
     "identityRegistry",
     "implementation",
   ])
-    expect(() => sig(name)).not.toThrow();
+    expect(() => sig(name), name).not.toThrow();
+  // The read of a body's creator by its earlier name is gone: identityOwnerOf replaces it.
+  expect(() => sig("identityOwnerAtCreation")).toThrow("missing identityOwnerAtCreation");
 });

@@ -5,6 +5,7 @@ import { Button, Callout, Card, SectionTitle, Spinner } from "@/components/onboa
 import { utcMinute } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import type { NoticeDoorOutcome, NoticeEmailStep } from "@/lib/legalBody/grantSafetyStep";
+import type { NoticeCardMode } from "@/lib/legalBody/presenceStep";
 
 const A = LEGAL_BODY_COPY.agreement;
 const E = A.email;
@@ -14,6 +15,8 @@ const REFUSED = "text-[#ff8a84]";
 const FIELD =
   "mt-1 w-full max-w-sm rounded-lg border hairline-strong bg-paper-2/80 px-2.5 py-1.5 text-[13px] text-ink disabled:opacity-45";
 const LINE = "text-[13px] leading-[1.6] text-muted";
+/** Today's card: its own button sends the notice. */
+const OWN: NoticeCardMode = { kind: "own" };
 
 /** A time the server gave in unix seconds, to the minute in UTC, or null for none it can read. */
 function minuteOf(seconds: number | null): string | null {
@@ -30,6 +33,13 @@ function minuteOf(seconds: number | null): string | null {
  *
  * `said` is what the last click on the notice came to, the server's sentence as served; a
  * refusal of an address (`addressSaid`) stands under the field.
+ *
+ * `mode` is how the notice is sent (`noticeCardMode`). Today's card, by default. Where the presence
+ * check is required, the request in World App sends it: the card still records and changes the
+ * address and shows the notice's state, but offers its own send only while a confirmation is in
+ * time, and says the Guardian can sign only where the server says so. For an account Novi Corpus
+ * admits without World ID, the line that the request sends the notice names the presence card's
+ * Continue, never World App.
  */
 export function NoticeEmailCard({
   step,
@@ -43,6 +53,7 @@ export function NoticeEmailCard({
   onCheckAgain,
   onRetry,
   initiallyChanging = false,
+  mode = OWN,
 }: {
   step: NoticeEmailStep;
   said: NoticeDoorOutcome | null;
@@ -61,6 +72,8 @@ export function NoticeEmailCard({
   /** For the card's render test only, which cannot click: the field of "Change the address"
    *  starts open. The screens do not pass it. */
   initiallyChanging?: boolean;
+  /** How the notice is sent; today's card where it is not given. */
+  mode?: NoticeCardMode;
 }) {
   const fieldId = useId();
   const [text, setText] = useState("");
@@ -121,6 +134,9 @@ export function NoticeEmailCard({
     "email" in step && step.email !== null ? (
       <p className={`mt-4 ${LINE}`}>{fillCopy(E.onRecord, { email: step.email })}</p>
     ) : null;
+  // Where the presence check is required, the request in World App sends the notice: the card's
+  // own send only while a confirmation is in time, when the adoption-message door queues it.
+  const sendOffered = mode.kind === "own" || mode.send;
   // While the field is open, the notice cannot be sent: it would go to the address on record, the
   // one being replaced. "Record this address" is then the one action; a second press of "Change
   // the address" closes the field, clears it, and gives the send back.
@@ -140,12 +156,16 @@ export function NoticeEmailCard({
       </button>
       {changing ? (
         field
-      ) : (
+      ) : sendOffered ? (
         <div>
           <Button className="mt-5" onClick={onSend} disabled={busy}>
             {E.send}
           </Button>
         </div>
+      ) : (
+        <p className={`mt-4 ${LINE}`}>
+          {mode.kind === "presence" && mode.admitted ? E.withCheckAdmitted : E.withCheck}
+        </p>
       )}
     </>
   );
@@ -230,7 +250,13 @@ export function NoticeEmailCard({
         <>
           {onRecordLine}
           <p className="mt-4 text-[13px] leading-[1.6] text-ink">
-            {at === null ? E.sentNoTime : fillCopy(E.sent, { time: at })}
+            {mode.kind === "presence" && !mode.canSign
+              ? at === null
+                ? E.sentBeforeCheckNoTime
+                : fillCopy(E.sentBeforeCheck, { time: at })
+              : at === null
+                ? E.sentNoTime
+                : fillCopy(E.sent, { time: at })}
           </p>
         </>
       );

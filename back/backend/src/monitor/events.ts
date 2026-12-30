@@ -9,7 +9,7 @@ import {
   toEventSelector,
   toHex,
 } from "viem";
-import { legalBodyFactoryAbi, legalManagerAbi } from "../abis/generated";
+import { legalBodyAbi, legalBodyFactoryAbi, legalManagerAbi } from "../abis/generated";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   LEGAL_BODY_GRANTED_SELECTORS,
@@ -19,8 +19,8 @@ import {
 /**
  * Every event topic the monitor keys off, in one place.
  *
- * Where a generated ABI carries the event we use it (controller, factory, treasury) so a contract
- * change moves the monitor with it. Three fragments are declared INLINE because no generated ABI
+ * Where a generated ABI carries the event we use it (controller, factories, treasury, legal body)
+ * so a contract change moves the monitor with it. Three fragments are declared INLINE because no generated ABI
  * has them:
  *
  *  - `UpgradeableBeacon.Upgraded` — the beacon is an OpenZeppelin contract we deploy but do not
@@ -85,6 +85,14 @@ export function legalBodyFactoryEvent(name: string): AbiEvent {
   return generatedEvent(legalBodyFactoryAbi, "LegalBodyFactory", name);
 }
 
+/**
+ * One event fragment out of the GENERATED LegalBody ABI, by name: the legal bodies a
+ * LegalBodyFactory creates. Same reasoning as `legalManagerEvent`.
+ */
+export function legalBodyEvent(name: string): AbiEvent {
+  return generatedEvent(legalBodyAbi, "LegalBody", name);
+}
+
 function generatedEvent(abi: readonly unknown[], contract: string, name: string): AbiEvent {
   // viem's own ABI accessor rather than a hand-rolled `.find`: it already knows that a name can be
   // overloaded and that `type` has to be matched too, and it is the thing that stays right when
@@ -125,24 +133,50 @@ export const TOPIC = {
   metadataSet: toEventSelector(registryMetadataSetEvent),
   transfer: toEventSelector(registryTransferEvent),
   // LegalManager — the OA amendment path (design 2026-08-19 §8). Topic0 comes from the generated
-  // ABI, never from a hand-written signature: see `legalManagerEvent`.
+  // ABI, never from a hand-written signature: see `legalManagerEvent`. A legal body emits an
+  // `AmendmentScheduled` of the same signature, so this one entry serves both contracts; a test
+  // holds the two ABIs' selectors equal.
   amendmentScheduled: toEventSelector(legalManagerEvent("AmendmentScheduled")),
   amendmentVetoed: toEventSelector(legalManagerEvent("AmendmentVetoed")),
   vetoLifted: toEventSelector(legalManagerEvent("VetoLifted")),
   operatingAgreementUpdated: toEventSelector(legalManagerEvent("OperatingAgreementUpdated")),
-  // A legal body (a LegalManager clone made by the LegalBodyFactory): the guardian's dissolution
-  // path. Same generated ABI as the full product's LegalManager.
-  dissolutionInitiated: toEventSelector(legalManagerEvent("DissolutionInitiated")),
+  // LegalManager: the full product's cancel of a dissolution. A legal body has no such event.
   dissolutionVetoed: toEventSelector(legalManagerEvent("DissolutionVetoed")),
-  dissolved: toEventSelector(legalManagerEvent("Dissolved")),
-  // LegalBodyFactory: a new body to add to the watch set.
+  // A legal body (a LegalBody the LegalBodyFactory created), from its own generated ABI: the
+  // guardian's dissolution path, the replacement of its guardian, and the record each change of
+  // the body leaves. `DissolutionInitiated` and `Dissolved` have the same signature on the full
+  // product's LegalManager, so one entry serves both contracts; a test holds them equal.
+  dissolutionInitiated: toEventSelector(legalBodyEvent("DissolutionInitiated")),
+  dissolutionCancelled: toEventSelector(legalBodyEvent("DissolutionCancelled")),
+  dissolved: toEventSelector(legalBodyEvent("Dissolved")),
+  bodyGuardianChanged: toEventSelector(legalBodyEvent("GuardianChanged")),
+  recorded: toEventSelector(legalBodyEvent("Recorded")),
+  // LegalBodyFactory: a new body to add to the watch set, and the guardian's adoption it was
+  // created with.
   legalBodyCreated: toEventSelector(legalBodyFactoryEvent("LegalBodyCreated")),
+  legalBodyAdopted: toEventSelector(legalBodyFactoryEvent("LegalBodyAdopted")),
   // LegalBodyFactory: the versions of the body's code it lists, and each body's move between them.
   versionPublished: toEventSelector(legalBodyFactoryEvent("VersionPublished")),
   versionWithdrawn: toEventSelector(legalBodyFactoryEvent("VersionWithdrawn")),
   legalBodyUpgradeScheduled: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgradeScheduled")),
   legalBodyUpgradeCancelled: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgradeCancelled")),
   legalBodyUpgraded: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgraded")),
+  // LegalBodyFactory: what changes a body through it after its creation. An amendment and its
+  // cancel, a change of the guardian and a recovery by the recovery wallet, the recovery wallet,
+  // a re-link to the identity's new owner, and the take-back.
+  operatingAgreementUpdateRecorded: toEventSelector(
+    legalBodyFactoryEvent("OperatingAgreementUpdateRecorded"),
+  ),
+  operatingAgreementUpdateCancelled: toEventSelector(
+    legalBodyFactoryEvent("OperatingAgreementUpdateCancelled"),
+  ),
+  guardianChangeScheduled: toEventSelector(legalBodyFactoryEvent("GuardianChangeScheduled")),
+  guardianRecoveryScheduled: toEventSelector(legalBodyFactoryEvent("GuardianRecoveryScheduled")),
+  guardianChangeCancelled: toEventSelector(legalBodyFactoryEvent("GuardianChangeCancelled")),
+  guardianChanged: toEventSelector(legalBodyFactoryEvent("GuardianChanged")),
+  recoveryWalletSet: toEventSelector(legalBodyFactoryEvent("RecoveryWalletSet")),
+  legalBodyRelinked: toEventSelector(legalBodyFactoryEvent("LegalBodyRelinked")),
+  legalBodyDisavowed: toEventSelector(legalBodyFactoryEvent("LegalBodyDisavowed")),
 } as const;
 
 function sel(signature: string): Hex {

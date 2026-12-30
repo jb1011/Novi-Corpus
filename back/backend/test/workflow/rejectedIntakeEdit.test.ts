@@ -36,6 +36,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationRepository, parseDetail } from "../../src/persistence/formationRepository";
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
+import { legacyCaller } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const RING = { current: parsePiiKey(Buffer.alloc(32, 9).toString("base64"), "FORMATION_PII_KEY") };
@@ -83,7 +84,7 @@ function deps(): CreateCompanyDeps {
 }
 
 function mint(): string {
-  const r = createCompany(deps(), TENANT, {
+  const r = createCompany(deps(), legacyCaller(TENANT), {
     partyId: parties.create({
       tenantId: TENANT,
       legalFirstName: "Ada",

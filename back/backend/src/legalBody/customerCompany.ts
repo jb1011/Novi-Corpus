@@ -1,5 +1,7 @@
 import type { Address, Hex } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
+import { type AccountId, accountTag } from "../accounts/accountId";
+import type { Caller } from "../accounts/caller";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { composeDeclarantName } from "../identity/names";
@@ -231,10 +233,11 @@ function writtenDeclarantName(identity: IdentityDeps, record: GuardianIdentityCh
  */
 function prepare<T>(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  caller: Caller,
   input: CustomerStatementInput,
   readMore: (body: Body, problems: FieldProblem[]) => T | undefined,
 ): { verification: GuardianVerification; fields: StatementFields; more: T } {
+  const tenantId = caller.accountId;
   // 0. The access list, first: an account not on it is refused before anything else is read.
   assertListed(deps.access, tenantId);
 
@@ -354,7 +357,7 @@ function prepare<T>(
   // both doors through `withScreening`, which asks the screeners between its two passes. Nothing
   // above writes, so a second pass repeats nothing.
   assertScreeningClear(deps.screening, deps.environment, tenantId, [
-    { kind: "wallet", address: tenantId },
+    { kind: "wallet", address: caller.wallet },
     { kind: "company_name", name: companyName },
   ]);
 
@@ -366,9 +369,9 @@ function prepare<T>(
       companyName,
       jurisdiction: "WY",
       filingNumber,
-      // Exactly as the session spells it (checksummed): the statement must name the wallet in the
-      // one spelling its verification accepts.
-      guardian: tenantId,
+      // The caller's wallet, exactly as the session spells it (checksummed): the statement must
+      // name the wallet in the one spelling its verification accepts.
+      guardian: caller.wallet,
     },
     more,
   };
@@ -403,10 +406,10 @@ function assertSandboxNumberFree(
  *  statement door; the create door runs the same steps, 4b after its replay lookup. */
 export function prepareCustomerStatement(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  caller: Caller,
   input: CustomerStatementInput,
 ): { verification: GuardianVerification; fields: StatementFields } {
-  const { verification, fields } = prepare(deps, tenantId, input, () => null);
+  const { verification, fields } = prepare(deps, caller, input, () => null);
   assertSandboxNumberFree(deps, fields);
   return { verification, fields };
 }
@@ -414,7 +417,7 @@ export function prepareCustomerStatement(
 /** Steps 5 and 6. Run before the signature's check, and again inside the transaction. */
 function assertCaps(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   verification: GuardianVerification,
   nowMs: number,
 ): void {
@@ -455,9 +458,10 @@ function assertCaps(
  */
 export async function createCustomerCompany(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  caller: Caller,
   input: CustomerCompanyInput,
 ): Promise<{ companyId: string; created: boolean }> {
+  const tenantId = caller.accountId;
   // One instant for the whole request: the caps' window and the statement's freshness.
   const nowMs = (deps.now ?? Date.now)();
 
@@ -466,7 +470,7 @@ export async function createCustomerCompany(
     verification,
     fields,
     more: { issuedAt, signature },
-  } = prepare(deps, tenantId, input, readSignedPart);
+  } = prepare(deps, caller, input, readSignedPart);
 
   // 4a. A replay. The digest needs no signature; the stored signature must equal this one.
   const digest = statementDigest(
@@ -491,7 +495,7 @@ export async function createCustomerCompany(
   const verdict = await verifyStatement({
     chainId: deps.chainId,
     factory: deps.factory,
-    tenant: tenantId,
+    guardian: caller.wallet,
     text: deps.text,
     fields,
     issuedAt,
@@ -576,7 +580,7 @@ export async function createCustomerCompany(
   if (result.created)
     opsLog("customer_company_created", {
       companyId: result.companyId,
-      tenantPrefix: tenantId.slice(0, 10),
+      tenantPrefix: accountTag(tenantId),
       environment: deps.environment,
       synthetic,
     });
@@ -602,7 +606,7 @@ function conflict(message: string): ApiError {
  */
 export function abandonCustomerCompany(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   companyId: string,
 ): void {
   const atSeconds = Math.floor((deps.now ?? Date.now)() / 1000);

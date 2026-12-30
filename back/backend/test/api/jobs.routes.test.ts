@@ -9,6 +9,7 @@ import { JobRunner } from "../../src/jobs/jobRunner";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const account = privateKeyToAccount(
@@ -54,6 +55,7 @@ function makeApp() {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,
@@ -86,6 +88,7 @@ function makeAppWithoutJobClient() {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,
@@ -120,14 +123,16 @@ async function login(app: ReturnType<typeof buildApiApp>, acct: typeof account =
   return body.token as string;
 }
 
-function seedEntity(tenantId: string, userKey: string) {
+/** An agent of the account `wallet` signed in to, with `wallet` as its guardian. */
+function seedEntity(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -147,9 +152,11 @@ function seedEntity(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // Both wallets sign in first: their agents and jobs are under the accounts they open.
+  for (const who of [account, otherAccount]) await signInAs(sessionDepsOf(db), who, "s");
   repo = new SqliteEntityRepository(db);
   jobs = new SqliteJobRepository(db);
 });
@@ -246,8 +253,7 @@ test("cross-tenant: GET /jobs/:jobKey with different tenant token → 404", asyn
 test("cross-tenant: POST to another tenant's entity → 404", async () => {
   const { app } = makeApp();
   // Seed entity owned by main account
-  seedEntity(account.address, "agent1");
-  const entityId = `${account.address}:agent1`;
+  const entityId = seedEntity(account.address, "agent1");
 
   // Login as other tenant and try to trigger a job on entity owned by main account
   const otherToken = await login(app, otherAccount);
@@ -293,7 +299,7 @@ test("read-only job routes keep working with no job client configured", async ()
     jobKey: `${entityId}:old`,
     jobId: null,
     entityKey: entityId,
-    ownerTenantId: account.address,
+    ownerTenantId: signedInAccountOf(db, account.address),
     status: "completed",
     clientAddress: CLIENT_ADDR,
     evaluatorAddress: EVALUATOR_ADDR,

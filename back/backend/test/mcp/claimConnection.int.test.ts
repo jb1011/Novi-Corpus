@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -8,6 +9,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -15,19 +17,23 @@ const TENANT = "0x000000000000000000000000000000000000000A";
 const OTHER_TENANT = "0x000000000000000000000000000000000000000B";
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
+let otherCaller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let linkCodes: SqliteLinkCodeStore;
 let app: ReturnType<typeof buildApiApp>;
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -53,9 +59,18 @@ function repoSeed(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
+  otherCaller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: OTHER_TENANT }, "s")).accountId,
+    wallet: OTHER_TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   linkCodes = new SqliteLinkCodeStore(db);
@@ -83,15 +98,15 @@ afterEach(() => db.close());
 
 test("claim_connection consumes a valid code and returns the binding confirmation (single-use)", async () => {
   const entityId = repoSeed(TENANT, "agent1");
-  const code = linkCodes.issue(TENANT, Date.now(), 60_000);
-  const { key } = apiKeys.mint(TENANT);
+  const code = linkCodes.issue(caller, Date.now(), 60_000);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "claim_connection", arguments: { linkCode: code } });
     expect(res.isError).toBeFalsy();
     const text = (res.content as { text: string }[])[0]!.text;
     const out = JSON.parse(text);
-    expect(out.tenantId).toBe(TENANT);
+    expect(out.tenantId).toBe(caller.accountId);
     expect(out.bound).toBe(true);
     expect(out.entities).toHaveLength(1);
     expect(out.entities[0].id).toBe(entityId);
@@ -113,22 +128,22 @@ test("claim_connection consumes a valid code and returns the binding confirmatio
 });
 
 test("claim_connection with another tenant's code fails uniformly and does NOT burn the code", async () => {
-  const code = linkCodes.issue(OTHER_TENANT, Date.now(), 60_000);
-  const { key } = apiKeys.mint(TENANT);
+  const code = linkCodes.issue(otherCaller, Date.now(), 60_000);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "claim_connection", arguments: { linkCode: code } });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("invalid or expired link code");
     // The owner can still consume it — the wrong-tenant attempt did not burn it.
-    expect(linkCodes.consume(OTHER_TENANT, code, Date.now())).toBe(true);
+    expect(linkCodes.consume(otherCaller.accountId, code, Date.now())).toBe(true);
   } finally {
     await close();
   }
 });
 
 test("claim_connection with an unknown code fails uniformly", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -143,8 +158,8 @@ test("claim_connection with an unknown code fails uniformly", async () => {
 });
 
 test("claim_connection with an expired code fails uniformly", async () => {
-  const code = linkCodes.issue(TENANT, Date.now(), -1); // already past its TTL
-  const { key } = apiKeys.mint(TENANT);
+  const code = linkCodes.issue(caller, Date.now(), -1); // already past its TTL
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "claim_connection", arguments: { linkCode: code } });

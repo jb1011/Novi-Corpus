@@ -2,8 +2,12 @@
  * The link requires the adoption: until the guardian has signed the adoption of the operating
  * agreement frozen for its order, both link functions refuse 409 `agreement_not_adopted`, on a
  * sandbox and on a production deployment, through the REST doors and through the agent's tools,
- * and change nothing. Once the adoption is recorded, the link goes on as before. The refusal comes
- * after every other check of rule 1, `agreement_outdated` included.
+ * and change nothing. The refusal comes after every other check of rule 1, `agreement_outdated`
+ * included. Once the adoption is recorded, the link is held to it (`assertHeldToAdoption`): an
+ * adoption in an earlier form is none (`agreement_not_adopted`), and the link must be for the
+ * agent it was adopted for (`agent_differs_from_adoption`), whose wallet in the registry is still
+ * the key it was adopted with (`agent_key_changed`), by a deadline the adoption's age allows
+ * (`adoption_expired`).
  *
  * The agreement's wording is held approved in this file, so that a production deployment serves
  * it and its link door reaches the adoption check: the doors are given a copy of the October pair
@@ -14,8 +18,9 @@
  * accounts.
  */
 import type Database from "better-sqlite3";
-import type { Address } from "viem";
+import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { TokenBucket } from "../../src/api/routes/agentBook";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
@@ -26,23 +31,28 @@ import { type AfterReserve, linkMessage, submitLink } from "../../src/legalBody/
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
+import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
   FACTORY,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { A } from "../helpers/grantFixtures";
 import {
+  AGENT_WALLET,
   type FakeLinkChainMembers,
   H,
   JWT_SECRET,
   type Json,
+  LINK_HEAD,
   type LegalBodyStores,
   PLACEHOLDER_ADOPTION_SIGNATURE,
   REGISTRY,
@@ -52,11 +62,11 @@ import {
   call,
   customerCompany,
   fakeLinkChainMembers,
+  headFollowing,
   legalBodyOrderDeps,
   legalTextsWithStatus,
   linkFor,
   openLegalBodyStores,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 import { startMcpTestClient } from "../mcp/helpers";
@@ -97,12 +107,21 @@ function rowOf(id: string): LegalBodyRecord {
   return row;
 }
 
-/** A draft of the guardian, placed through the order door; not adopted. */
-function draft(): LegalBodyRecord {
-  const companyId = customerCompany(s, tenant, {
+/** A draft of the guardian, placed through the order door; not adopted. Under `account`, the
+ *  guardian's legacy id unless given. */
+function draft(account: AccountId = acct(tenant)): LegalBodyRecord {
+  const companyId = customerCompany(s, account, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(deps(), tenant, { companyId }).id);
+  return rowOf(createOrder(deps(), { accountId: account, wallet: tenant }, { companyId }).id);
+}
+
+/** The guardian signed in, as a test through the API does first: its session, and the account it
+ *  got, with a human record of its own under it. */
+async function signedInGuardian(): Promise<{ token: string; accountId: AccountId }> {
+  const signedIn = await signInAs(sessionDepsOf(db), guardian);
+  recordHuman(s.store, signedIn.accountId, "3011", Date.now());
+  return signedIn;
 }
 
 /** A create that is never reached: a test that gets past the reserve fails loudly. */
@@ -123,11 +142,14 @@ const reservedAnswer: AfterReserve = {
 /** Both functions on one order, each with a well-formed request. */
 function bothFunctions(d: LegalBodyOrderDeps, row: LegalBodyRecord, after = neverCreate) {
   return [
-    { name: "linkMessage", run: () => linkMessage(d, tenant, row.legalBodyId, { agentId: "42" }) },
+    {
+      name: "linkMessage",
+      run: () => linkMessage(d, acct(tenant), row.legalBodyId, { agentId: "42" }),
+    },
     {
       name: "submitLink",
       run: async () =>
-        submitLink(d, tenant, row.legalBodyId, await signedLink(linkFor(row)), after),
+        submitLink(d, acct(tenant), row.legalBodyId, await signedLink(linkFor(row)), after),
     },
   ];
 }
@@ -188,11 +210,11 @@ describe("the link functions refuse an order whose agreement was not adopted", (
       const row = draft();
       adoptFor(s, row);
       const d = deps({ environment });
-      const served = await linkMessage(d, tenant, row.legalBodyId, { agentId: "42" });
+      const served = await linkMessage(d, acct(tenant), row.legalBodyId, { agentId: "42" });
       expect(served.typedData.message.operatingAgreementHash).toBe(row.oaManifestHash);
       const submitted = await submitLink(
         d,
-        tenant,
+        acct(tenant),
         row.legalBodyId,
         await signedLink(linkFor(row)),
         reservedAnswer,
@@ -219,11 +241,13 @@ describe("the adoption must name the order's own agreement", () => {
       textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
       textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
       guardian: tenant,
+      signer: { kind: "key", key: tenant },
       issuedAt: Math.floor(Date.now() / 1000),
       signature: PLACEHOLDER_ADOPTION_SIGNATURE,
       digest: H("d"),
       adoptedAt: Math.floor(Date.now() / 1000),
       statement: null,
+      factory: null,
     });
     expect(H("e")).not.toBe(row.oaManifestHash);
     const before = snapshot();
@@ -239,7 +263,8 @@ describe("agreement_not_adopted comes after every other check of rule 1", () => 
   test("an unadopted order on a superseded text answers agreement_outdated", async () => {
     const companyId = customerCompany(s, tenant, { filingNumber: "TEST-0900" });
     const created = s.repo.create({
-      tenantId: tenant,
+      tenantId: acct(tenant),
+      guardian: tenant,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -277,8 +302,112 @@ describe("agreement_not_adopted comes after every other check of rule 1", () => 
     const abandoned = draft();
     expect(s.repo.abandon(abandoned.legalBodyId, "tenant_request", "tenant")).toBe(true);
     await refusedWith(
-      () => linkMessage(deps(), tenant, abandoned.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), abandoned.legalBodyId, { agentId: "42" }),
       "order_closed",
+      409,
+      "linkMessage",
+    );
+  });
+});
+
+describe("the link is held to the adoption: its form, its agent, the agent's key, and its age", () => {
+  /** The factory's longest age of an adoption at the create, in seconds. */
+  const MAX_AGE = 604_800n;
+  /** A wallet of the agent's own other than the one adopted for: a placeholder. */
+  const OTHER_WALLET = getAddress("0x00000000000000000000000000000000000000b2");
+
+  test.each(["sandbox", "production"] as const)(
+    "on a %s deployment, an adoption in an earlier form, which this factory does not take, opens nothing: both functions answer 409 agreement_not_adopted and change nothing",
+    async (environment) => {
+      const row = draft();
+      // The six-field form, as the doors stored it before they served the factory's: no agent.
+      s.adoptions.insert({
+        legalBodyId: row.legalBodyId,
+        manifestHash: row.oaManifestHash as `0x${string}`,
+        textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
+        textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
+        guardian: tenant,
+        signer: { kind: "key", key: tenant },
+        issuedAt: Number(LINK_HEAD.timestamp),
+        signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+        digest: H("d"),
+        adoptedAt: Math.floor(Date.now() / 1000),
+        statement: null,
+        factory: null,
+      });
+      const before = snapshot();
+      for (const fn of bothFunctions(deps({ environment }), row))
+        await refusedWith(fn.run, CODE, 409, fn.name);
+      expect(snapshot()).toEqual(before);
+      expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
+    },
+  );
+
+  test("a link for another agent than the one adopted for is a 409 agent_differs_from_adoption at both functions, and changes nothing", async () => {
+    const row = draft();
+    adoptFor(s, row, Date.now(), { agentId: 43n });
+    const before = snapshot();
+    for (const fn of bothFunctions(deps(), row))
+      await refusedWith(fn.run, "agent_differs_from_adoption", 409, fn.name);
+    expect(snapshot()).toEqual(before);
+    // The agent adopted for is linked.
+    const served = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "43" });
+    expect(served.typedData.message.agentId).toBe("43");
+  });
+
+  test("a wallet the registry names for the agent other than the key adopted with is a 409 agent_key_changed at both functions, with its sentence, and changes nothing; the same wallet in other letters is the key", async () => {
+    expect(LEGAL_BODY_SENTENCES.agent_key_changed).toBe(
+      "The agent's wallet changed since the Guardian adopted. Start a new order.",
+    );
+    const row = draft();
+    adoptFor(s, row);
+    chain.agentWallet.mockResolvedValue(OTHER_WALLET);
+    const before = snapshot();
+    for (const fn of bothFunctions(deps(), row))
+      await refusedWith(fn.run, "agent_key_changed", 409, fn.name);
+    expect(snapshot()).toEqual(before);
+    expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
+
+    chain.agentWallet.mockResolvedValue(AGENT_WALLET.toLowerCase() as Address);
+    const served = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" });
+    expect(served.typedData.message.agentId).toBe("42");
+  });
+
+  test("an adoption too old for the factory by the link's deadline is a 409 adoption_expired at both functions; to the second, it is taken; a chain whose time moved on finds it too old", async () => {
+    // The link's deadline is the head's time and an hour, at both functions.
+    const deadline = LINK_HEAD.timestamp + 3_600n;
+    const old = draft();
+    adoptFor(s, old, Date.now(), { issuedAt: deadline - MAX_AGE - 1n });
+    const before = snapshot();
+    for (const fn of bothFunctions(deps(), old))
+      await refusedWith(fn.run, "adoption_expired", 409, fn.name);
+    expect(snapshot()).toEqual(before);
+
+    const justInTime = draft();
+    adoptFor(s, justInTime, Date.now(), { issuedAt: deadline - MAX_AGE });
+    const served = await linkMessage(deps(), acct(tenant), justInTime.legalBodyId, {
+      agentId: "42",
+    });
+    expect(BigInt(served.deadline)).toBe(deadline);
+    const submitted = await submitLink(
+      deps(),
+      acct(tenant),
+      justInTime.legalBodyId,
+      await signedLink(linkFor(justInTime, { deadline })),
+      reservedAnswer,
+    );
+    expect(submitted.status).toBe("reserved");
+
+    // An adoption issued at the head's time, read again once the chain's clock passed its age.
+    const later = draft();
+    adoptFor(s, later, Date.now(), { issuedAt: LINK_HEAD.timestamp });
+    chain.head.mockResolvedValue({
+      number: LINK_HEAD.number + 1n,
+      timestamp: LINK_HEAD.timestamp + MAX_AGE - 3_600n + 1n,
+    });
+    await refusedWith(
+      () => linkMessage(deps(), acct(tenant), later.legalBodyId, { agentId: "42" }),
+      "adoption_expired",
       409,
       "linkMessage",
     );
@@ -296,6 +425,7 @@ function appOver(
   const apiDeps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(database),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(database),
     companies: stores.companies,
@@ -344,8 +474,8 @@ async function callTool(
 describe("the doors and the tools answer the same code and sentence", () => {
   test("POST link-message and POST link answer 409 agreement_not_adopted with its sentence", async () => {
     const app = appOver(db, s);
-    const row = draft();
-    const token = await sessionOf(guardian);
+    const { token, accountId } = await signedInGuardian();
+    const row = draft(accountId);
     const message = await answerOf(
       await call(app, "POST", `/legal-body-orders/${row.legalBodyId}/link-message`, token, {
         agentId: "42",
@@ -369,8 +499,14 @@ describe("the doors and the tools answer the same code and sentence", () => {
 
   test("get_link_message and submit_link answer agreement_not_adopted with the same sentence, both descriptions name the step, and there is no adoption tool", async () => {
     const app = appOver(db, s);
-    const row = draft();
-    const key = new SqliteApiKeyStore(db).mint(tenant, { capability: "provision" }).key;
+    const { accountId } = await signedInGuardian();
+    const row = draft(accountId);
+    const key = new SqliteApiKeyStore(db).mint(
+      { accountId, wallet: tenant },
+      {
+        capability: "provision",
+      },
+    ).key;
     const message = await callTool(app, key, "get_link_message", {
       orderId: row.legalBodyId,
       agentId: "42",
@@ -408,17 +544,42 @@ describe("the guardian's whole path fits the doors' throttles", () => {
     // As the composition root builds them: 5 tokens per tenant, one back every 10 seconds; 20 for
     // all the doors, one back every second.
     const tenantBucket = bucketsByKey(5, 1 / 10);
-    const app = appOver(db, s, { tenantBucket, doorBudget: new TokenBucket(20, 1) });
-    const row = draft();
+    // A test deployment on the Charter pair, whose text has words of adoption, over a chain whose
+    // head is a second ahead of the doors' clock: the adoption is dated by the head.
+    const clock = Date.now();
+    chain.head.mockImplementation(headFollowing(() => clock, 1));
+    const app = appOver(db, s, {
+      tenantBucket,
+      doorBudget: new TokenBucket(20, 1),
+      texts: CHARTER_LEGAL_TEXTS,
+      now: () => clock,
+    });
+    const { token, accountId } = await signedInGuardian();
+    const companyId = customerCompany(s, accountId, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+      wordingVersion: "2026-11-draft-3",
+    });
+    const row = rowOf(
+      createOrder(
+        deps({ texts: CHARTER_LEGAL_TEXTS }),
+        { accountId, wallet: tenant },
+        {
+          companyId,
+          grant: structuredClone(A),
+        },
+      ).id,
+    );
     const id = row.legalBodyId;
-    const token = await sessionOf(guardian);
 
     const served = await answerOf(
-      await call(app, "POST", `/legal-body-orders/${id}/adoption-message`, token, {}),
+      await call(app, "POST", `/legal-body-orders/${id}/adoption-message`, token, {
+        agentId: "42",
+      }),
     );
     expect(served.status).toBe(200);
     const adopted = await answerOf(
       await call(app, "POST", `/legal-body-orders/${id}/adoption`, token, {
+        agentId: "42",
         issuedAt: served.body.issuedAt,
         signature: await guardian.signTypedData(served.body.typedData),
       }),
@@ -434,12 +595,13 @@ describe("the guardian's whole path fits the doors' throttles", () => {
         "POST",
         `/legal-body-orders/${id}/link`,
         token,
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { deadline: BigInt(message.body.deadline) })),
       ),
     );
     expect(link.status).toBe(202);
     expect(link.body).toMatchObject({ id, state: "reserved" });
-    // Three tokens of five: a retry or a refresh of the binding still finds one.
-    expect(tenantBucket(tenant).take()).toBe(true);
+    // Four tokens of five, one at each of the four doors: a retry or a refresh of the binding
+    // still finds one.
+    expect(tenantBucket(accountId).take()).toBe(true);
   });
 });

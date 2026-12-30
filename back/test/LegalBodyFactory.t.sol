@@ -5,10 +5,13 @@ import {Test} from "forge-std/Test.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
 import {LegalManager} from "../src/LegalManager.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {MockIdentityRegistry} from "./mocks/MockIdentityRegistry.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 import {RevertingInitializer} from "./mocks/RevertingInitializer.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
+import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
@@ -28,9 +31,16 @@ abstract contract LegalBodyFactoryTestBase is Test {
     uint256 internal guardianPk = 0xB0B;
     address internal guardian;
     uint256 internal agentId;
+    /// @dev The key the agent signs with, named in every adoption.
+    uint256 internal agentKeyPk = 0xA6E7;
+    address internal agentKey;
 
     bytes32 internal constant OA = keccak256("oa-manifest-v1");
     uint256 internal constant DELAY = 48 hours;
+    /// @dev The words of adoption every fixture adoption carries.
+    string internal constant WORDS = "I adopt this Charter for this agent.";
+    /// @dev How many adoptions the creation helpers below have signed.
+    uint256 internal fixtureAdoptions;
 
     function setUp() public virtual {
         vm.warp(1_700_000_000);
@@ -39,6 +49,7 @@ abstract contract LegalBodyFactoryTestBase is Test {
         factory = new LegalBodyFactory(address(impl), address(registry), novi);
         idOwner = vm.addr(ownerPk);
         guardian = vm.addr(guardianPk);
+        agentKey = vm.addr(agentKeyPk);
         vm.prank(makeAddr("burn")); // a test contract cannot receive the registry's _safeMint
         registry.register("ipfs://burn-id-0"); // agentId 0 goes to a throwaway EOA, so real ids are non-zero
         vm.prank(idOwner);
@@ -58,14 +69,105 @@ abstract contract LegalBodyFactoryTestBase is Test {
         return _sign(pk, factory.linkDigest(id, g, delay, oa, deadline));
     }
 
+    /// @dev `pk`'s signature over `link`.
+    function _signLinkOf(uint256 pk, LegalBodyFactory.Link memory link) internal view returns (bytes memory) {
+        return _signLink(pk, link.agentId, link.guardian, link.amendmentDelay, link.operatingAgreementHash, link.deadline);
+    }
+
+    /// @dev The fixture's link: its identity, guardian, delay and fingerprint, with `deadline`.
+    function _link(uint256 deadline) internal view returns (LegalBodyFactory.Link memory) {
+        return _linkOf(agentId, guardian, DELAY, OA, deadline);
+    }
+
+    function _linkOf(uint256 id, address g, uint256 delay, bytes32 oa, uint256 deadline)
+        internal
+        pure
+        returns (LegalBodyFactory.Link memory)
+    {
+        return LegalBodyFactory.Link({
+            agentId: id, guardian: g, amendmentDelay: delay, operatingAgreementHash: oa, deadline: deadline
+        });
+    }
+
+    /// @dev `pk`'s adoption of `link` with the fixture's words and agent key, on the published
+    ///      `version`, signed at `issuedAt`. Reverts for a version the factory does not list.
+    function _adoption(uint256 pk, LegalBodyFactory.Link memory link, uint256 version, uint256 issuedAt)
+        internal
+        view
+        returns (LegalBodyFactory.Adoption memory)
+    {
+        address implementation_ = factory.versionInfo(version).implementation;
+        bytes32 digest = factory.adoptionDigest(link, WORDS, agentKey, version, implementation_, issuedAt);
+        return LegalBodyFactory.Adoption({
+            statement: WORDS, agentKey: agentKey, version: version, issuedAt: issuedAt, signature: _sign(pk, digest)
+        });
+    }
+
+    /// @dev When the creation helpers date their next adoption. Each body needs an adoption of
+    ///      its own, and an adoption does not name the link's deadline, so two bodies for the same
+    ///      identity, guardian, delay and fingerprint made in one second would carry the same
+    ///      one. Each adoption these helpers sign is dated one second before the previous one.
+    ///      The time is read through the cheatcode: under the IR pipeline the optimizer may move a
+    ///      `block.timestamp` read across a `vm.warp` in the calling test.
+    function _nextIssuedAt() internal returns (uint256) {
+        return vm.getBlockTimestamp() - fixtureAdoptions++;
+    }
+
     function _create() internal returns (address body) {
         return _createWith(block.timestamp + 1 hours);
     }
 
+    /// @dev The fixture's body for `deadline`, on version 1.
     function _createWith(uint256 deadline) internal returns (address body) {
-        bytes memory sig = _signLink(ownerPk, agentId, guardian, DELAY, OA, deadline);
+        return _createAt(deadline, 1);
+    }
+
+    /// @dev The fixture's body, on the version its guardian adopted.
+    function _createOn(uint256 version) internal returns (address body) {
+        return _createAt(block.timestamp + 1 hours, version);
+    }
+
+    /// @dev The identity owner links with `deadline`, the guardian adopts `version`, and the
+    ///      factory's owner sends both.
+    function _createAt(uint256 deadline, uint256 version) internal returns (address body) {
+        LegalBodyFactory.Link memory link = _link(deadline);
+        bytes memory sig = _signLinkOf(ownerPk, link);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, version, _nextIssuedAt());
         vm.prank(novi);
-        body = factory.createLegalBody(agentId, guardian, DELAY, OA, deadline, sig);
+        body = factory.createLegalBody(link, sig, adoption);
+    }
+
+    /// @dev Sends `link` with the identity owner's `linkSig` and `adopterPk`'s adoption of version
+    ///      1, as the factory's owner.
+    function _createFrom(LegalBodyFactory.Link memory link, bytes memory linkSig, uint256 adopterPk)
+        internal
+        returns (address body)
+    {
+        LegalBodyFactory.Adoption memory adoption = _adoption(adopterPk, link, 1, _nextIssuedAt());
+        vm.prank(novi);
+        body = factory.createLegalBody(link, linkSig, adoption);
+    }
+
+    /// @dev The fixture's body for guardian `g`, a contract account with no ERC-1271, which can
+    ///      approve only by calling. Such a wallet cannot sign an adoption, so its ERC-1271
+    ///      answer is mocked for this creation alone: it stands for a wallet that accepted the
+    ///      adoption and answers no signature afterwards (a smart account whose signature
+    ///      handler was removed). The mock is cleared right after, and the helper checks that
+    ///      `g` answers no signature. `vm.clearMockedCalls()` clears every mock, not only this
+    ///      one, so a caller must not set its own mocks before calling this helper.
+    function _createForCallOnlyGuardian(address g, uint256 deadline) internal returns (address body) {
+        LegalBodyFactory.Link memory link = _linkOf(agentId, g, DELAY, OA, deadline);
+        bytes memory sig = _signLinkOf(ownerPk, link);
+        LegalBodyFactory.Adoption memory adoption = _adoption(0xBAD, link, 1, _nextIssuedAt());
+        vm.mockCall(
+            g, abi.encodeWithSelector(IERC1271.isValidSignature.selector), abi.encode(IERC1271.isValidSignature.selector)
+        );
+        vm.prank(novi);
+        body = factory.createLegalBody(link, sig, adoption);
+        vm.clearMockedCalls();
+        (bool answers,) =
+            g.staticcall(abi.encodeWithSelector(IERC1271.isValidSignature.selector, bytes32(0), bytes("")));
+        assertFalse(answers, "the guardian answers no signature after its creation");
     }
 
     /// @dev Gives `account` the code an EIP-7702 delegation leaves on an EOA: the designator
@@ -75,6 +177,9 @@ abstract contract LegalBodyFactoryTestBase is Test {
         assertEq(account.code.length, 23);
     }
 
+    /// @dev Sends a link for the fixture's identity with `g`, `delay` and `deadline`, the identity
+    ///      owner's signature `sig`, and the fixture guardian's adoption of version 1, and expects
+    ///      `err`. The link is checked before the adoption.
     function _expectCreateRevert(
         bytes memory err,
         address g,
@@ -82,9 +187,11 @@ abstract contract LegalBodyFactoryTestBase is Test {
         uint256 deadline,
         bytes memory sig
     ) internal {
+        LegalBodyFactory.Link memory link = _linkOf(agentId, g, delay, OA, deadline);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 1, block.timestamp);
         vm.prank(novi);
         vm.expectRevert(err);
-        factory.createLegalBody(agentId, g, delay, OA, deadline, sig);
+        factory.createLegalBody(link, sig, adoption);
     }
 }
 
@@ -112,22 +219,21 @@ contract LegalBodyFactoryConstructionTest is LegalBodyFactoryTestBase {
     /// upgradeable beacon, so it must be refused.
     function test_constructor_refusesInitialisedBeaconProxy() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
-        bytes memory init = abi.encodeCall(
-            LegalManager.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, "", 0, bytes32(0))
-        );
+        bytes memory init =
+            abi.encodeCall(LegalBody.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, bytes32(0)));
         address proxy = address(new BeaconProxy(address(beacon), init));
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, proxy));
         new LegalBodyFactory(proxy, address(registry), novi);
     }
 
-    /// An uninitialised proxy has an empty `manager` too; the initialisation probe catches it,
+    /// An uninitialised proxy has an empty `registrar` too; the initialisation probe catches it,
     /// and the constructor's revert rolls the probe's initialisation back.
     function test_constructor_refusesUninitialisedBeaconProxy() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
         address proxy = address(new BeaconProxy(address(beacon), ""));
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, proxy));
         new LegalBodyFactory(proxy, address(registry), novi);
-        assertEq(LegalManager(payable(proxy)).manager(), address(0), "the probe left no trace");
+        assertEq(LegalBody(proxy).registrar(), address(0), "the probe left no trace");
     }
 
     function test_constructor_refusesUninitialisedClone() public {
@@ -137,13 +243,13 @@ contract LegalBodyFactoryConstructionTest is LegalBodyFactoryTestBase {
     }
 
     function test_constructor_refusesNonLegalManager() public {
-        vm.expectRevert(); // the registry has no manager(): the call itself reverts
+        vm.expectRevert(); // the registry has no registrar(): the call itself reverts
         new LegalBodyFactory(address(registry), address(registry), novi);
     }
 
     function test_constructor_refusesBeaconItself() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
-        vm.expectRevert(); // a beacon has no manager(): the call itself reverts
+        vm.expectRevert(); // a beacon has no registrar(): the call itself reverts
         new LegalBodyFactory(address(beacon), address(registry), novi);
     }
 
@@ -204,7 +310,7 @@ contract LegalBodyFactoryConstructorRefusalTest is Test {
         new LegalBodyFactory(address(0xBEEF), address(registry), novi);
     }
 
-    /// @notice A target with an empty `manager` whose `initialize` reverts with any error other
+    /// @notice A target with an empty `registrar` whose `initialize` reverts with any error other
     ///         than `InvalidInitialization` has not proven its initialisers are locked, so it is
     ///         refused.
     function test_constructor_refusesImplementationWhoseInitializeRevertsOtherwise() public {
@@ -214,22 +320,24 @@ contract LegalBodyFactoryConstructorRefusalTest is Test {
     }
 
     /// @notice A locked LegalManager with no upgrade entry point is refused: a body created
-    ///         on it could never leave it. Only the `proxiableUUID` check refuses it.
+    ///         on it could never leave it. It has no `registrar()`, so the first check's call
+    ///         itself reverts, with no factory error.
     function test_constructor_refusesPlainLegalManager() public {
         LegalManager plain = new LegalManager();
-        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, address(plain)));
+        vm.expectRevert();
         new LegalBodyFactory(address(plain), address(registry), novi);
     }
 
-    /// @notice A locked target that already has a manager is refused on the manager check
-    ///         alone: an initialised beacon proxy passes the initialisation probe (a second
-    ///         `initialize` reverts with `InvalidInitialization`), so only the empty-manager
-    ///         check refuses it.
-    function test_constructor_refusesLockedTargetWithManagerSet() public {
+    /// @notice A locked target that already has a registrar is refused. An initialised beacon
+    ///         proxy passes the initialisation probe (a second `initialize` reverts with
+    ///         `InvalidInitialization`), but two checks refuse it: the empty-registrar check,
+    ///         and the `proxiableUUID()` check, since LegalBody's `proxiableUUID()` reverts when
+    ///         it is reached through a proxy. The registrar check alone is tested by
+    ///         `test_publish_refusesRegistrarSetAlone` (LegalBodyUpgrade.t.sol).
+    function test_constructor_refusesLockedTargetWithRegistrarSet() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
-        bytes memory init = abi.encodeCall(
-            LegalManager.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, "", 0, bytes32(0))
-        );
+        bytes memory init =
+            abi.encodeCall(LegalBody.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, bytes32(0)));
         address proxy = address(new BeaconProxy(address(beacon), init));
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, proxy));
         new LegalBodyFactory(proxy, address(registry), novi);
@@ -261,23 +369,23 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         uint256 deadline = block.timestamp + 1 hours;
         bytes32 digest = factory.linkDigest(agentId, guardian, DELAY, OA, deadline);
         address predicted = factory.predictLegalBody(digest);
+        bytes memory sig = _signLink(ownerPk, agentId, guardian, DELAY, OA, deadline);
 
         vm.expectEmit(true, true, true, true, address(factory));
-        emit LegalBodyFactory.LegalBodyCreated(agentId, predicted, idOwner, guardian, digest);
+        emit LegalBodyFactory.LegalBodyCreated(agentId, predicted, idOwner, guardian, digest, DELAY, OA, deadline, sig, 1, 0);
         address body = _createWith(deadline);
 
         assertEq(body, predicted, "deterministic address");
-        LegalManager lm = LegalManager(payable(body));
-        assertEq(lm.manager(), address(factory));
-        assertEq(lm.guardian(), guardian);
-        assertEq(lm.amendmentDelay(), DELAY);
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active));
-        (string memory ein, uint64 formationDate, bytes32 oaHash, uint256 bodyAgentId) = lm.meta();
-        assertEq(bytes(ein).length, 0);
-        assertEq(formationDate, 0);
-        assertEq(oaHash, OA);
-        assertEq(bodyAgentId, agentId);
-        assertEq(factory.identityOwnerAtCreation(body), idOwner);
+        LegalBody lb = LegalBody(body);
+        assertEq(lb.registrar(), address(factory));
+        assertEq(lb.guardian(), guardian);
+        assertEq(lb.amendmentDelay(), DELAY);
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active));
+        assertEq(lb.operatingAgreementHash(), OA);
+        assertEq(lb.agentId(), agentId);
+        assertEq(lb.recordCount(), 1, "creation is the body's first record");
+        assertEq(lb.lastRecordBlock(), block.number, "recorded in the creation block");
+        assertEq(factory.identityOwnerOf(body), idOwner);
         assertTrue(factory.isLegalBody(body));
         assertEq(
             address(uint160(uint256(vm.load(body, ERC1967Utils.IMPLEMENTATION_SLOT)))),
@@ -289,15 +397,17 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
     function test_create_cloneCannotBeReinitialised() public {
         address body = _create();
         vm.expectRevert(); // Initializable: InvalidInitialization
-        LegalManager(payable(body)).initialize(stranger, stranger, DELAY, agentId, "", 0, OA);
+        LegalBody(body).initialize(stranger, stranger, DELAY, agentId, OA);
     }
 
     function test_create_onlyOwner() public {
         uint256 deadline = block.timestamp + 1 hours;
+        LegalBodyFactory.Link memory link = _link(deadline);
         bytes memory sig = _signLink(ownerPk, agentId, guardian, DELAY, OA, deadline);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 1, block.timestamp);
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
-        factory.createLegalBody(agentId, guardian, DELAY, OA, deadline, sig);
+        factory.createLegalBody(link, sig, adoption);
     }
 
     function test_create_deadlineWindow() public {
@@ -328,22 +438,20 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         uint256[2] memory good = [uint256(48 hours), uint256(30 days)];
         for (uint256 i = 0; i < good.length; i++) {
             bytes memory sig = _signLink(ownerPk, agentId, guardian, good[i], OA, deadline);
-            vm.prank(novi);
-            factory.createLegalBody(agentId, guardian, good[i], OA, deadline, sig);
+            _createFrom(_linkOf(agentId, guardian, good[i], OA, deadline), sig, guardianPk);
         }
     }
 
     function test_create_maxDelayStillLetsGuardianDissolve() public {
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signLink(ownerPk, agentId, guardian, 30 days, OA, deadline);
-        vm.prank(novi);
-        address body = factory.createLegalBody(agentId, guardian, 30 days, OA, deadline, sig);
+        address body = _createFrom(_linkOf(agentId, guardian, 30 days, OA, deadline), sig, guardianPk);
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         vm.warp(block.timestamp + 30 days);
         vm.prank(guardian);
-        LegalManager(payable(body)).finalizeDissolution();
-        assertEq(uint8(LegalManager(payable(body)).status()), uint8(LegalManager.Status.Dissolved));
+        LegalBody(body).finalizeDissolution();
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Dissolved));
     }
 
     function test_create_refusesUnusableGuardians() public {
@@ -360,9 +468,9 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
     function test_create_guardianMayEqualIdentityOwner() public {
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signLink(ownerPk, agentId, idOwner, DELAY, OA, deadline);
-        vm.prank(novi);
-        address body = factory.createLegalBody(agentId, idOwner, DELAY, OA, deadline, sig);
-        assertEq(LegalManager(payable(body)).guardian(), idOwner);
+        // The identity owner is the guardian, so it adopts too.
+        address body = _createFrom(_linkOf(agentId, idOwner, DELAY, OA, deadline), sig, ownerPk);
+        assertEq(LegalBody(body).guardian(), idOwner);
     }
 
     function test_create_everySignedFieldIsBinding() public {
@@ -373,15 +481,19 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         _expectCreateRevert(err, makeAddr("otherGuardian"), DELAY, deadline, sig);
         _expectCreateRevert(err, guardian, DELAY + 1, deadline, sig);
         _expectCreateRevert(err, guardian, DELAY, deadline - 1, sig);
+        LegalBodyFactory.Link memory otherOa = _linkOf(agentId, guardian, DELAY, keccak256("other-oa"), deadline);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, otherOa, 1, block.timestamp);
         vm.prank(novi);
         vm.expectRevert(err);
-        factory.createLegalBody(agentId, guardian, DELAY, keccak256("other-oa"), deadline, sig);
+        factory.createLegalBody(otherOa, sig, adoption);
         // A different agentId (owned by the same key, so only the signed field differs).
         vm.prank(idOwner);
         uint256 otherId = registry.register("ipfs://other");
+        LegalBodyFactory.Link memory otherAgent = _linkOf(otherId, guardian, DELAY, OA, deadline);
+        adoption = _adoption(guardianPk, otherAgent, 1, block.timestamp);
         vm.prank(novi);
         vm.expectRevert(err);
-        factory.createLegalBody(otherId, guardian, DELAY, OA, deadline, sig);
+        factory.createLegalBody(otherAgent, sig, adoption);
     }
 
     function test_create_signerMustBeCurrentOwner() public {
@@ -418,14 +530,17 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         _expectCreateRevert(err, guardian, DELAY, deadline, "");
     }
 
+    /// The link is checked before the adoption, so a replay of both reverts on the address.
     function test_create_replayRevertsWithExistingAddress() public {
         uint256 deadline = block.timestamp + 1 hours;
+        LegalBodyFactory.Link memory link = _link(deadline);
         bytes memory sig = _signLink(ownerPk, agentId, guardian, DELAY, OA, deadline);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 1, block.timestamp);
         vm.prank(novi);
-        address body = factory.createLegalBody(agentId, guardian, DELAY, OA, deadline, sig);
+        address body = factory.createLegalBody(link, sig, adoption);
         vm.prank(novi);
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.LegalBodyExists.selector, body));
-        factory.createLegalBody(agentId, guardian, DELAY, OA, deadline, sig);
+        factory.createLegalBody(link, sig, adoption);
     }
 
     function test_create_secondLinkMakesSecondBody() public {
@@ -444,17 +559,18 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
 
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _sign(walletSignerPk, factory.linkDigest(walletAgent, guardian, DELAY, OA, deadline));
-        vm.prank(novi);
-        address body = factory.createLegalBody(walletAgent, guardian, DELAY, OA, deadline, sig);
-        assertEq(factory.identityOwnerAtCreation(body), address(wallet));
+        address body = _createFrom(_linkOf(walletAgent, guardian, DELAY, OA, deadline), sig, guardianPk);
+        assertEq(factory.identityOwnerOf(body), address(wallet));
 
         vm.prank(vm.addr(walletSignerPk));
         wallet.setRefuseAll(true);
         uint256 d2 = block.timestamp + 2 hours;
         bytes memory sig2 = _sign(walletSignerPk, factory.linkDigest(walletAgent, guardian, DELAY, OA, d2));
+        LegalBodyFactory.Link memory link2 = _linkOf(walletAgent, guardian, DELAY, OA, d2);
+        LegalBodyFactory.Adoption memory adoption2 = _adoption(guardianPk, link2, 1, block.timestamp);
         vm.prank(novi);
         vm.expectRevert(LegalBodyFactory.BadSignature.selector);
-        factory.createLegalBody(walletAgent, guardian, DELAY, OA, d2, sig2);
+        factory.createLegalBody(link2, sig2, adoption2);
     }
 
     /// An EIP-7702 delegated owner signs the link with its own EOA key, as the identity
@@ -468,36 +584,44 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
 
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _sign(pk7702, factory.linkDigest(id, guardian, DELAY, OA, deadline));
-        vm.prank(novi);
-        address body = factory.createLegalBody(id, guardian, DELAY, OA, deadline, sig);
-        assertEq(factory.identityOwnerAtCreation(body), owner7702);
+        address body = _createFrom(_linkOf(id, guardian, DELAY, OA, deadline), sig, guardianPk);
+        assertEq(factory.identityOwnerOf(body), owner7702);
 
         // Another key still cannot sign for it.
         uint256 d2 = block.timestamp + 2 hours;
         bytes memory bad = _sign(0xBAD, factory.linkDigest(id, guardian, DELAY, OA, d2));
+        LegalBodyFactory.Link memory link2 = _linkOf(id, guardian, DELAY, OA, d2);
+        LegalBodyFactory.Adoption memory adoption2 = _adoption(guardianPk, link2, 1, block.timestamp);
         vm.prank(novi);
         vm.expectRevert(LegalBodyFactory.BadSignature.selector);
-        factory.createLegalBody(id, guardian, DELAY, OA, d2, bad);
+        factory.createLegalBody(link2, bad, adoption2);
     }
 
     function test_create_unknownAgentIdReverts() public {
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signLink(ownerPk, 999, guardian, DELAY, OA, deadline);
+        LegalBodyFactory.Link memory link = _linkOf(999, guardian, DELAY, OA, deadline);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 1, block.timestamp);
         vm.prank(novi);
         vm.expectRevert(); // registry: nonexistent token
-        factory.createLegalBody(999, guardian, DELAY, OA, deadline, sig);
+        factory.createLegalBody(link, sig, adoption);
     }
 
     function test_create_gasRegressionGuard() public {
         uint256 deadline = block.timestamp + 1 hours;
+        LegalBodyFactory.Link memory link = _link(deadline);
         bytes memory sig = _signLink(ownerPk, agentId, guardian, DELAY, OA, deadline);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 1, block.timestamp);
         vm.prank(novi);
         uint256 before = gasleft();
-        factory.createLegalBody(agentId, guardian, DELAY, OA, deadline, sig);
+        factory.createLegalBody(link, sig, adoption);
         uint256 used = before - gasleft();
-        // About 317,000 measured: a body is a full ERC-1967 proxy with a record in the factory,
-        // roughly 65,000 more than the minimal clone it replaced. The bound leaves about 5 %.
-        assertLt(used, 333_000, "createLegalBody grew; re-measure and justify");
+        // About 397,900 measured with the fixture's words: a body is a full ERC-1967 proxy with
+        // two records in the factory, and the body records its own creation (one storage slot and
+        // the Recorded event). The adoption adds a second signature check, its used mark, the
+        // creation thread's slot, and the words and both signatures in the two events. The bound
+        // leaves about 10 %.
+        assertLt(used, 438_000, "createLegalBody grew; re-measure and justify");
     }
 }
 
@@ -549,25 +673,16 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_schedule_thenStrangerExecutesAfterDelay() public {
         _schedule(NEW);
         assertEq(factory.amendmentNonce(body), 1);
-        assertEq(LegalManager(payable(body)).scheduledAt(NEW), block.timestamp + DELAY);
+        assertEq(LegalBody(body).scheduledAt(NEW), block.timestamp + DELAY);
 
         vm.prank(stranger);
-        vm.expectRevert(LegalManager.TooEarly.selector);
+        vm.expectRevert(LegalBodyFactory.AmendmentTooEarly.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         vm.warp(block.timestamp + DELAY);
         vm.prank(stranger); // permissionless: nobody can sit on a guardian-approved amendment
         factory.executeOperatingAgreementUpdate(body, NEW);
-        (,, bytes32 oaHash,) = LegalManager(payable(body)).meta();
-        assertEq(oaHash, NEW);
-    }
-
-    function test_schedule_onlyOwner() public {
-        uint256 deadline = block.timestamp + 1 hours;
-        bytes memory sig = _signAmendment(guardianPk, body, NEW, 0, deadline);
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
-        factory.scheduleOperatingAgreementUpdate(body, NEW, deadline, sig);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
     }
 
     function test_schedule_requiresGuardianSignature() public {
@@ -611,8 +726,8 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     }
 
     function test_schedule_andExecute_refuseForeignBodies() public {
-        LegalManager foreign = LegalManager(payable(Clones_clone(address(impl))));
-        foreign.initialize(address(factory), guardian, DELAY, agentId, "", 0, OA); // look-alike naming us as manager
+        LegalBody foreign = LegalBody(Clones_clone(address(impl)));
+        foreign.initialize(address(factory), guardian, DELAY, agentId, OA); // look-alike naming us as registrar
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signAmendment(guardianPk, address(foreign), NEW, 0, deadline);
         vm.prank(novi);
@@ -625,25 +740,30 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_guardianVetoAfterScheduleBlocksExecute() public {
         _schedule(NEW);
         vm.prank(guardian);
-        LegalManager(payable(body)).cancelOperatingAgreementUpdate(NEW);
+        LegalBody(body).cancelOperatingAgreementUpdate(NEW);
         vm.warp(block.timestamp + DELAY);
-        vm.expectRevert(LegalManager.NotScheduled.selector);
+        vm.expectRevert(LegalBody.NotScheduled.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
         // A vetoed hash cannot be scheduled again, even with a fresh guardian signature...
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signAmendment(guardianPk, body, NEW, factory.amendmentNonce(body), deadline);
         vm.prank(novi);
-        vm.expectRevert(LegalManager.Vetoed.selector);
+        vm.expectRevert(LegalBody.Vetoed.selector);
         factory.scheduleOperatingAgreementUpdate(body, NEW, deadline, sig);
         // ...until the guardian lifts the veto; then a signature for the current nonce works.
         vm.prank(guardian);
-        LegalManager(payable(body)).liftVeto(NEW);
+        LegalBody(body).liftVeto(NEW);
         vm.prank(novi);
         factory.scheduleOperatingAgreementUpdate(body, NEW, deadline, sig);
     }
 
-    function _oa() internal view returns (bytes32 h) {
-        (,, h,) = LegalManager(payable(body)).meta();
+    function _oa() internal view returns (bytes32) {
+        return LegalBody(body).operatingAgreementHash();
+    }
+
+    /// @dev The hash pending on `lb` in the factory.
+    function _pending(address lb) internal view returns (bytes32 newHash) {
+        (newHash,) = factory.pendingAmendment(lb);
     }
 
     /// The guardian approves A, then approves B to replace it and never vetoes A. Once B has run,
@@ -652,10 +772,10 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         bytes32 a = keccak256("oa-v2-with-typo");
         bytes32 b = keccak256("oa-v2-fixed");
         _schedule(a);
-        assertEq(factory.pendingAmendment(body), a);
+        assertEq(_pending(body), a);
         vm.warp(block.timestamp + 1 hours);
         _schedule(b);
-        assertEq(factory.pendingAmendment(body), b, "a new schedule supersedes the older one");
+        assertEq(_pending(body), b, "a new schedule supersedes the older one");
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, b);
         assertEq(_oa(), b);
@@ -687,7 +807,9 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         _schedule(NEW);
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, NEW);
-        assertEq(factory.pendingAmendment(body), bytes32(0), "cleared on execution");
+        (bytes32 pendingHash, uint64 pendingAt) = factory.pendingAmendment(body);
+        assertEq(pendingHash, bytes32(0), "cleared on execution");
+        assertEq(pendingAt, 0, "cleared on execution");
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotPendingAmendment.selector, NEW));
         factory.executeOperatingAgreementUpdate(body, NEW);
     }
@@ -696,15 +818,15 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_vetoedPendingAmendment_thenNewScheduleWorks() public {
         _schedule(NEW);
         vm.prank(guardian);
-        LegalManager(payable(body)).cancelOperatingAgreementUpdate(NEW);
-        vm.warp(block.timestamp + DELAY);
-        vm.expectRevert(LegalManager.NotScheduled.selector);
+        LegalBody(body).cancelOperatingAgreementUpdate(NEW);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
+        vm.expectRevert(LegalBody.NotScheduled.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         bytes32 other = keccak256("oa-manifest-v3");
         _schedule(other);
-        assertEq(factory.pendingAmendment(body), other);
-        vm.warp(block.timestamp + DELAY);
+        assertEq(_pending(body), other);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         factory.executeOperatingAgreementUpdate(body, other);
         assertEq(_oa(), other);
     }
@@ -720,8 +842,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         address guardian7702 = vm.addr(pk7702);
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory link = _signLink(ownerPk, agentId, guardian7702, DELAY, OA, deadline);
-        vm.prank(novi);
-        address gBody = factory.createLegalBody(agentId, guardian7702, DELAY, OA, deadline, link);
+        address gBody = _createFrom(_linkOf(agentId, guardian7702, DELAY, OA, deadline), link, pk7702);
         _delegate7702(guardian7702);
 
         bytes memory bad = _sign(0xBAD, factory.amendmentDigest(gBody, NEW, 0, deadline));
@@ -732,7 +853,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         bytes memory sig = _sign(pk7702, factory.amendmentDigest(gBody, NEW, 0, deadline));
         vm.prank(novi);
         factory.scheduleOperatingAgreementUpdate(gBody, NEW, deadline, sig);
-        assertEq(factory.pendingAmendment(gBody), NEW);
+        assertEq(_pending(gBody), NEW);
     }
 
     function test_erc1271Guardian() public {
@@ -740,8 +861,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         MockERC1271Wallet gWallet = new MockERC1271Wallet(vm.addr(walletSignerPk));
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory link = _signLink(ownerPk, agentId, address(gWallet), DELAY, OA, deadline);
-        vm.prank(novi);
-        address wBody = factory.createLegalBody(agentId, address(gWallet), DELAY, OA, deadline, link);
+        address wBody = _createFrom(_linkOf(agentId, address(gWallet), DELAY, OA, deadline), link, walletSignerPk);
         bytes memory sig = _sign(walletSignerPk, factory.amendmentDigest(wBody, NEW, 0, deadline));
         vm.prank(novi);
         factory.scheduleOperatingAgreementUpdate(wBody, NEW, deadline, sig);
@@ -750,47 +870,92 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
 
     /// The factory's whole external surface, exactly. Anything added (a dissolution, sweep or
     /// veto path, or anything else) fails this test until it is reviewed and listed. The
-    /// upgrade functions are listed: the two that act on a body's code need its guardian's
-    /// signature, and the two cancels are the guardian's own.
-    function _expectedSignatures() internal pure returns (string[46] memory) {
+    /// amendment and upgrade functions are listed: the two schedules need the guardian's
+    /// approval, and the three cancels are the guardian's own. The change of guardian is
+    /// listed: its schedule needs both the guardian's and the new wallet's approval, its cancel
+    /// is the guardian's own, and its completion only carries out what both approved. The
+    /// recovery wallet is listed: the guardian alone names it, and all it can do is start a
+    /// change of guardian to itself, which the guardian can cancel during its wait. The re-link
+    /// is listed: it needs both the identity's owner, read from the registry, and the guardian,
+    /// and it changes only which owner the factory records. The take-back is listed: it is the
+    /// owner's, only in a body's first 14 days, and it changes only what the factory says about the
+    /// body, never the body. The guardian's veto of a text stays on the body.
+    function _expectedSignatures() internal pure returns (string[83] memory) {
         return [
+            "ADOPTION_TYPEHASH()",
+            "AMENDMENT_CANCEL_TYPEHASH()",
             "AMENDMENT_TYPEHASH()",
+            "DISAVOWAL_WINDOW()",
+            "EXECUTION_WINDOW()",
+            "GUARDIAN_CHANGE_CANCEL_TYPEHASH()",
+            "GUARDIAN_CHANGE_MIN_DELAY()",
+            "GUARDIAN_CHANGE_TYPEHASH()",
+            "GUARDIAN_RECOVERY_DELAY()",
+            "GUARDIAN_RECOVERY_TYPEHASH()",
             "LINK_TYPEHASH()",
+            "MAX_ADOPTION_AGE()",
             "MAX_AMENDMENT_DELAY()",
+            "MAX_REASON_BYTES()",
             "MAX_SIGNATURE_WINDOW()",
+            "MAX_STATEMENT_BYTES()",
             "MIN_AMENDMENT_DELAY()",
+            "MIN_VERSION_AGE()",
             "POINTER_KEY()",
             "POINTER_VERSION()",
+            "RECOVERY_WALLET_TYPEHASH()",
+            "RELINK_TYPEHASH()",
             "UPGRADE_CANCEL_TYPEHASH()",
-            "UPGRADE_EXECUTION_WINDOW()",
             "UPGRADE_TYPEHASH()",
             "acceptOwnership()",
+            "adoptionDigest((uint256,address,uint256,bytes32,uint256),string,address,uint256,address,uint256)",
+            "adoptionUsed(bytes32)",
+            "amendmentCancelDigest(address,bytes32,uint256,uint256)",
             "amendmentDigest(address,bytes32,uint256,uint256)",
             "amendmentNonce(address)",
             "bodyRecord(address)",
+            "cancelGuardianChange(address,uint256,bytes)",
             "cancelLegalBodyUpgrade(address)",
             "cancelLegalBodyUpgradeBySig(address,uint256,bytes)",
-            "createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)",
+            "cancelOperatingAgreementUpdate(address,uint256,bytes)",
+            "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
+            "creationCount()",
+            "disavowLegalBody(address,string)",
             "eip712Domain()",
             "encodePointer(address)",
+            "executeGuardianChange(address)",
             "executeLegalBodyUpgrade(address)",
             "executeOperatingAgreementUpdate(address,bytes32)",
-            "identityOwnerAtCreation(address)",
+            "guardianChangeCancelDigest(address,address,uint256,uint256)",
+            "guardianChangeDigest(string,address,address,address,bytes32,uint256,uint256)",
+            "guardianNonce(address)",
+            "guardianRecoveryDigest(string,address,address,address,bytes32,uint256,uint256)",
+            "identityOwnerOf(address)",
             "identityRegistry()",
             "implementation()",
             "isLegalBody(address)",
+            "lastCreationBlock()",
             "linkDigest(uint256,address,uint256,bytes32,uint256)",
+            "linkRecord(address)",
             "linkedLegalBody(uint256)",
             "owner()",
             "pendingAmendment(address)",
+            "pendingGuardianChange(address)",
             "pendingOwner()",
             "pendingUpgrade(address)",
             "predictLegalBody(bytes32)",
             "proxyInitCodeHash()",
             "publishVersion(address)",
+            "recoveryWallet(address)",
+            "recoveryWalletDigest(address,address,uint256,uint256)",
+            "relink(address,uint256,bytes,bytes)",
+            "relinkDigest(address,uint256,address,uint256,uint256)",
+            "relinkNonce(address)",
             "renounceOwnership()",
+            "scheduleGuardianChange(address,address,string,uint256,bytes,bytes)",
+            "scheduleGuardianRecovery(address,string,uint256,bytes)",
             "scheduleLegalBodyUpgrade(address,uint256,uint256,bytes)",
             "scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)",
+            "setRecoveryWallet(address,address,uint256,bytes)",
             "transferOwnership(address)",
             "upgradeCancelDigest(address,uint256,uint256,uint256)",
             "upgradeDigest(address,uint256,address,uint256,uint256)",
@@ -806,7 +971,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_factoryExposesNoDissolutionSweepOrVetoPath() public {
         string memory json = vm.readFile("out/LegalBodyFactory.sol/LegalBodyFactory.json");
         string[] memory actual = vm.parseJsonKeys(json, ".methodIdentifiers");
-        string[46] memory expected = _expectedSignatures();
+        string[83] memory expected = _expectedSignatures();
         // Same size, and every expected signature present exactly once: the two sets are equal.
         assertEq(actual.length, expected.length, "the factory's external surface changed");
         for (uint256 i = 0; i < expected.length; i++) {
@@ -816,18 +981,18 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             }
             assertEq(hits, 1, expected[i]);
         }
-        // Behavioural half: the body's manager-only dissolution powers are unreachable.
+        // Behavioural half: the factory's owner cannot start or cancel a dissolution.
         vm.prank(novi);
-        vm.expectRevert(LegalManager.NotAuthorized.selector);
-        LegalManager(payable(body)).initiateDissolution();
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).initiateDissolution();
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
-        vm.prank(novi); // novi owns the factory but is not the body's manager (the factory is)
-        vm.expectRevert(LegalManager.NotAuthorized.selector);
-        LegalManager(payable(body)).cancelDissolution();
+        LegalBody(body).initiateDissolution();
+        vm.prank(novi); // novi owns the factory, which is the body's registrar, not its guardian
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).cancelDissolution();
         vm.prank(guardian); // the guardian withdraws its own dissolution
-        LegalManager(payable(body)).cancelDissolution();
-        assertEq(uint8(LegalManager(payable(body)).status()), uint8(LegalManager.Status.Active));
+        LegalBody(body).cancelDissolution();
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Active));
     }
 
     function Clones_clone(address implementation_) internal returns (address) {
@@ -894,6 +1059,77 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         assertEq(factory.linkedLegalBody(otherId), address(0), "body names a different agentId");
     }
 
+    /// The same check the other way round: the owner writes, under this identity, the pointer of
+    /// the body of another identity it holds, one with a HIGHER id. That body names the other
+    /// agent, so it does not link here, though it links under its own identity.
+    function test_pointerOfAHigherAgentsBodyDoesNotLink() public {
+        vm.prank(idOwner);
+        uint256 otherId = registry.register("ipfs://other");
+        assertGt(otherId, agentId, "the other identity has the higher id");
+        LegalBodyFactory.Link memory link = _linkOf(otherId, guardian, DELAY, OA, block.timestamp + 2 hours);
+        address otherBody = _createFrom(link, _signLinkOf(ownerPk, link), guardianPk);
+        bytes memory pointer = factory.encodePointer(otherBody); // read before the prank, which the next call consumes
+
+        vm.prank(idOwner);
+        registry.setMetadata(otherId, "legalBody", pointer);
+        assertEq(factory.linkedLegalBody(otherId), otherBody, "linked under its own identity");
+
+        _point(pointer);
+        assertEq(factory.linkedLegalBody(agentId), address(0), "body names a different agentId");
+    }
+
+    /// A registry read that reverts means not linked: the view answers address(0) and does not
+    /// revert. The registry's `ownerOf` reverts for an identity that no longer exists; its
+    /// `getMetadata` is made to revert the same way. Once the registry answers again, the body
+    /// links again, so nothing but the failed read made the answer.
+    function test_registryReadThatRevertsMeansNotLinked() public {
+        _point(factory.encodePointer(body));
+        assertEq(factory.linkedLegalBody(agentId), body);
+
+        vm.mockCallRevert(
+            address(registry),
+            abi.encodeCall(registry.ownerOf, (agentId)),
+            abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, agentId)
+        );
+        assertEq(factory.linkedLegalBody(agentId), address(0), "ownerOf reverts");
+        vm.clearMockedCalls();
+        assertEq(factory.linkedLegalBody(agentId), body, "ownerOf answers again");
+
+        vm.mockCallRevert(address(registry), abi.encodeCall(registry.getMetadata, (agentId, "legalBody")), "");
+        assertEq(factory.linkedLegalBody(agentId), address(0), "getMetadata reverts");
+        vm.clearMockedCalls();
+        assertEq(factory.linkedLegalBody(agentId), body, "getMetadata answers again");
+    }
+
+    /// The version and the chain id are each compared as a whole word: a pointer whose version
+    /// word or chain-id word has a bit set above its low 128 bits is malformed, whatever its low
+    /// bits say.
+    function test_pointerWithAHighBitInTheVersionOrChainIdDoesNotLink() public {
+        uint256[2] memory highBits = [uint256(1) << 128, uint256(1) << 255];
+        for (uint256 i = 0; i < highBits.length; i++) {
+            _point(abi.encode(uint256(1) | highBits[i], block.chainid, body));
+            assertEq(factory.linkedLegalBody(agentId), address(0), "a high bit in the version word");
+            _point(abi.encode(uint256(1), block.chainid | highBits[i], body));
+            assertEq(factory.linkedLegalBody(agentId), address(0), "a high bit in the chain-id word");
+        }
+        _point(factory.encodePointer(body));
+        assertEq(factory.linkedLegalBody(agentId), body, "the well-formed pointer links");
+    }
+
+    /// The version and the chain id must each be equal, not merely no higher: a pointer of
+    /// version 0, and one written for a chain with a lower id (an Arc mainnet pointer, 5042,
+    /// read on Arc testnet, 5042002), do not link. The malformed pointers above are all higher.
+    function test_pointerWithALowerVersionOrChainIdDoesNotLink() public {
+        _point(abi.encode(uint256(0), block.chainid, body));
+        assertEq(factory.linkedLegalBody(agentId), address(0), "version 0");
+        _point(abi.encode(uint256(1), block.chainid - 1, body));
+        assertEq(factory.linkedLegalBody(agentId), address(0), "a lower chain id");
+        _point(abi.encode(uint256(1), uint256(0), body));
+        assertEq(factory.linkedLegalBody(agentId), address(0), "chain id 0");
+        _point(factory.encodePointer(body));
+        assertEq(factory.linkedLegalBody(agentId), body, "the well-formed pointer links");
+    }
+
     function test_identityTransferBreaksLinkButPointerSurvives() public {
         bytes memory p = factory.encodePointer(body);
         _point(p);
@@ -902,12 +1138,18 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         registry.transferFrom(idOwner, buyer, agentId);
         assertEq(registry.getMetadata(agentId, "legalBody"), p);
         assertEq(factory.linkedLegalBody(agentId), address(0));
+        // The buyer and the guardian re-link the body, and the pointer that stayed links again.
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes memory guardianSig = _sign(guardianPk, factory.relinkDigest(body, agentId, buyer, 0, deadline));
+        vm.prank(buyer);
+        factory.relink(body, deadline, "", guardianSig);
+        assertEq(factory.linkedLegalBody(agentId), body, "linked again after a re-link");
     }
 
     function test_dissolutionBreaksLink() public {
         _point(factory.encodePointer(body));
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         assertEq(factory.linkedLegalBody(agentId), address(0), "winding down is not linked");
     }
 
@@ -915,10 +1157,10 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         _point(factory.encodePointer(body));
         assertEq(factory.linkedLegalBody(agentId), body);
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         assertEq(factory.linkedLegalBody(agentId), address(0), "winding down is not linked");
         vm.prank(guardian);
-        LegalManager(payable(body)).cancelDissolution();
+        LegalBody(body).cancelDissolution();
         assertEq(factory.linkedLegalBody(agentId), body, "a cancelled dissolution links again");
     }
 

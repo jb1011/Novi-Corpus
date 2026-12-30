@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
+import { accountTag } from "../accounts/accountId";
 import { type WorldIdDeps, buildWorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import { type PiiKeyring, nameHmac } from "../formation/pii";
@@ -42,6 +43,7 @@ import {
 } from "../persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../persistence/identitySessionRepository";
 import { EXCEPTION_CREDENTIAL, SqliteWorldStore } from "../persistence/worldStore";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   assertResidenceRecordable,
   guardianScopeModeOf,
@@ -60,7 +62,6 @@ import {
   parseExpectLatest,
   parseOperator,
   parseReason,
-  parseTenant,
   print,
   refuse,
   withDatabase,
@@ -98,7 +99,6 @@ const EXPECT_LATEST_HELP =
   "the tenant's latest identity check id, as identity:show prints it, or none when it has none";
 const EXPECT_CHECK_HELP = "the tenant's latest identity check id, as identity:show prints it";
 const NEXT = "nothing was written: run the same command with --yes to record this";
-const TENANT_HELP = "the guardian's account: its wallet address";
 /** The sweep writes its erasures under `SYSTEM_ACTOR`, so no operator may type it. */
 const RESERVED_OPERATOR = { name: SYSTEM_ACTOR, purpose: "the retention sweep's own erasures" };
 
@@ -398,7 +398,7 @@ export function recordIdentity(
   tenantArg: string,
   opts: RecordOptions,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const pii = requirePii(cfg);
   const fingerprintKey = requireNameHmacKey(cfg);
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
@@ -520,7 +520,7 @@ export function recordIdentity(
   const check = found.check;
   opsLog("identity_recorded", {
     checkId: check.checkId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     provider: check.provider,
     status: check.status,
     watchlist: check.watchlist,
@@ -706,7 +706,7 @@ function decide(
   opsLog(d.opsEvent, {
     checkId: found.check.checkId,
     supersedes: found.decided.checkId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     status: found.check.status,
     reasonCode,
     operator,
@@ -732,7 +732,7 @@ export function reviewIdentity(
   tenantArg: string,
   opts: DecisionOptions,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   if (decision === "refuse")
     return decide(db, tenantId, opts, {
       kind: "refused",
@@ -812,7 +812,7 @@ export function revokeIdentity(
   tenantArg: string,
   opts: DecisionOptions,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   return decide(db, tenantId, opts, {
     kind: "revoked",
     opsEvent: "identity_revoked",
@@ -857,7 +857,7 @@ export function correctIdentityName(
   tenantArg: string,
   opts: CorrectNameOptions,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const pii = requirePii(cfg);
   const fingerprintKey = requireNameHmacKey(cfg);
   if (opts.nameFirst === undefined || opts.nameLast === undefined)
@@ -973,7 +973,7 @@ export function showIdentity(
   cfg: Config,
   tenantArg: string,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const pii = requirePii(cfg);
   const repo = new SqliteIdentityRepository(db);
   const world = cfg.world ? buildWorldIdDeps(cfg.world, new SqliteWorldStore(db)) : undefined;
@@ -1058,7 +1058,7 @@ export function showIdentitySession(
   cfg: Config,
   tenantArg: string,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const sessions = new SqliteIdentitySessionRepository(db);
   const open = sessions.openForTenant(tenantId);
   const session = open ?? sessions.latestForTenant(tenantId);
@@ -1104,7 +1104,7 @@ const codesHelp = (codes: readonly string[]): string => codes.join(", ");
 export function registerIdentityCommands(program: Command): void {
   program
     .command("identity:show")
-    .argument("<tenantId>", TENANT_HELP)
+    .argument("<tenantId>", ACCOUNT_ARG_HELP)
     .description(
       "show a guardian's identity state, the latest check with its names (the only command that prints a name), every check with its events, and where the guardian declared they live, with each address given for a filing read against it (its country and the state's code, never the street, the city, the postal code or the state as typed). Writes no ops line",
     )
@@ -1114,7 +1114,7 @@ export function registerIdentityCommands(program: Command): void {
 
   program
     .command("identity:session")
-    .argument("<tenantId>", TENANT_HELP)
+    .argument("<tenantId>", ACCOUNT_ARG_HELP)
     .description(
       "show a guardian's open identity check session, or the newest closed one when none is open: its ids, dates, status, attempts and redaction, never a name. Writes no ops line",
     )
@@ -1124,7 +1124,7 @@ export function registerIdentityCommands(program: Command): void {
 
   program
     .command("identity:record")
-    .argument("<tenantId>", TENANT_HELP)
+    .argument("<tenantId>", ACCOUNT_ARG_HELP)
     .description(
       "record an identity check read in the provider's dashboard. Rows are kept for ever: no personal data in a reason",
     )
@@ -1193,7 +1193,7 @@ export function registerIdentityCommands(program: Command): void {
   ): Command =>
     program
       .command(name)
-      .argument("<tenantId>", TENANT_HELP)
+      .argument("<tenantId>", ACCOUNT_ARG_HELP)
       .description(`${description}. Rows are kept for ever: no personal data in the reason`)
       .requiredOption("--reason-code <code>", codesHelp(codes))
       .requiredOption("--reason <text>", REASON_HELP)

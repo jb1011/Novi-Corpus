@@ -19,6 +19,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { Address, Hex } from "../../src/types";
+import { legacyCaller } from "../helpers/accounts";
 import { REVENUE, USDC_DOMAIN, paymentCfg } from "../helpers/formationPayment";
 
 const guardian = privateKeyToAccount(`0x${"7".repeat(64)}`);
@@ -84,7 +85,7 @@ const intake = (partyId: string, over: Record<string, unknown> = {}) => ({
 });
 
 function created(over: Partial<CreateCompanyDeps> = {}) {
-  const result = createCompany(deps(over), TENANT, intake(newParty()));
+  const result = createCompany(deps(over), legacyCaller(TENANT), intake(newParty()));
   if ("error" in result) throw new Error(`unexpected refusal: ${result.error}`);
   return result;
 }
@@ -157,7 +158,7 @@ test("the nonce is 32 random bytes from the ROW — two companies never share on
   // A nonce derived from the company id would be ONE-SHOT: the first failed attempt would brick
   // the company, because a re-quote could not produce a different one.
   const a = created();
-  const b = createCompany(deps(), TENANT, intake(newParty()));
+  const b = createCompany(deps(), legacyCaller(TENANT), intake(newParty()));
   const nonceA = payments.findLive(a.companyId, "formation")!.nonce;
   const nonceB = payments.findLive((b as { companyId: string }).companyId, "formation")!.nonce;
   expect(nonceA).toMatch(/^0x[0-9a-f]{64}$/);
@@ -216,9 +217,9 @@ test("a DRAFT company with a live quote still counts against the tenant's quota 
   // on, which is exactly `ready` or carrying a live payment — a draft with no payment would not
   // count, and that is what stops an abandoned form from exhausting a real quota.
   const d = deps({ maxPerTenant: 2 });
-  createCompany(d, TENANT, intake(newParty()));
-  createCompany(d, TENANT, intake(newParty()));
-  const third = createCompany(d, TENANT, intake(newParty()));
+  createCompany(d, legacyCaller(TENANT), intake(newParty()));
+  createCompany(d, legacyCaller(TENANT), intake(newParty()));
+  const third = createCompany(d, legacyCaller(TENANT), intake(newParty()));
   expect(third).toMatchObject({ error: expect.stringMatching(/limit|quota/i) });
 });
 
@@ -227,7 +228,7 @@ test("a refused create writes NO payment row — the quote lives in the mint's t
   // transaction would leave a live payment for a company that does not exist, and the unique
   // index would then block the tenant's next legitimate quote for it.
   const partyId = newParty("0x000000000000000000000000000000000000000B" as Address);
-  const result = createCompany(deps(), TENANT, intake(partyId));
+  const result = createCompany(deps(), legacyCaller(TENANT), intake(partyId));
   expect("error" in result).toBe(true);
   expect(
     (db.prepare("SELECT COUNT(*) AS n FROM formation_payments").get() as { n: number }).n,
@@ -244,7 +245,7 @@ test("a lost party-bind CAS rolls the QUOTE back with the company", () => {
     findOwned: parties.findOwned.bind(parties),
     bindToCompany: () => false,
   } as unknown as SqliteFormationPartyRepository;
-  const result = createCompany(deps({ parties: stealing }), TENANT, intake(partyId));
+  const result = createCompany(deps({ parties: stealing }), legacyCaller(TENANT), intake(partyId));
   expect("error" in result).toBe(true);
   expect(
     (db.prepare("SELECT COUNT(*) AS n FROM formation_payments").get() as { n: number }).n,

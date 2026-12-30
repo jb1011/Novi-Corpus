@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type AccessDeps, assertListed } from "../access/access";
+import { accountTag } from "../accounts/accountId";
 import {
   type CreatedSession,
   type IdentityProviderClient,
@@ -99,7 +100,7 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  *
  * What never leaves this module: a name, a birth date, an email, a nullifier, the provider's
  * session id in an answer, or the provider's error sentence. An ops line carries our session id,
- * the tenant as its first ten characters, statuses and codes. A refusal is an `ApiError` whose
+ * the account's short tag (`accountTag`), statuses and codes. A refusal is an `ApiError` whose
  * message is one string literal in its throwing function. The rows carry `operator: null` and
  * their events `actor: system`.
  *
@@ -249,7 +250,7 @@ const DECISIONS: ReadonlySet<NewIdentityEvent["kind"]> = new Set([
 ]);
 
 const clockOf = (deps: IdentitySessionDeps): number => (deps.now ?? Date.now)();
-const tenantTag = (tenantId: string): string => tenantId.slice(0, 10);
+const tenantTag = (tenantId: string): string => accountTag(tenantId);
 const days = (n: number): number => n * DAY_MS;
 /** The provider's mode a session of this deployment must read. */
 const livemodeOf = (deps: IdentitySessionDeps): boolean => deps.environment === "production";

@@ -14,6 +14,7 @@
 import type { GrantNoticeDeps } from "../email/grantNotice";
 import type { GuardianEmailRepository } from "../persistence/guardianEmailRepository";
 import { type Grant, grantAllowsNothing } from "./grant";
+import type { GrantPresenceDeps } from "./grantPresence";
 import type { LegalTextSet } from "./texts/sets";
 
 /**
@@ -29,6 +30,10 @@ export interface GrantSafetyDeps {
    *  undefined where the deployment has no email system. The change doors queue the notice of a
    *  narrowing or a revocation through it too. */
   notice: GrantNoticeDeps | undefined;
+  /** The presence check, in World App: the Guardians' World ID sessions, the checks, the requests
+   *  this process holds open with World, and World behind its two seams (`grantPresence.ts`). Its
+   *  two doors are `grantPresenceDoors.ts`. */
+  presence: GrantPresenceDeps;
 }
 
 /**

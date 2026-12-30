@@ -30,7 +30,8 @@ import { migrate } from "../../src/persistence/db";
  * versions as the server builds it, names `guardian` (the body's Guardian unless told otherwise),
  * is signed by `signer` as a wallet signs the served typed data, and is written through the
  * repository with its signed digest and its words, at `changedAt`: the row as the database holds
- * it. Nothing here checks that the signer is the Guardian, or that `to` is narrower.
+ * it, its signer named as the doors name it, the Guardian's own key. Nothing here checks that
+ * `signer` is the Guardian, or that `to` is narrower.
  */
 export async function signedChange(
   changes: Pick<CharterGrantChangeRepository, "narrow" | "revoke">,
@@ -64,6 +65,7 @@ export async function signedChange(
     fromVersion: subject.fromVersion,
     fromDigest: subject.fromDigest,
     guardian: subject.guardian,
+    signer: { kind: "key" as const, key: subject.guardian },
     issuedAt: o.issuedAt,
     signature,
     signedDigest: grantChangeDigest(body.chainId, body.factory, message),
@@ -123,8 +125,9 @@ export function insertChangeRow(db: Database.Database, row: CharterGrantChangeRo
   db.prepare(
     `INSERT INTO charter_grant_changes
        (legal_body_id, grant_number, from_version, kind, from_digest, to_digest, guardian,
-        issued_at, signature, signed_digest, statement, changed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        issued_at, signature, signed_digest, statement, changed_at, signer_kind,
+        signature_checked_block, signer_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.legalBodyId,
     row.grantNumber,
@@ -138,5 +141,8 @@ export function insertChangeRow(db: Database.Database, row: CharterGrantChangeRo
     row.signedDigest,
     row.statement,
     row.changedAt,
+    row.signer.kind,
+    row.signer.kind === "contract" ? row.signer.checkedBlock : null,
+    row.signer.key.toLowerCase(),
   );
 }

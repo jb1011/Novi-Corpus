@@ -1,5 +1,5 @@
 import { type Address, type Hex, isAddressEqual } from "viem";
-import { LegalBodyGasTooHighError } from "../adapters/arc/legalBodyChain";
+import { type CreateAdoption, LegalBodyGasTooHighError } from "../adapters/arc/legalBodyChain";
 import { ContractRevertError } from "../adapters/arc/relay";
 import { ownAgentWallet } from "./agentWalletRule";
 import {
@@ -13,7 +13,8 @@ import {
 
 /**
  * The chain questions {checkLink} asks. Each read takes the block it is pinned to. The simulation
- * of the create takes none: it is the node's verdict on the exact call that would be relayed.
+ * of the create takes none: it is the node's verdict on the exact call that would be relayed, the
+ * guardian's adoption included.
  */
 export interface LinkChainPort {
   readonly chainId: number;
@@ -25,7 +26,7 @@ export interface LinkChainPort {
   linkDigest(link: LegalBodyLink, blockNumber?: bigint): Promise<Hex>;
   predictLegalBody(linkDigest: Hex, blockNumber?: bigint): Promise<Address>;
   bodyCreator(legalBody: Address, blockNumber?: bigint): Promise<Address | undefined>;
-  estimateCreate(link: LegalBodyLink, signature: Hex): Promise<bigint>;
+  estimateCreate(link: LegalBodyLink, signature: Hex, adoption: CreateAdoption): Promise<bigint>;
 }
 
 /** Why a signed link cannot become a body, as of the block it was checked at. */
@@ -41,7 +42,37 @@ export type LinkRefusalCode =
   | "bad_signature"
   | "already_created"
   | "gas_too_high"
-  | "create_would_revert";
+  | "create_would_revert"
+  | "adoption_not_accepted"
+  | "adoption_expired"
+  | "adoption_already_used"
+  | "start_version_not_offered";
+
+/**
+ * The factory's refusals of the create that are named by the error alone, the same in the link
+ * check and after the reserve (`linkDoor.ts`): the link's, the adoption's, and the version's the
+ * body would start on. `BadSignature` is not here: the link check names it from local facts
+ * ({badSignatureCode}). A name not here is `create_would_revert`.
+ */
+const CREATE_REVERT_CODES: ReadonlyMap<string, LinkRefusalCode> = new Map<string, LinkRefusalCode>([
+  ["LegalBodyExists", "already_created"],
+  ["BadDeadline", "deadline_out_of_window"],
+  ["BadAdoptionSignature", "adoption_not_accepted"],
+  ["BadAdoptionTime", "adoption_expired"],
+  ["AdoptionAlreadyUsed", "adoption_already_used"],
+  ["BadAgentKey", "agent_wallet_required"],
+  ["UnknownVersion", "start_version_not_offered"],
+  ["VersionIsWithdrawn", "start_version_not_offered"],
+  ["VersionTooYoung", "start_version_not_offered"],
+  ["VersionCodeChanged", "start_version_not_offered"],
+  ["VersionBrokeBody", "start_version_not_offered"],
+]);
+
+/** The code of a create the factory refused with `errorName`, other than `BadSignature`: the one
+ *  {CREATE_REVERT_CODES} names, or `create_would_revert`. */
+export function createRevertCode(errorName: string): LinkRefusalCode {
+  return CREATE_REVERT_CODES.get(errorName) ?? "create_would_revert";
+}
 
 /**
  * What {checkLink} decided.
@@ -57,7 +88,8 @@ export type LinkRefusalCode =
  * `createdFor` is the identity owner the factory recorded as the body's creator, present only when
  * the pinned read found the body: a refusal that comes from the simulation carries none.
  * `errorName` is the contract error behind a `create_would_revert`, and `gasEstimate` the node's
- * raw estimate, on `gas_too_high` only.
+ * raw estimate, on `gas_too_high` only. A refusal of the guardian's adoption or of the version it
+ * names comes from the simulation, under its own code (see {createRevertCode}).
  */
 export type LinkCheck =
   | {
@@ -90,8 +122,8 @@ const ECDSA_SIGNATURE_BYTES: ReadonlySet<number> = new Set([64, 65]);
  *
  * In this order:
  *  1. the shape of the link and of its signature;
- *  2. the backend's own rules, with no chain call: the guardian is the tenant, and the agreement
- *     hash (whatever its letter case) and the delay are the ones on record;
+ *  2. the backend's own rules, with no chain call: the guardian is the order's guardian, and the
+ *     agreement hash (whatever its letter case) and the delay are the ones on record;
  *  3. the chain's head: every read below is pinned to it, so the facts describe one state;
  *  4. the deadline, against the head's time;
  *  5. the identity exists, and names a wallet of the agent's own: one that is set and is not the
@@ -101,8 +133,10 @@ const ECDSA_SIGNATURE_BYTES: ReadonlySet<number> = new Set([64, 65]);
  *  7. no body exists at the address the digest predicts;
  *  8. the owner's own ECDSA signature is rewritten into the one form the factory accepts
  *     ({canonicalLinkSignature}); from here on, that is the signature;
- *  9. a simulation of the exact relayed create, the only judge of the signature;
- * 10. after the contract answered `BadSignature`, and only then, local facts choose its name.
+ *  9. a simulation of the exact relayed create, with the guardian's adoption beside the link, the
+ *     only judge of the signature, of the adoption and of the version it names;
+ * 10. after the contract answered `BadSignature`, and only then, local facts choose its name; any
+ *     other name the contract answered is mapped by name alone ({createRevertCode}).
  *
  * Nothing local refuses a signature. A read can lag the chain: a node one block behind reports no
  * code for a smart account deployed a moment ago. The factory checks every kind of owner itself,
@@ -116,14 +150,17 @@ export async function checkLink(
   input: {
     link: LegalBodyLink;
     signature: Hex;
-    expected: { tenant: Address; operatingAgreementHash: Hex; amendmentDelay: bigint };
+    /** The guardian's stored adoption, as the create would carry it. */
+    adoption: CreateAdoption;
+    /** The order's own facts: its guardian (the wallet it was placed with), agreement and delay. */
+    expected: { guardian: Address; operatingAgreementHash: Hex; amendmentDelay: bigint };
   },
 ): Promise<LinkCheck> {
   const { link, expected } = input;
 
   if (linkShapeProblem(link, input.signature) !== undefined)
     return { ok: false, code: "malformed_link" };
-  if (!isAddressEqual(link.guardian, expected.tenant))
+  if (!isAddressEqual(link.guardian, expected.guardian))
     return { ok: false, code: "guardian_mismatch" };
   if (link.operatingAgreementHash.toLowerCase() !== expected.operatingAgreementHash.toLowerCase())
     return { ok: false, code: "agreement_mismatch" };
@@ -137,7 +174,7 @@ export async function checkLink(
   const identityOwner = await chain.identityOwner(link.agentId, at);
   if (identityOwner === undefined) return { ok: false, code: "identity_not_found" };
   const agentWallet = await chain.agentWallet(link.agentId, at);
-  if (!ownAgentWallet(agentWallet, expected.tenant))
+  if (!ownAgentWallet(agentWallet, expected.guardian))
     return { ok: false, code: "agent_wallet_required", identityOwner, agentWallet };
 
   const linkDigest = await chain.linkDigest(link, at);
@@ -168,27 +205,21 @@ export async function checkLink(
 
   let gasLimit: bigint;
   try {
-    gasLimit = await chain.estimateCreate(link, signature);
+    gasLimit = await chain.estimateCreate(link, signature, input.adoption);
   } catch (e) {
     if (e instanceof LegalBodyGasTooHighError)
       return { ok: false, code: "gas_too_high", ...known, gasEstimate: e.estimate };
     if (!(e instanceof ContractRevertError)) throw e;
-    switch (e.errorName) {
-      case "BadSignature":
-        return {
-          ok: false,
-          code: await badSignatureCode(chain, identityOwner, signature, at),
-          ...known,
-        };
-      case "LegalBodyExists":
-        return { ok: false, code: "already_created", ...known };
-      case "BadDeadline":
-        return { ok: false, code: "deadline_out_of_window", ...known };
-      default:
-        return e.errorName
-          ? { ok: false, code: "create_would_revert", ...known, errorName: e.errorName }
-          : { ok: false, code: "create_would_revert", ...known };
-    }
+    if (e.errorName === "BadSignature")
+      return {
+        ok: false,
+        code: await badSignatureCode(chain, identityOwner, signature, at),
+        ...known,
+      };
+    const code = e.errorName ? createRevertCode(e.errorName) : "create_would_revert";
+    return code === "create_would_revert" && e.errorName
+      ? { ok: false, code, ...known, errorName: e.errorName }
+      : { ok: false, code, ...known };
   }
   return { ok: true, ...known, agentWallet, signature, observedAtBlock: Number(at), gasLimit };
 }

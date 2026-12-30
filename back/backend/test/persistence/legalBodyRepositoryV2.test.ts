@@ -12,6 +12,7 @@ import {
 } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
+import { acct } from "../helpers/accounts";
 
 const TENANT = "0x00000000000000000000000000000000000000A1";
 const OTHER_TENANT = "0x00000000000000000000000000000000000000A2";
@@ -62,7 +63,8 @@ interface Where {
 const nextBody = () => `0x${(0x100 + ++bodies).toString(16).padStart(40, "0")}` as `0x${string}`;
 const newBody = (w: Where = {}) =>
   repo.create({
-    tenantId: (w.tenant ?? TENANT) as `0x${string}`,
+    tenantId: acct((w.tenant ?? TENANT) as `0x${string}`),
+    guardian: (w.tenant ?? TENANT) as `0x${string}`,
     companyId: w.company ?? (w.tenant === OTHER_TENANT ? "co_2" : "co_1"),
     chainId: CHAIN,
     factory: (w.factory ?? FACTORY) as `0x${string}`,

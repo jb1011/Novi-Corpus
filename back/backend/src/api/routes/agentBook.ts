@@ -3,6 +3,7 @@ import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { type Address, getAddress, toHex } from "viem";
 import { z } from "zod";
+import { accountTag } from "../../accounts/accountId";
 import { ContractRevertError } from "../../adapters/arc/relay";
 import {
   AGENTBOOK_ACTION,
@@ -10,7 +11,7 @@ import {
   type AgentBookRegistrar,
   buildSignal,
 } from "../../adapters/worldid/agentBookRegistrar";
-import { type AuthVars, requireAuth } from "../../auth/middleware";
+import { type AuthVars, requireAuth, sessionAuthOf } from "../../auth/middleware";
 import { opsLog } from "../../observability/opsLog";
 import type { AgentBookReader } from "../../payments/agentBookReader";
 import type { AgentBookRepository } from "../../persistence/agentBookRepository";
@@ -129,7 +130,7 @@ export function mountAgentBookRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
   const ab = deps.agentBook;
   if (!ab) return;
   const now = ab.now ?? Date.now;
-  const auth = requireAuth(deps.jwtSecret);
+  const auth = requireAuth(sessionAuthOf(deps));
   const limit = bodyLimit({ maxSize: 8 * 1024 });
 
   /**
@@ -175,7 +176,7 @@ export function mountAgentBookRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
       });
     return { pocket: getAddress(rec.pocketAddress), agentId: rec.agentId };
   };
-  const tenantPrefix = (t: string) => t.slice(0, 10);
+  const tenantPrefix = (t: string) => accountTag(t);
 
   app.post("/entities/:id/agentbook/session", auth, limit, async (c) => {
     const { registrar, budget, world } = writeSide();

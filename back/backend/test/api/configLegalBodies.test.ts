@@ -47,6 +47,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { TaskTracker } from "../../src/util/taskTracker";
 import { OPEN_ACCESS, listedOnly } from "../helpers/accessFixtures";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_3,
   SANDBOX_TYPED,
@@ -64,7 +65,6 @@ import {
   call,
   customerCompany,
   legalBodyOrderDeps,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import {
   CLOCK_MS,
@@ -222,6 +222,7 @@ function makeApp(o: AppOptions = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(s.db),
     chainId: API_CHAIN_ID,
     identityRegistry: API_REGISTRY,
     now: o.now,
@@ -544,13 +545,13 @@ describe("/config.legalBodies", () => {
 
 describe("each named answer carries exactly the keys of its type", () => {
   test("the statement to sign: StatementMessageAnswer", async () => {
-    recordHuman(s.store, owner.address, "6001", Date.now());
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), owner);
+    recordHuman(s.store, accountId, "6001", Date.now());
     const app = makeApp({
       customerCompanies: sandboxCustomerCompanyDeps(s, () => Date.now(), {
         paymentRequired: false,
       }),
     });
-    const token = await sessionOf(owner);
     const res = await answerOf(
       await call(app, "POST", "/companies/customer/statement-message", token, SANDBOX_TYPED),
     );
@@ -566,10 +567,10 @@ describe("each named answer carries exactly the keys of its type", () => {
   });
 
   test("the agreement: LegalBodyAgreementAnswer", async () => {
-    recordHuman(s.store, owner.address, "6002", Date.now());
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), owner);
+    recordHuman(s.store, accountId, "6002", Date.now());
     const app = makeApp({ legalBodyOrders: orderDeps() });
-    const token = await sessionOf(owner);
-    const companyId = customerCompany(s, owner.address);
+    const companyId = customerCompany(s, accountId);
     const placed = await answerOf(
       await call(app, "POST", "/legal-body-orders", token, { companyId }),
     );

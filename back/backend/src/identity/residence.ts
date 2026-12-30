@@ -1,3 +1,4 @@
+import { accountTag } from "../accounts/accountId";
 import { ISO3166_ALPHA2_TO_ALPHA3 } from "../adapters/stripe/countries";
 import type { WorldIdDeps } from "../api/routes/worldId";
 import {
@@ -577,7 +578,7 @@ export function logPartyAddress(
   if (declaration === undefined || party.synthetic) return;
   const { reading } = readPartyAddress(declaration, party);
   if (reading === "same") return;
-  const ids = { tenant: tenantId.slice(0, 10), partyId: party.partyId };
+  const ids = { tenant: accountTag(tenantId), partyId: party.partyId };
   if (reading === "differs") opsLog("guardian_residence_party_differs", { level: "warn", ...ids });
   else
     opsLog("guardian_residence_party_not_served", { level: "error", severity: "CRITICAL", ...ids });
@@ -602,7 +603,7 @@ export function logResidenceDiffers(
   if (residenceDiffersFromDocument(declaration, row.documentCountry) !== true) return;
   opsLog("guardian_residence_differs", {
     level: "warn",
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     checkId: row.checkId,
   });
 }

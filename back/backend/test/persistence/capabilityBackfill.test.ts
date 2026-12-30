@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { expect, test } from "vitest";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate } from "../../src/persistence/db";
+import { legacyCaller } from "../helpers/accounts";
 
 /**
  * S1 one-shot data migration: promote every existing key whose effective capability is 'spend'
@@ -93,7 +94,12 @@ test("migrate() is idempotent: a re-run does not re-promote a freshly minted 'sp
   // Mint a NEW key AFTER the backfill, explicitly 'spend' — this is exactly the "keys minted after
   // the change get the split" behavior the marker exists to protect.
   const apiKeys = new SqliteApiKeyStore(db);
-  const { id: freshSpendId } = apiKeys.mint("0xTEN", { capability: "spend" });
+  const { id: freshSpendId } = apiKeys.mint(
+    legacyCaller("0x0000000000000000000000000000000000000010"),
+    {
+      capability: "spend",
+    },
+  );
 
   migrate(db); // second run: guarded by the meta marker — must be a no-op for capability
 

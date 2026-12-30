@@ -19,9 +19,9 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { toCompanyView } from "../../src/api/views";
-import { signSession } from "../../src/auth/session";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -46,6 +46,7 @@ import { SqliteDocumentIndexRepository } from "../../src/persistence/documentInd
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -56,7 +57,6 @@ import {
   FACTORY,
   FORMATION_PROVIDER,
   SANDBOX_TYPED,
-  type Signer,
   customerCompanyDeps,
   recordHuman as recordHumanIn,
   sandboxCustomerCompanyDeps,
@@ -130,7 +130,15 @@ let apiKeys: SqliteApiKeyStore;
 /** The doors' clock, in milliseconds: the real time, so the database's own clock agrees with it. */
 let nowMs: number;
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let ownerAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
@@ -142,8 +150,11 @@ beforeEach(() => {
   nowMs = Math.floor(Date.now() / 1000) * 1000;
   // A created company writes an ops line: kept off stdout here.
   vi.spyOn(console, "log").mockImplementation(() => {});
-  recordHuman(owner.address, "1001");
-  recordHuman(stranger.address, "1002");
+  ownerAccount = (await signInAs(sessionDepsOf(db), owner)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(ownerAccount, "1001");
+  recordHuman(strangerAccount, "1002");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -153,7 +164,7 @@ afterEach(() => {
 const nowSeconds = (): number => Math.floor(nowMs / 1000);
 
 /** A verification row, recorded as the verify route records one, at the doors' clock. */
-function recordHuman(tenantId: Address, nullifier: string, credential?: string): void {
+function recordHuman(tenantId: AccountId, nullifier: string, credential?: string): void {
   recordHumanIn(store, tenantId, nullifier, nowMs, credential);
 }
 
@@ -202,6 +213,7 @@ function makeApp(
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo,
     companies,
@@ -226,11 +238,6 @@ function makeApp(
   return buildApiApp(deps as ApiDeps);
 }
 type App = ReturnType<typeof makeApp>;
-
-async function sessionOf(who: Signer): Promise<string> {
-  const { token } = await signSession(who.address, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
-}
 
 async function post(
   app: App,
@@ -288,7 +295,7 @@ const textOf = (res: unknown) => (res as { content: { text: string }[] }).conten
 
 describe("the doors are mounted only with their dependencies", () => {
   test("without them the three doors are 404, and a customer company declared earlier keeps its view", async () => {
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     // Declared while the doors were on...
     const companyId = await declared(makeApp(doors()), token);
 
@@ -368,7 +375,7 @@ describe("the doors are mounted only with their dependencies", () => {
 describe("asking for the statement, signing it and creating the company", () => {
   test("on production: the signed statement creates the company (201), and the same body again answers the same id (200)", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
 
     const asked = await post(app, STATEMENT_MESSAGE, token, TYPED);
     expect(asked.status).toBe(200);
@@ -444,9 +451,7 @@ describe("asking for the statement, signing it and creating the company", () => 
     const again = await post(app, CREATE, token, body);
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual(first);
-    expect(companies.listByTenant(owner.address).map((c) => c.companyId)).toEqual([
-      first.companyId,
-    ]);
+    expect(companies.listByTenant(ownerAccount).map((c) => c.companyId)).toEqual([first.companyId]);
     expect(declarations.find(first.companyId)?.signature).toBe(signature);
     expect(companies.find(first.companyId)).toMatchObject({
       provider: "customer",
@@ -455,7 +460,7 @@ describe("asking for the statement, signing it and creating the company", () => 
   });
 
   test("the statement to sign comes with the rule of the adoption", async () => {
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const servedBy = async (customerCompanies: CustomerCompanyDeps) => {
       const asked = await post(makeApp(customerCompanies), STATEMENT_MESSAGE, token, TYPED);
       expect(asked.status).toBe(200);
@@ -479,7 +484,7 @@ describe("asking for the statement, signing it and creating the company", () => 
 
   test("on a sandbox: the draft wording is served, the declarant is the sandbox fixture, and the company is created", async () => {
     const app = makeApp(sandboxDoors({ paymentRequired: false }));
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
 
     const served = await (await post(app, STATEMENT_MESSAGE, token, SANDBOX_TYPED)).json();
     expect(served.textStatus).toBe("draft");
@@ -503,7 +508,7 @@ describe("asking for the statement, signing it and creating the company", () => 
   test("the create door answers a draft wording on production as legal_text_not_approved (503)", async () => {
     const app = makeApp(doors({ text: STATEMENT_OF_AUTHORITY }));
     const refused = await refusalOf(
-      await post(app, CREATE, await sessionOf(owner), {
+      await post(app, CREATE, await tokenOf(owner), {
         ...TYPED,
         issuedAt: String(nowSeconds()),
         signature: `0x${"ab".repeat(65)}`,
@@ -521,7 +526,7 @@ describe("asking for the statement, signing it and creating the company", () => 
 
   test("a body that is not JSON is a validation error on both doors that read one", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     for (const path of [STATEMENT_MESSAGE, CREATE]) {
       const refused = await refusalOf(await post(app, path, token, "{not json"));
       expect(refused, path).toMatchObject({ status: 400, code: "validation_error" });
@@ -533,11 +538,11 @@ describe("asking for the statement, signing it and creating the company", () => 
 
 describe("asking for the statement refuses before anything is rendered", () => {
   test("a guardian verified by a waiver", async () => {
-    recordHuman(waived.address, "1003", "waiver");
+    recordHuman(waivedAccount, "1003", "waiver");
     const wording = counting(APPROVED);
     const app = makeApp(doors({ text: wording.text }));
     const refused = await refusalOf(
-      await post(app, STATEMENT_MESSAGE, await sessionOf(waived), TYPED),
+      await post(app, STATEMENT_MESSAGE, await tokenOf(waived), TYPED),
     );
     expect(refused).toMatchObject({ status: 403, code: "waiver_not_accepted" });
     expect(refused.body).not.toHaveProperty("typedData");
@@ -548,7 +553,7 @@ describe("asking for the statement refuses before anything is rendered", () => {
     const wording = counting(STATEMENT_OF_AUTHORITY);
     const app = makeApp(doors({ text: wording.text }));
     const refused = await refusalOf(
-      await post(app, STATEMENT_MESSAGE, await sessionOf(owner), TYPED),
+      await post(app, STATEMENT_MESSAGE, await tokenOf(owner), TYPED),
     );
     expect(refused).toMatchObject({ status: 503, code: "legal_text_not_approved" });
     expect((refused.body as { error: { message: string } }).error.message).toBe(
@@ -563,7 +568,7 @@ describe("asking for the statement refuses before anything is rendered", () => {
     const app = makeApp(sandboxDoors({ text: wording.text }));
     const { synthetic: _left, ...unsaid } = SANDBOX_TYPED;
     const refused = await refusalOf(
-      await post(app, STATEMENT_MESSAGE, await sessionOf(owner), unsaid),
+      await post(app, STATEMENT_MESSAGE, await tokenOf(owner), unsaid),
     );
     expect(refused).toMatchObject({ status: 400, code: "synthetic_rule" });
     expect(refused.body).not.toHaveProperty("typedData");
@@ -573,7 +578,7 @@ describe("asking for the statement refuses before anything is rendered", () => {
   test("a field that breaks its rule, named without its value; a valid request then renders once", async () => {
     const wording = counting(APPROVED);
     const app = makeApp(doors({ text: wording.text }));
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const refused = await refusalOf(
       await post(app, STATEMENT_MESSAGE, token, { ...TYPED, filingNumber: "TEST 4242" }),
     );
@@ -595,7 +600,7 @@ describe("asking for the statement refuses before anything is rendered", () => {
 describe("each door takes a body of at most 8 KiB", () => {
   test("a 9 KiB body is refused on every door, by its declared length or by what arrives; 8 KiB is read", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const nine = JSON.stringify({ ...TYPED, padding: "x".repeat(9 * 1024) });
     for (const path of [STATEMENT_MESSAGE, CREATE, abandonPath("any-company")]) {
       const refused = await refusalOf(await post(app, path, token, nine));
@@ -621,19 +626,19 @@ describe("each door takes a body of at most 8 KiB", () => {
 describe("the company view", () => {
   test("another tenant's read of a customer company is the same 404 as an unknown id", async () => {
     const app = makeApp(doors());
-    const companyId = await declared(app, await sessionOf(owner));
-    const theirs = await get(app, `/companies/${companyId}`, await sessionOf(stranger));
-    const unknown = await get(app, "/companies/no-such-company", await sessionOf(stranger));
+    const companyId = await declared(app, await tokenOf(owner));
+    const theirs = await get(app, `/companies/${companyId}`, await tokenOf(stranger));
+    const unknown = await get(app, "/companies/no-such-company", await tokenOf(stranger));
     expect(theirs.status).toBe(404);
     expect(unknown.status).toBe(404);
     expect(await theirs.json()).toEqual(await unknown.json());
-    const listed = await (await get(app, "/companies", await sessionOf(stranger))).json();
+    const listed = await (await get(app, "/companies", await tokenOf(stranger))).json();
     expect(listed.companies).toEqual([]);
   });
 
   test("the tenant's own view shows provider, declared and a verification awaiting its check, and no declarant; MCP answers the same", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = await declared(app, token);
 
     const res = await get(app, `/companies/${companyId}`, token);
@@ -670,7 +675,10 @@ describe("the company view", () => {
     });
 
     // The agent surface renders the same bodies.
-    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { key } = apiKeys.mint(
+      { accountId: ownerAccount, wallet: owner.address },
+      { capability: "read" },
+    );
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });
@@ -683,7 +691,7 @@ describe("the company view", () => {
   });
 
   test("a declaration made under another wording than the one served reads wordingAccepted: false, on the detail, the list and the agent surface", async () => {
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = await declared(makeApp(doors()), token);
     // The same database, read by a deployment that serves the Charter pair.
     const app = makeApp(undefined, CHARTER_LEGAL_TEXTS);
@@ -705,7 +713,10 @@ describe("the company view", () => {
     const list = await (await get(app, "/companies", token)).json();
     expect(list.companies[0].declared).toEqual(view.declared);
 
-    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { key } = apiKeys.mint(
+      { accountId: ownerAccount, wallet: owner.address },
+      { capability: "read" },
+    );
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });
@@ -719,7 +730,7 @@ describe("the company view", () => {
 
   test("the operator's latest check shows as its state, its time and its reason code, never its free text", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = await declared(app, token);
     const reason = "the registry holds the name in another spelling";
     checks.append({
@@ -753,9 +764,9 @@ describe("the company view", () => {
 
   test("a formation company keeps exactly its keys, with the customer facts wired", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = companies.create({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       status: "ready",
       provider: FORMATION_PROVIDER,
       environment: "sandbox",
@@ -776,9 +787,9 @@ describe("the company view", () => {
 
   test("a formed legal-body company with its DAO supplement recorded: the same purpose, provider and supplement over REST and MCP", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = companies.create({
-      tenantId: owner.address,
+      tenantId: ownerAccount,
       status: "ready",
       provider: "doola",
       environment: "sandbox",
@@ -809,7 +820,10 @@ describe("the company view", () => {
       daoSupplement,
     });
 
-    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { key } = apiKeys.mint(
+      { accountId: ownerAccount, wallet: owner.address },
+      { capability: "read" },
+    );
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });
@@ -822,7 +836,7 @@ describe("the company view", () => {
   });
 
   test("the two customer keys follow the company's provider: facts never add them, and their absence reads as null", async () => {
-    const companyId = await declared(makeApp(doors()), await sessionOf(owner));
+    const companyId = await declared(makeApp(doors()), await tokenOf(owner));
     const customer = companies.find(companyId)!;
     const formation = { ...customer, provider: FORMATION_PROVIDER };
     const facts = { declaration: declarations.find(companyId), latestCheck: undefined };
@@ -855,11 +869,11 @@ describe("the company view", () => {
 describe("abandoning through the door", () => {
   test("answers 204, and a second call 409; another tenant gets the uniform 404", async () => {
     const app = makeApp(doors());
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = await declared(app, token);
 
     const theirs = await refusalOf(
-      await post(app, abandonPath(companyId), await sessionOf(stranger)),
+      await post(app, abandonPath(companyId), await tokenOf(stranger)),
     );
     const unknown = await refusalOf(await post(app, abandonPath("no-such-company"), token));
     expect(theirs).toMatchObject({ status: 404, code: "not_found" });

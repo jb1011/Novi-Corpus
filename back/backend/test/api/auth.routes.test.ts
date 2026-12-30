@@ -6,6 +6,7 @@ import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { verifySession } from "../../src/auth/session";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { sessionDepsOf } from "../helpers/accounts";
 
 const account = privateKeyToAccount(
   "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
@@ -22,6 +23,7 @@ function app(db: Database.Database) {
     chainId: CHAIN,
     jwtSecret: "s",
     jwtTtlSec: 3600,
+    ...sessionDepsOf(db),
   } as never);
 }
 
@@ -51,7 +53,10 @@ test("nonce -> sign -> verify issues a session for the signer", async () => {
   expect(res.status).toBe(200);
   const body = await res.json();
   expect(body.address).toBe(account.address);
-  expect((await verifySession(body.token, "s")).tenantId).toBe(account.address);
+  expect(
+    (await verifySession(sessionDepsOf(db), body.token, "s", Math.floor(Date.now() / 1000)))
+      .tenantId,
+  ).toBe(body.accountId);
 });
 
 test("verify with a bad signature returns 401 envelope", async () => {

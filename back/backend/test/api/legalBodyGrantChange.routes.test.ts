@@ -18,6 +18,7 @@ import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { type EmailOutbox, SqliteEmailOutbox } from "../../src/email/outbox";
 import {
@@ -56,6 +57,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
@@ -80,7 +82,6 @@ import {
   legalBodyOrderDeps,
   openLegalBodyStores,
   orderViewOf,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { notePot, potBody } from "../helpers/potFixtures";
 
@@ -152,8 +153,15 @@ let s: LegalBodyStores;
 /** Every console line written in the test: the ops lines among them. */
 let lines: string[];
 let made = 0;
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let keyedAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
 
-beforeEach(() => {
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   nowMs = NOW_MS;
   db = openDatabase(":memory:");
   migrate(db);
@@ -162,9 +170,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, keyed.address, "grant-change-guardian", Date.now());
-  recordHuman(s.store, stranger.address, "grant-change-stranger", Date.now());
-  recordHuman(s.store, waived.address, "grant-change-waived", Date.now(), "waiver");
+  keyedAccount = (await signInAs(sessionDepsOf(db), keyed)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, keyedAccount, "grant-change-guardian", Date.now());
+  recordHuman(s.store, strangerAccount, "grant-change-stranger", Date.now());
+  recordHuman(s.store, waivedAccount, "grant-change-waived", Date.now(), "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -178,6 +189,7 @@ function makeApp(over: Partial<LegalBodyOrderDeps> = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -214,6 +226,7 @@ function created(
 ): LegalBodyRecord {
   return potBody(s, {
     tenant: keyed.address,
+    account: keyedAccount,
     grant: structuredClone(o.grant ?? A),
     state: o.state,
     nowMs: o.placedAtMs ?? nowMs,
@@ -222,14 +235,14 @@ function created(
 
 /** A legal body of the Guardian created on the October pair, whose agreement takes no grant. */
 const createdOnOctober = (): LegalBodyRecord =>
-  potBody(s, { tenant: keyed.address, nowMs: NOW_MS });
+  potBody(s, { tenant: keyed.address, account: keyedAccount, nowMs: NOW_MS });
 
 /** A draft of the Guardian, placed through the order's own domain function: on the Charter with
  *  grant A, or on the October pair. No legal body is created for it. */
 function draft(on: "charter" | "october"): LegalBodyRecord {
   made += 1;
   const charter = on === "charter";
-  const companyId = customerCompany(s, keyed.address, {
+  const companyId = customerCompany(s, keyedAccount, {
     filingNumber: `TEST-GC${String(made).padStart(4, "0")}`,
     ...(charter ? { wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version } : {}),
   });
@@ -238,7 +251,7 @@ function draft(on: "charter" | "october"): LegalBodyRecord {
       texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
       now: () => nowMs,
     }),
-    keyed.address,
+    { accountId: keyedAccount, wallet: keyed.address },
     { companyId, ...(charter ? { grant: structuredClone(A) } : {}) },
   );
   const row = s.repo.findById(view.id);
@@ -265,10 +278,10 @@ function reserved(): LegalBodyRecord {
   return found;
 }
 
-const token = () => sessionOf(keyed);
+const token = () => tokenOf(keyed);
 
 async function post(app: App, path: string, body?: object, who = keyed) {
-  return answerOf(await call(app, "POST", path, await sessionOf(who), body));
+  return answerOf(await call(app, "POST", path, await tokenOf(who), body));
 }
 
 /** The narrowing message served for `choices`, signed as it arrives by `signer` (the Guardian
@@ -348,6 +361,15 @@ const snapshot = () => ({
     .all(),
   events: db.prepare("SELECT * FROM legal_body_events ORDER BY id").all(),
 });
+
+/** The note the reader of the factory's changes writes on an order once the factory completes a
+ *  change of its Guardian Wallet (`changeNotices.ts`), for the transaction numbered `n`. */
+const noteGuardianChanged = (id: string, n = 1) =>
+  s.repo.recordEvent(id, "note", "system", null, {
+    act: "chain_change",
+    kind: "guardian_changed",
+    txHash: keccak256(toHex(`guardian-changed:${n}`)),
+  });
 
 /** The ops lines of `name` written so far, parsed. */
 const opsLines = (name: string) =>
@@ -449,6 +471,7 @@ describe("a narrowing, end to end", () => {
         fromDigest: v1.digest,
         toDigest: v2.digest,
         guardian: keyed.address.toLowerCase() as Address,
+        signer: { kind: "key", key: keyed.address.toLowerCase() as Address },
         issuedAt: NOW_S,
         signature: signature.toLowerCase() as Hex,
         signedDigest: grantChangeDigest(CHAIN_ID, FACTORY, message),
@@ -561,6 +584,7 @@ describe("a revocation, end to end", () => {
         fromDigest: v1.digest,
         toDigest: null,
         guardian: keyed.address.toLowerCase() as Address,
+        signer: { kind: "key", key: keyed.address.toLowerCase() as Address },
         issuedAt: NOW_S,
         signature: signature.toLowerCase() as Hex,
         signedDigest: grantChangeDigest(CHAIN_ID, FACTORY, message),
@@ -938,6 +962,7 @@ describe("each refusal, in its order, on a message door and its acting door alik
       fromVersion: 1,
       fromDigest: v1.digest,
       guardian: keyed.address,
+      signer: { kind: "key", key: keyed.address },
       issuedAt: NOW_S,
       signature: PLACEHOLDER,
       signedDigest: H("5"),
@@ -1298,6 +1323,83 @@ describe("when a change is taken", () => {
   });
 });
 
+// ── Once the Guardian Wallet was changed on chain ───────────────────────────────────────────
+
+describe("once a completed change of the Guardian Wallet is noted on the order", () => {
+  test("with no note the four doors answer as before; with the note each is 409 guardian_wallet_changed, and nothing is written", async () => {
+    const app = makeApp();
+    // No note: a narrowing and a revocation are taken, as before.
+    const plain = created().legalBodyId;
+    expect((await narrowed(app, plain, Y)).answer).toEqual({
+      grant: toGrantView(at(Y, 2)),
+      changedAt: NOW_S,
+    });
+    expect((await revoked(app, plain)).answer).toEqual({ revokedAt: NOW_S });
+
+    const id = created().legalBodyId;
+    noteGuardianChanged(id);
+    expect(s.repo.guardianChangeNoted(id)).toBe(true);
+    const before = snapshot();
+    await expectEachRefused(app, fourDoors(id), refused(409, "guardian_wallet_changed"));
+    expect(snapshot()).toEqual(before);
+    // The grant keeps its one version, and no change.
+    expect(s.grants.list(id)).toHaveLength(1);
+    expect(s.grantChanges.list(id)).toEqual([]);
+  });
+
+  test("the order's own Guardian, posting what it signed before the change, is refused all the same; two changes noted, away and back to its wallet, restore nothing", async () => {
+    const app = makeApp();
+    const id = created().legalBodyId;
+    const narrowing = await servedNarrowing(app, id, Y);
+    const revocation = await servedRevocation(app, id);
+    // Changed to another wallet, then back to the order's own.
+    noteGuardianChanged(id, 1);
+    noteGuardianChanged(id, 2);
+    const before = snapshot();
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    expect(snapshot()).toEqual(before);
+    expect(opsLines("legal_body_grant_narrowed")).toEqual([]);
+    expect(opsLines("legal_body_grant_revoked")).toEqual([]);
+  });
+
+  test("the one 404 and other_deployment still come first; then the note, before a replay is looked up: a narrowing and a revocation applied before the change, posted again, are 409 guardian_wallet_changed", async () => {
+    const app = makeApp();
+    const id = created().legalBodyId;
+    const narrowing = await narrowed(app, id, Y);
+    const revocation = await revoked(app, id);
+    // Before the note, each posted again answers what it answered.
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject({
+      status: 200,
+      body: narrowing.answer,
+    });
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject({
+      status: 200,
+      body: revocation.answer,
+    });
+
+    noteGuardianChanged(id);
+    const before = snapshot();
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject(
+      refused(409, "guardian_wallet_changed"),
+    );
+    for (const door of fourDoors(id))
+      expect(await post(app, door.path, door.body, stranger), door.path).toMatchObject(
+        refused(404, "not_found"),
+      );
+    const elsewhere = makeApp({ deployment: { chainId: CHAIN_ID, factory: OTHER_FACTORY } });
+    await expectEachRefused(elsewhere, fourDoors(id), refused(409, "other_deployment"));
+    expect(snapshot()).toEqual(before);
+  });
+});
+
 // ── Who may use the doors ────────────────────────────────────────────────────────────────────
 
 describe("who may use the four doors", () => {
@@ -1308,7 +1410,7 @@ describe("who may use the four doors", () => {
       expect(res.status, door.path).toBe(401);
     }
     for (const who of [waived, unverified]) {
-      const list = await answerOf(await call(app, "GET", ORDERS, await sessionOf(who)));
+      const list = await answerOf(await call(app, "GET", ORDERS, await tokenOf(who)));
       expect(list.status).toBe(403);
       for (const door of fourDoors("lb_any")) {
         const res = await post(app, door.path, door.body, who);
@@ -1330,6 +1432,29 @@ describe("who may use the four doors", () => {
         refused(404, "not_found"),
       );
     expect(s.grantChanges.list(id)).toEqual([]);
+  });
+
+  test("a change of another account's legal body, signed by that body's own Guardian, is the same 404 at both acting doors, and nothing is stored", async () => {
+    // Account A is the Guardian `keyed`, with two legal bodies; account B is `stranger`, a
+    // verified human signed in with its own wallet, who posts A's own signed changes.
+    const app = makeApp();
+    const forNarrowing = created().legalBodyId;
+    const forRevocation = created().legalBodyId;
+    const narrowing = await servedNarrowing(app, forNarrowing, Y);
+    const revocation = await servedRevocation(app, forRevocation);
+    const before = snapshot();
+    expect(await post(app, narrowingPath(forNarrowing), narrowing.body, stranger)).toMatchObject(
+      refused(404, "not_found"),
+    );
+    expect(await post(app, revocationPath(forRevocation), revocation.body, stranger)).toMatchObject(
+      refused(404, "not_found"),
+    );
+    expect(snapshot()).toEqual(before);
+    expect(s.grantChanges.list(forNarrowing)).toEqual([]);
+    expect(s.grantChanges.list(forRevocation)).toEqual([]);
+    // Both are A's valid changes: posted by A, each is accepted.
+    expect((await post(app, narrowingPath(forNarrowing), narrowing.body)).status).toBe(200);
+    expect((await post(app, revocationPath(forRevocation), revocation.body)).status).toBe(200);
   });
 
   test("an order of another deployment is read-only here: 409 other_deployment", async () => {
@@ -1382,7 +1507,7 @@ describe("the notice of a change, to the Guardian's recorded email address", () 
 
   /** The Guardian's address, recorded an hour before the server's clock. */
   const recordAddress = () =>
-    new SqliteGuardianEmailRepository(db).record(keyed.address, ADDRESS, NOW_S - 3_600);
+    new SqliteGuardianEmailRepository(db).record(keyedAccount, ADDRESS, NOW_S - 3_600);
 
   /** The API with the notice's queue over this test's database and `box` (this test's outbox
    *  unless told otherwise), and the pot's notes, as the composition root wires the order deps. */

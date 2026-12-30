@@ -21,6 +21,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
+import { legacyCaller } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const SSN = "123-45-6789";
@@ -96,7 +97,7 @@ function newParty(): string {
 }
 
 function mintWithSsn(): string {
-  const result = createCompany(deps(), TENANT, {
+  const result = createCompany(deps(), legacyCaller(TENANT), {
     partyId: newParty(),
     names: ["Acme Robotics", "Acme Automata", "Acme Mechanicals"],
     businessPurpose: "Operating autonomous software agents.",

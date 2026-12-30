@@ -1,5 +1,6 @@
 import { type Address, type Hex, getAddress, keccak256, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import type { AccountId } from "../../src/accounts/accountId";
 import type {
   BodyCode,
   BodySnapshot,
@@ -14,6 +15,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../../src/persistence/legalBodyStatementRepository";
+import { acct } from "./accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -82,16 +84,17 @@ export function openStatementStores(): StatementStores {
 /**
  * A customer company of the tenant, `ready` unless told otherwise, with no check: the test appends
  * the one it needs. The tenant's World ID verification is recorded with it (once per tenant),
- * unless `human` is false.
+ * unless `human` is false. Both are under `account` when given (the account a test's sign-in
+ * opened for the tenant's wallet), under the tenant's legacy id otherwise.
  */
 export function readyCompany(
   s: LegalBodyStores,
-  o: { status?: "draft" | "ready"; tenant?: Address; human?: boolean } = {},
+  o: { status?: "draft" | "ready"; tenant?: Address; account?: AccountId; human?: boolean } = {},
 ): string {
-  const tenant = o.tenant ?? TENANT;
-  const companyId = customerCompany(s, tenant, { checks: [], status: o.status ?? "ready" });
-  if (o.human !== false && s.store.findByTenant(tenant, ACTION) === undefined)
-    recordHuman(s.store, tenant, `nullifier-${tenant.toLowerCase()}`, CLOCK_MS - 60_000);
+  const owner = o.account ?? o.tenant ?? TENANT;
+  const companyId = customerCompany(s, owner, { checks: [], status: o.status ?? "ready" });
+  if (o.human !== false && s.store.findByTenant(owner, ACTION) === undefined)
+    recordHuman(s.store, owner, `nullifier-${owner.toLowerCase()}`, CLOCK_MS - 60_000);
   return companyId;
 }
 
@@ -162,7 +165,11 @@ export function bodyIn(
     /** When the chain saw the body created (unix seconds); later for each row made unless given. */
     deployedAt?: number;
     seenAt?: number | null;
+    /** The guardian's wallet: TENANT unless given. */
     tenant?: Address;
+    /** The account the row is under: the tenant's legacy id unless given (the account a test's
+     *  sign-in opened for the tenant's wallet). */
+    account?: AccountId;
     oaHash?: Hex;
     factory?: Address;
   } = {},
@@ -170,7 +177,8 @@ export function bodyIn(
   made += 1;
   const n = made;
   const legalBodyId = s.repo.create({
-    tenantId: o.tenant ?? TENANT,
+    tenantId: o.account ?? acct(o.tenant ?? TENANT),
+    guardian: o.tenant ?? TENANT,
     companyId,
     chainId: CHAIN_ID,
     factory: o.factory ?? FACTORY,
@@ -300,13 +308,15 @@ export class FakeStatementChain implements StatementChainPort {
   }
 
   /** The row's body is on chain: created by the row's identity owner, for the row's agent, Active,
-   *  under the row's frozen agreement, unless told otherwise. */
+   *  under the row's frozen agreement, with the row's guardian as the factory's record of its
+   *  guardian, unless told otherwise. */
   addBody(row: LegalBodyRecord, over: Partial<FakeBody> = {}): void {
     const { bodyAddress, agentId, identityOwner, oaManifestHash } = bodyOf(row);
     this.bodies.set(bodyAddress.toLowerCase(), {
       creator: identityOwner,
+      guardian: row.guardian,
       status: "active",
-      metaAgentId: BigInt(agentId),
+      bodyAgentId: BigInt(agentId),
       oaHash: oaManifestHash,
       ...over,
     });

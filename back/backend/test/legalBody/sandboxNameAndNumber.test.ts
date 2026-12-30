@@ -31,6 +31,7 @@ import {
 import type { StatementFields } from "../../src/legalBody/texts/statementOfAuthority";
 import { filingKeyOf } from "../../src/persistence/companyDeclarationRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -354,7 +355,7 @@ describe("on a sandbox, a test number is declared once", () => {
       verifyStatement({
         chainId: deps.chainId,
         factory: deps.factory,
-        tenant: owner.address,
+        guardian: owner.address,
         text: deps.text,
         fields,
         issuedAt: BigInt(body.issuedAt),
@@ -416,7 +417,7 @@ describe("on a sandbox, a test number is declared once", () => {
 
   test("after its holder is abandoned, the number is served and declared again", async () => {
     const holder = await declare(sandbox(), owner, SANDBOX_TYPED);
-    abandonCustomerCompany(sandbox(), owner.address, holder);
+    abandonCustomerCompany(sandbox(), acct(owner.address), holder);
 
     const { fields } = prepareCustomerStatement(sandbox(), second.address, SANDBOX_TYPED);
     expect(fields.filingNumber).toBe(SANDBOX_TYPED.filingNumber);
@@ -429,7 +430,7 @@ describe("on a sandbox, a test number is declared once", () => {
     expect(() =>
       abandonCustomerCompany(
         sandbox({ hasOpenLegalBody: () => true, hasOpenLegalBodyHere: () => false }),
-        owner.address,
+        acct(owner.address),
         holder,
       ),
     ).not.toThrow();
@@ -447,7 +448,7 @@ describe("on a sandbox, a test number is declared once", () => {
     const err = refusalOf(() =>
       abandonCustomerCompany(
         sandbox({ hasOpenLegalBody: () => true, hasOpenLegalBodyHere: () => true }),
-        owner.address,
+        acct(owner.address),
         holder,
       ),
     );
@@ -462,7 +463,11 @@ describe("on a sandbox, a test number is declared once", () => {
   test("without the second lookup, any open legal body keeps a sandbox company", async () => {
     const holder = await declare(sandbox(), owner, SANDBOX_TYPED);
     const err = refusalOf(() =>
-      abandonCustomerCompany(sandbox({ hasOpenLegalBody: () => true }), owner.address, holder),
+      abandonCustomerCompany(
+        sandbox({ hasOpenLegalBody: () => true }),
+        acct(owner.address),
+        holder,
+      ),
     );
     expect(shapeOf(err)).toEqual({
       code: "conflict",

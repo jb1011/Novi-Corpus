@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -12,6 +13,7 @@ import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const account = privateKeyToAccount(
@@ -52,6 +54,7 @@ function makeApp() {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo,
     runner,
@@ -85,9 +88,12 @@ async function login(app: ReturnType<typeof buildApiApp>, signer = account) {
   return body.token as string;
 }
 
-beforeEach(() => {
+/** The account the wallet signed in to: its passkeys, keys, link codes and agents are under it. */
+let owner: AccountId;
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  owner = (await signInAs(sessionDepsOf(db), account, "s")).accountId;
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   passkeys = new SqlitePasskeyStore(db);
@@ -99,7 +105,7 @@ test("mints a tenant-wide bootstrap package for an owned passkey", async () => {
   const { app } = makeApp();
   const jwt = await login(app);
   // register the guardian passkey under the SAME tenant login() authenticates as
-  const passkeyId = passkeys.store(account.address, VALID_PASSKEY);
+  const passkeyId = passkeys.store({ accountId: owner, wallet: account.address }, VALID_PASSKEY);
 
   const res = await app.request("/bootstrap-connection", {
     method: "POST",
@@ -121,20 +127,23 @@ test("mints a tenant-wide bootstrap package for an owned passkey", async () => {
   expect(body.snippets.claudeCode).toContain(body.apiKey);
   // the minted key is TENANT-WIDE (no entity scope)
   expect(apiKeys.verify(body.apiKey)).toMatchObject({
-    tenantId: account.address,
+    tenantId: owner,
     entityId: null,
     capability: "spend",
   });
   // the link code is real: consumable exactly once by the owning tenant
-  expect(linkCodes.consume(account.address, body.linkCode, Date.now())).toBe(true);
-  expect(linkCodes.consume(account.address, body.linkCode, Date.now())).toBe(false);
+  expect(linkCodes.consume(owner, body.linkCode, Date.now())).toBe(true);
+  expect(linkCodes.consume(owner, body.linkCode, Date.now())).toBe(false);
 });
 
 test("404 (uniform) when the passkey is not owned by the caller, and no key is minted", async () => {
   const { app } = makeApp();
   const jwt = await login(app);
   // a passkey that exists but belongs to ANOTHER tenant must look identical to a missing one
-  const otherTenants = passkeys.store("0x000000000000000000000000000000000000dEaD", VALID_PASSKEY);
+  const otherTenants = passkeys.store(
+    legacyCaller("0x000000000000000000000000000000000000dEaD"),
+    VALID_PASSKEY,
+  );
 
   for (const passkeyId of [otherTenants, "no-such-passkey"]) {
     const res = await app.request("/bootstrap-connection", {
@@ -153,7 +162,7 @@ test("404 (uniform) when the passkey is not owned by the caller, and no key is m
 test("mints a tenant-wide bootstrap package with explicit capability:'provision'", async () => {
   const { app } = makeApp();
   const jwt = await login(app);
-  const passkeyId = passkeys.store(account.address, VALID_PASSKEY);
+  const passkeyId = passkeys.store({ accountId: owner, wallet: account.address }, VALID_PASSKEY);
 
   const res = await app.request("/bootstrap-connection", {
     method: "POST",
@@ -164,7 +173,7 @@ test("mints a tenant-wide bootstrap package with explicit capability:'provision'
   const body = await res.json();
   expect(body.capability).toBe("provision");
   expect(apiKeys.verify(body.apiKey)).toMatchObject({
-    tenantId: account.address,
+    tenantId: owner,
     entityId: null,
     capability: "provision",
   });
@@ -173,7 +182,7 @@ test("mints a tenant-wide bootstrap package with explicit capability:'provision'
 test("unknown capability → 400 (zod)", async () => {
   const { app } = makeApp();
   const jwt = await login(app);
-  const passkeyId = passkeys.store(account.address, VALID_PASSKEY);
+  const passkeyId = passkeys.store({ accountId: owner, wallet: account.address }, VALID_PASSKEY);
   const res = await app.request("/bootstrap-connection", {
     method: "POST",
     headers: { Authorization: `Bearer ${jwt}`, "content-type": "application/json" },
@@ -215,7 +224,7 @@ test("regression: /connection-package now also sends no-store headers", async ()
     createTxHash: null,
     bindTxHash: null,
     fundTxHash: null,
-    ownerTenantId: account.address,
+    ownerTenantId: owner,
   } as EntityRecord);
 
   const res = await app.request("/connection-package", {

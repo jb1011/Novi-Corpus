@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import type { AccessDeps } from "../access/access";
 import type { DoolaEnvironment } from "../adapters/doola/types";
 import type { AuthVars } from "../auth/middleware";
-import { requireAuth } from "../auth/middleware";
+import { requireAuth, sessionAuthOf } from "../auth/middleware";
 import { DEFAULT_FORMATION_FILING_WORKING_DAYS } from "../config/env";
 import type { EmailDeps } from "../email/outbox";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../formation";
@@ -91,11 +91,11 @@ import { callerAddressWithoutSecret } from "./websiteCaller";
 export interface ApiDeps extends EntityViewDeps {
   /**
    * WHO IS CALLING (`callerAddress.ts`): the one reader of a caller's address, for every limit and
-   * count kept per caller: the founding applications, the allowance the public lookups and the
-   * paid verification share, the notice doors' budget, and the statement read record. Built once
-   * where the server starts (`websiteCallerAddress`), over the secret the website signs with. An
-   * app a test builds without one reads every caller as a reader with no secret does
-   * (`buildApiApp`).
+   * count kept per caller: the new accounts a network may open, the founding applications, the
+   * allowance the public lookups and the paid verification share, the notice doors' budget, and
+   * the statement read record. Built once where the server starts (`websiteCallerAddress`), over
+   * the secret the website signs with. An app a test builds without one reads every caller as a
+   * reader with no secret does (`buildApiApp`).
    */
   callerAddress: (c: HeaderBearing) => string;
   /** The FULL document index: the view reads two methods off it, the download route also needs
@@ -181,6 +181,19 @@ export interface ApiDeps extends EntityViewDeps {
   legalBodyNotices?: GrantNoticeDoorDeps;
   webOrigin: string;
   nonceStore: import("../auth/nonceStore").NonceStore;
+  /**
+   * The accounts and their wallets (`accountRepository.ts`): `POST /auth/verify` finds the
+   * account of the wallet that signs in, or opens one, and a session counts only while its wallet
+   * is a current wallet of its account.
+   */
+  accounts: import("../persistence/accountRepository").AccountRepository;
+  /** The sessions (`sessionStore.ts`): one row per sign-in, ended at `POST /auth/sign-out`. */
+  sessions: import("../persistence/sessionStore").SessionStore;
+  /**
+   * The new accounts a network may open (`newAccountLimiter`, `src/auth/accountLimiter.ts`): false
+   * when the caller's key has no token left. Asked only for a wallet no account holds.
+   */
+  newAccountLimiter: (caller: string) => boolean;
   /**
    * The funnel's "signed in" stage: `POST /auth/verify` records an account's first sign-in here.
    * Wired on every box with a database; absent (a test app), a sign-in records nothing.
@@ -876,9 +889,10 @@ export function buildApiApp(deps: ApiDeps) {
    * runs after the public routes are mounted and before the protected ones, which is why the call
    * sites stay here rather than moving next to each `mount*`.
    */
+  const session = requireAuth(sessionAuthOf(deps));
   const protect = (path: string) => {
-    app.use(path, requireAuth(deps.jwtSecret));
-    app.use(`${path}/*`, requireAuth(deps.jwtSecret));
+    app.use(path, session);
+    app.use(`${path}/*`, session);
   };
   protect("/onboard");
   protect("/formation-party");

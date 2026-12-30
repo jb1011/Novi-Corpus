@@ -22,9 +22,9 @@
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
-import { signSession } from "../../src/auth/session";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { FORMATION_PRODUCT, insertQuote } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
@@ -42,6 +42,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   NAMES_OF_RECORD,
   identityOver,
@@ -90,10 +91,13 @@ let identityRepo: SqliteIdentityRepository;
 let residences: SqliteResidenceRepository;
 let payments: SqliteFormationPaymentRepository;
 let clock: number;
+/** The account the Guardian's wallet signed in to: its records and rows are under it. */
+let account: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  account = (await signInAs(sessionDepsOf(db), { address: TENANT }, JWT_SECRET)).accountId;
   parties = new SqliteFormationPartyRepository(db);
   companies = new SqliteCompanyRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
@@ -138,6 +142,7 @@ function buildTestApp({ charging = false }: { charging?: boolean } = {}) {
     siweDomain: "wizard.local",
     chainId: 5042002,
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo: new SqliteEntityRepository(db),
     passkeyRpId: "wizard.local",
@@ -173,8 +178,8 @@ type App = ReturnType<typeof buildTestApp>;
 
 /** The Guardian is a real human with a passed identity record. */
 function verified(): void {
-  recordHuman(store, TENANT, NULLIFIER, Date.now() - DAY_MS);
-  recordIdentity(identityRepo, TENANT, {
+  recordHuman(store, account, NULLIFIER, Date.now() - DAY_MS);
+  recordIdentity(identityRepo, account, {
     at: Date.now() - 30 * DAY_MS,
     expiresAt: Date.now() + 3 * 365 * DAY_MS,
     nullifier: NULLIFIER,
@@ -184,13 +189,13 @@ function verified(): void {
 /** The Guardian declares `place` on production. */
 function declare(place: DeclaredPlace): void {
   clock += 60_000;
-  declareResidence(residences, TENANT, place, { nullifier: NULLIFIER, at: clock });
+  declareResidence(residences, account, place, { nullifier: NULLIFIER, at: clock });
 }
 
 /** A legal-body company of the tenant, its party bound and named from the record. */
 function formedCompany(): { companyId: string; partyId: string } {
   const partyId = parties.create({
-    tenantId: TENANT,
+    tenantId: account,
     legalFirstName: NAMES_OF_RECORD.first,
     legalLastName: NAMES_OF_RECORD.last,
     email: PARTY.email,
@@ -204,7 +209,7 @@ function formedCompany(): { companyId: string; partyId: string } {
     synthetic: false,
   });
   const companyId = companies.create({
-    tenantId: TENANT,
+    tenantId: account,
     status: "ready",
     provider: "doola",
     environment: "production",
@@ -215,14 +220,14 @@ function formedCompany(): { companyId: string; partyId: string } {
     intakeSynthesized: false,
     purposeKind: "legal_body",
   });
-  expect(parties.bindToCompany(partyId, companyId, TENANT)).toBe(true);
+  expect(parties.bindToCompany(partyId, companyId, account)).toBe(true);
   return { companyId, partyId };
 }
 
 /** A party of the tenant, unbound, as the formed door takes one. */
 function unboundParty(): string {
   return parties.create({
-    tenantId: TENANT,
+    tenantId: account,
     legalFirstName: NAMES_OF_RECORD.first,
     legalLastName: NAMES_OF_RECORD.last,
     email: PARTY.email,
@@ -238,7 +243,7 @@ function unboundParty(): string {
 }
 
 async function rest(app: App, method: "POST" | "PATCH", path: string, body: object) {
-  const { token } = await signSession(TENANT, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+  const { token } = await signInAs(sessionDepsOf(db), { address: TENANT }, JWT_SECRET);
   const res = await app.request(path, {
     method,
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -253,7 +258,7 @@ const partyRows = () =>
   (db.prepare("SELECT COUNT(*) AS n FROM formation_parties").get() as { n: number }).n;
 
 async function tool(app: App, name: string, args: Record<string, unknown>) {
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint({ accountId: account, wallet: TENANT }, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     return await client.callTool({ name, arguments: args });
@@ -298,7 +303,7 @@ describe("the intake of a party", () => {
 
     // An operator accepts the served answer: both surfaces then create the party.
     clock += 60_000;
-    decideResidence(residences, TENANT, "accepted", clock);
+    decideResidence(residences, account, "accepted", clock);
     expect((await rest(app, "POST", "/formation-party", PARTY)).status).toBe(201);
     const created = await tool(app, "create_formation_party", PARTY);
     expect(isError(created)).toBe(false);
@@ -319,7 +324,7 @@ describe("the edit of a party", () => {
     const res = await tool(app, "update_company_party", { companyId, ...EDIT });
     expect(isError(res)).toBe(true);
     expect(JSON.parse(textOf(res))).toEqual(refusalOf("residence_not_served"));
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe(PARTY.email);
+    expect(parties.findOwned(account, partyId)!.email).toBe(PARTY.email);
   });
 });
 
@@ -344,8 +349,8 @@ describe("the formed door", () => {
       status: 403,
       body: { error: refusalOf("residence_not_served") },
     });
-    expect(companies.listByTenant(TENANT)).toHaveLength(0);
-    expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
+    expect(companies.listByTenant(account)).toHaveLength(0);
+    expect(parties.findOwned(account, partyId)!.companyId).toBeNull();
   });
 
   test("the create_company tool never reaches it: it refuses a legal body's purpose first, with its own sentence, declaration or none", async () => {
@@ -366,7 +371,7 @@ describe("the formed door", () => {
       expect(isError(res)).toBe(true);
       expect(textOf(res)).toBe(LEGAL_BODY_SENTENCES.create_company_agents_only);
     }
-    expect(companies.listByTenant(TENANT)).toHaveLength(0);
+    expect(companies.listByTenant(account)).toHaveLength(0);
   });
 });
 
@@ -376,7 +381,7 @@ describe("the payment of a formed company", () => {
     declare(TX);
     // A formed company, a draft with a live quote, as the formed door leaves one.
     const companyId = companies.create({
-      tenantId: TENANT,
+      tenantId: account,
       status: "draft",
       provider: "doola",
       environment: "production",
@@ -387,7 +392,7 @@ describe("the payment of a formed company", () => {
       intakeSynthesized: false,
       purposeKind: "legal_body",
     });
-    insertQuote(paymentCfg(payments), companyId, Date.now());
+    insertQuote(paymentCfg(payments), companyId, TENANT, Date.now());
     declare(NC);
     const app = buildTestApp({ charging: true });
 
@@ -418,7 +423,7 @@ describe("the address typed for a filing", () => {
 
   /** The line of a reading, as the party doors write it: ids only. */
   const lineOf = (reading: "same" | "differs" | "not_served", partyId: string) => {
-    const tenant = TENANT.slice(0, 10);
+    const tenant = account.slice(0, 13);
     if (reading === "same") return [];
     if (reading === "differs")
       return [
@@ -469,7 +474,7 @@ describe("the address typed for a filing", () => {
       });
       expect(isError(edited), reading).toBe(false);
       expect(JSON.parse(textOf(edited))).toEqual({ partyId: bound.partyId });
-      expect(parties.findOwned(TENANT, bound.partyId)!.region).toBe(address.region);
+      expect(parties.findOwned(account, bound.partyId)!.region).toBe(address.region);
       expect(readingLinesFrom(from), reading).toEqual(lineOf(reading, bound.partyId));
     }
   });

@@ -22,6 +22,7 @@ import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AccessDeps } from "../../src/access/access";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
@@ -38,6 +39,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { listedOnly } from "../helpers/accessFixtures";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   NAMES_OF_RECORD,
   identityOver,
@@ -71,10 +73,13 @@ let companies: SqliteCompanyRepository;
 let apiKeys: SqliteApiKeyStore;
 let store: SqliteWorldStore;
 let identityRepo: SqliteIdentityRepository;
+/** The account the Guardian's wallet signed in to: its records and rows are under it. */
+let account: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  account = (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId;
   parties = new SqliteFormationPartyRepository(db);
   companies = new SqliteCompanyRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
@@ -115,6 +120,7 @@ function buildTestApp(environment: "sandbox" | "production" = "production", acce
     siweDomain: "wizard.local",
     chainId: 5042002,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     repo: new SqliteEntityRepository(db),
     passkeyRpId: "wizard.local",
@@ -147,8 +153,8 @@ function buildTestApp(environment: "sandbox" | "production" = "production", acce
 
 /** The guardian is a real human with a passed identity record holding NAMES_OF_RECORD. */
 function verified(): void {
-  recordHuman(store, TENANT, NULLIFIER, Date.now() - DAY_MS);
-  recordIdentity(identityRepo, TENANT, {
+  recordHuman(store, account, NULLIFIER, Date.now() - DAY_MS);
+  recordIdentity(identityRepo, account, {
     at: Date.now() - 30 * DAY_MS,
     expiresAt: Date.now() + 3 * 365 * DAY_MS,
     nullifier: NULLIFIER,
@@ -158,7 +164,7 @@ function verified(): void {
 /** A ready formed legal-body company of the tenant, its party bound and named from the record. */
 function formedCompany(): { companyId: string; partyId: string } {
   const partyId = parties.create({
-    tenantId: TENANT,
+    tenantId: account,
     legalFirstName: NAMES_OF_RECORD.first,
     legalLastName: NAMES_OF_RECORD.last,
     email: PARTY.email,
@@ -172,7 +178,7 @@ function formedCompany(): { companyId: string; partyId: string } {
     synthetic: false,
   });
   const companyId = companies.create({
-    tenantId: TENANT,
+    tenantId: account,
     status: "ready",
     provider: "doola",
     environment: "production",
@@ -183,7 +189,7 @@ function formedCompany(): { companyId: string; partyId: string } {
     intakeSynthesized: false,
     purposeKind: "legal_body",
   });
-  expect(parties.bindToCompany(partyId, companyId, TENANT)).toBe(true);
+  expect(parties.bindToCompany(partyId, companyId, account)).toBe(true);
   return { companyId, partyId };
 }
 
@@ -196,7 +202,7 @@ async function withClient<T>(
   app: ReturnType<typeof buildTestApp>,
   fn: (c: Awaited<ReturnType<typeof startMcpTestClient>>["client"]) => Promise<T>,
 ): Promise<T> {
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint({ accountId: account, wallet: TENANT }, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     return await fn(client);
@@ -246,7 +252,7 @@ describe("create_formation_party on production", () => {
       message: "the guardian must complete World ID verification first",
     });
 
-    recordHuman(store, TENANT, NULLIFIER, Date.now() - DAY_MS);
+    recordHuman(store, account, NULLIFIER, Date.now() - DAY_MS);
     const noRecord = await withClient(app, (c) =>
       c.callTool({ name: "create_formation_party", arguments: PARTY }),
     );
@@ -265,7 +271,7 @@ describe("create_formation_party on production", () => {
     expect(isError(res)).toBe(false);
     const body = JSON.parse(textOf(res)) as { partyId: string };
     expect(Object.keys(body)).toEqual(["partyId"]);
-    const row = parties.findOwned(TENANT, body.partyId)!;
+    const row = parties.findOwned(account, body.partyId)!;
     expect(row).toMatchObject({
       legalFirstName: NAMES_OF_RECORD.first,
       legalLastName: NAMES_OF_RECORD.last,
@@ -336,7 +342,7 @@ describe("a marketing consent is never taken through a tool", () => {
         expect(JSON.parse(textOf(res))).toEqual(CONSENT_REFUSAL);
       }
     });
-    expect(parties.findOwned(TENANT, partyId)).toMatchObject({
+    expect(parties.findOwned(account, partyId)).toMatchObject({
       email: PARTY.email,
       marketingConsentAt: null,
     });
@@ -361,7 +367,7 @@ describe("update_company_party on production", () => {
         expect(JSON.parse(textOf(res))).toEqual(NAME_REFUSAL);
       }
     });
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe(PARTY.email);
+    expect(parties.findOwned(account, partyId)!.email).toBe(PARTY.email);
   });
 
   test("without names the other fields move and the names stay; the name arguments are optional", async () => {
@@ -380,7 +386,7 @@ describe("update_company_party on production", () => {
       expect(isError(res)).toBe(false);
       expect(JSON.parse(textOf(res))).toEqual({ partyId });
     });
-    expect(parties.findOwned(TENANT, partyId)).toMatchObject({
+    expect(parties.findOwned(account, partyId)).toMatchObject({
       email: EDIT.email,
       legalFirstName: NAMES_OF_RECORD.first,
       legalLastName: NAMES_OF_RECORD.last,
@@ -396,7 +402,7 @@ describe("update_company_party on production", () => {
       code: "guardian_not_verified",
       message: "the guardian must complete World ID verification first",
     });
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe(PARTY.email);
+    expect(parties.findOwned(account, partyId)!.email).toBe(PARTY.email);
   });
 });
 
@@ -410,7 +416,7 @@ describe("a sandbox that takes test bodies", () => {
     );
     expect(isError(res)).toBe(false);
     const { partyId } = JSON.parse(textOf(res)) as { partyId: string };
-    expect(parties.findOwned(TENANT, partyId)).toMatchObject({
+    expect(parties.findOwned(account, partyId)).toMatchObject({
       legalFirstName: "Someone",
       legalLastName: "Else",
       marketingConsentAt: null,
@@ -427,6 +433,6 @@ describe("a sandbox that takes test bodies", () => {
     );
     expect(isError(res)).toBe(true);
     expect(textOf(res)).toContain("legalLastName");
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe(PARTY.email);
+    expect(parties.findOwned(account, partyId)!.email).toBe(PARTY.email);
   });
 });

@@ -31,6 +31,7 @@ import {
   type CreateProviderDetail,
   runFormationCreateProvider,
 } from "../../src/workflow/formationProvider";
+import { legacyCaller } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const SSN = "123-45-6789";
@@ -97,7 +98,7 @@ function mint(opts: { ssn?: string; country?: string } = {}): string {
       pii: RING,
       transaction: (fn) => db.transaction(fn)(),
     },
-    TENANT,
+    legacyCaller(TENANT),
     {
       partyId: newParty(opts.country),
       names: ["Acme Robotics", "Acme Automata", "Acme Mechanicals"],

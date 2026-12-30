@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -7,6 +8,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -20,18 +22,22 @@ const FAKE_PAYMENTS = {
 };
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
+let otherCaller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let app: ReturnType<typeof buildApiApp>;
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -57,9 +63,18 @@ function repoSeed(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
+  otherCaller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: OTHER_TENANT }, "s")).accountId,
+    wallet: OTHER_TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   const runner = new OnboardingRunner({
@@ -86,12 +101,12 @@ afterEach(() => db.close());
 
 test("treasury_status returns the payment service's view for a tenant-wide key", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "treasury_status",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     const view = JSON.parse((res.content as { text: string }[])[0]!.text);
     expect(view).toEqual(FAKE_VIEW);
@@ -102,12 +117,12 @@ test("treasury_status returns the payment service's view for a tenant-wide key",
 
 test("treasury_status hides another tenant's entity (isError, uniform message)", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "treasury_status",
-      arguments: { id: `${OTHER_TENANT}:secret` },
+      arguments: { id: `${otherCaller.accountId}:secret` },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("entity not found");
@@ -117,12 +132,12 @@ test("treasury_status hides another tenant's entity (isError, uniform message)",
 });
 
 test("treasury_status on an unknown id is a uniform not-found", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "treasury_status",
-      arguments: { id: `${TENANT}:nope` },
+      arguments: { id: `${caller.accountId}:nope` },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("entity not found");
@@ -134,12 +149,12 @@ test("treasury_status on an unknown id is a uniform not-found", async () => {
 test("treasury_status with an entity-scoped key to a DIFFERENT entity is not found", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
   repoSeed(TENANT, "agent2");
-  const { key } = apiKeys.mint(TENANT, { entityId: entityA1, capability: "read" });
+  const { key } = apiKeys.mint(caller, { entityId: entityA1, capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "treasury_status",
-      arguments: { id: `${TENANT}:agent2` },
+      arguments: { id: `${caller.accountId}:agent2` },
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]!.text).toBe("entity not found");

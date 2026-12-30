@@ -1,4 +1,5 @@
 import { type Address, EstimateGasExecutionError, ExecutionRevertedError, type Hex } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import type { PreparedPlatformTx } from "../adapters/arc/arcAdapter";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
@@ -134,7 +135,7 @@ async function transferGas(d: GasSeedDeps, orderId: string, to: Address): Promis
  *  above. Every refusal is an `ApiError` with its code's fixed sentence. */
 export async function requestGasSeed(
   d: GasSeedDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
 ): Promise<{ status: "sent"; txHash: Hex }> {
   const deps = d.orders;

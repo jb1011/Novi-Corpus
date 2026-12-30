@@ -31,6 +31,7 @@ afterEach(() => {
 const DDL_SHA256_BY_VERSION: Record<number, string> = {
   1: "56e84256a0c0d9992d087f1406adf36f4fae9244674e559ed46d3b28dc8237b4",
   2: "108e8ca9a3f40a8aa793ed90c30085750aaad1a92c9627914cab1f93dcac114a",
+  3: "236854a2a27e34066cb6a621b5294cf0e866df741c3e5dea21b3533a1148c23d",
 };
 
 test("the DDL text is pinned to its schema version", () => {
