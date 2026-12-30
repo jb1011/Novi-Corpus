@@ -31,11 +31,14 @@ beforeEach(() => {
   return () => db.close();
 });
 
-/** The role of `n`, by its address in lower case and checksummed: one answer. */
+/** The role of `n`, by its address in lower case and checksummed: one answer, and the count of a
+ *  whole list says the same. */
 function roleOf(n: number): string | null {
   const roles = addressRolesOf(db, [PLATFORM]);
   const role = roles.roleOf(address(n));
   expect(roles.roleOf(address(n).toLowerCase())).toBe(role);
+  for (const asked of [address(n), address(n).toLowerCase()])
+    expect(roles.countTaken([address(777), asked]), `${n}`).toBe(role === null ? 0 : 1);
   return role;
 }
 
@@ -161,6 +164,37 @@ describe("the role of an address", () => {
 
   test("the platform's own", () => {
     expect(roleOf(99)).toBe("platform");
+  });
+
+  test("of a hundred asked about at once, those with a role are counted, and each column is read once: the ones without an index too", () => {
+    reserve(2, 1);
+    accountOf(3);
+    const ran: string[] = [];
+    const { prepare } = db;
+    db.prepare = (sql: string) => {
+      const made = prepare.call(db, sql);
+      for (const how of ["get", "all"] as const) {
+        const run = made[how];
+        made[how] = ((...values: unknown[]) => {
+          ran.push(sql);
+          return run.apply(made, values as never);
+        }) as never;
+      }
+      return made as never;
+    };
+    const roles = addressRolesOf(db, [PLATFORM]);
+    db.prepare = prepare;
+    const hundred = [1, 2, 3, 99, ...Array.from({ length: 96 }, (_, i) => 100 + i)];
+    expect(roles.countTaken(hundred.map(address))).toBe(4);
+    expect(roles.countTaken([])).toBe(0);
+    expect(ran).toHaveLength(2 * new Set(ran).size);
+    const plans = [...new Set(ran)].map((sql) =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("[]") as { detail: string }[])
+        .map(({ detail }) => detail)
+        .join(" | "),
+    );
+    expect(plans.filter((plan) => /SEARCH \w+ USING (COVERING )?INDEX/.test(plan))).toHaveLength(4);
+    expect(plans.filter((plan) => /^SCAN \w+ \|/.test(plan))).toHaveLength(6);
   });
 
   test("the first in the order wins: a wallet of an account, then an owner wallet, then the platform's", () => {

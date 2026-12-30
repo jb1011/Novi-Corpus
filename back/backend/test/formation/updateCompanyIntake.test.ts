@@ -26,6 +26,7 @@ import {
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { decryptSsn, parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
@@ -58,6 +59,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 10,
     dailyCeiling: 100,

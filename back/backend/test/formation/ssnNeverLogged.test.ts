@@ -15,6 +15,7 @@ import type { DoolaApi } from "../../src/adapters/doola/doolaClient";
 import { type CreateCompanyDeps, createCompany } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { parsePiiKey, redactPii } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -70,6 +71,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 10,
     dailyCeiling: 100,

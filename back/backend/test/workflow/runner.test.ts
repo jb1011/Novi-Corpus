@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { loadConfig } from "../../src/config/env";
 import { resolveFormationDeployment } from "../../src/formation";
 import { createCompany } from "../../src/formation/company";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -941,6 +942,7 @@ function newCompany(
       parties: fx.parties,
       requests: fx.requests,
       pin,
+      guardianFacts: guardianFactsOf(db),
       sandboxSyntheticPii: false,
       maxPerTenant: 3,
       dailyCeiling: 10,

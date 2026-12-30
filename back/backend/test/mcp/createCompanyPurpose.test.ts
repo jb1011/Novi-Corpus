@@ -18,6 +18,7 @@ import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { companyForAgentsUnavailableMessage } from "../../src/custody";
 import { businessPurposeTooLongMessage } from "../../src/formation";
 import { PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -65,6 +66,7 @@ function buildTestApp(over: Partial<ApiDeps> = {}) {
     parties,
     requests,
     pin,
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 3,
     dailyCeiling: 10,

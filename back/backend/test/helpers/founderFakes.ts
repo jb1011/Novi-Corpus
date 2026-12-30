@@ -137,6 +137,8 @@ export function fakeFounderTurnkey() {
   const over: Partial<FounderClient> = {};
   /** The features Turnkey turns on by itself in each organization it makes. */
   const defaults: { features: string[] } = { features: [] };
+  /** How Turnkey writes a passkey's id back. */
+  const spelling: { of: (credentialId: string) => string } = { of: (id) => id };
   const at = { seconds: "1700000000", nanos: "0" };
   const born = { createdAt: at, updatedAt: at };
 
@@ -193,7 +195,10 @@ export function fakeFounderTurnkey() {
             userId: org.userId,
             userName: "label",
             ...(org.email === undefined ? {} : { userEmail: org.email }),
-            authenticators: org.credentialIds.map((credentialId) => ({ credentialId, ...born })),
+            authenticators: org.credentialIds.map((id) => ({
+              credentialId: spelling.of(id),
+              ...born,
+            })),
             apiKeys: [],
             userTags: [],
             oauthProviders: [],
@@ -291,6 +296,7 @@ export function fakeFounderTurnkey() {
     asked,
     names,
     defaults,
+    spelling,
     over,
     hold,
     holdCreation,

@@ -58,8 +58,10 @@ export class GuardianAccountChain implements GuardianAccountChainPort {
    * `getModulesPaginated(sentinel, 10)`, its guard and fallback handler slots by
    * `getStorageAt(slot, 1)` and `nonce()`; the recovery add-on's `getGuardians(account)` and
    * `threshold(account)`: the account's kits, and how many a recovery needs; and Multicall3's own
-   * `getBlockNumber()`. The reading is kept as evidence of what the account was at its block, so
-   * the block the node answered from is part of the answer: another one fails the read.
+   * `getBlockNumber()`. The reading of an account is kept as evidence of what it was at its block,
+   * so the block the node answered from is part of that answer: another one fails the read. Where
+   * the code is not the proxy's, or there is none, no second read is made: `block` is then the
+   * block that was asked for, and nothing shows which one the node answered from.
    */
   async read(account: Address, blockNumber?: bigint): Promise<GuardianAccountReading> {
     const client = this.d.publicClient;

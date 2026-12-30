@@ -25,6 +25,7 @@ import {
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import {
   type CompanyPurposeKind,
@@ -514,6 +515,7 @@ describe("the person's lifetime slot after an abandon", () => {
       parties,
       requests,
       pin: { provider: "doola", environment: "sandbox" },
+      guardianFacts: guardianFactsOf(db),
       legalBodyEnvironment: "sandbox",
       legalTexts: octoberLegalTexts(),
       sandboxSyntheticPii: false,

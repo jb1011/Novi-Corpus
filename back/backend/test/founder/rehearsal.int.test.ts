@@ -8,7 +8,9 @@
  * the seven contracts of an account run the public chain's own code (`safeStack.ts`). Outside the
  * server, and all that is there after it comes back: the database file, that chain, the service that
  * holds the founders' passkeys (in memory, `founderFakes.ts`), the clock, and the chain the fee is
- * paid on, which is the payment tests' own (`formationPayment.ts`) and never anvil.
+ * paid on, which is the payment tests' own (`formationPayment.ts`) and never anvil. Two more things
+ * stand in for the real ones: the screening of wallets answers clear for every one, and the proof that
+ * a founder is a human is written to its table (`recordHuman`), with no proof made.
  *
  * Each `describe` is one story, and its tests are its steps: each goes on from where the last one
  * stopped, so none runs alone. The last test of the file reads the lines of both stories.
@@ -39,6 +41,7 @@ import { anvilChain } from "../../src/chains";
 import { DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS } from "../../src/config/env";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { guardianAccountInUse } from "../../src/founder/guardianAccounts";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { type AccountAddresses, differencesFromPlan } from "../../src/guardianAccount/safeAccount";
 import { expireStaleCustomerCompanies } from "../../src/legalBody/customerCompany";
 import { expireEvidenceBytes } from "../../src/legalBody/evidence";
@@ -260,6 +263,7 @@ async function start({ file, clock, passkeys, fees }: Outside) {
             legalTexts: octoberLegalTexts(),
             screening: founder.screening,
             guardianAccounts: { founder, offered: () => gate.offered },
+            guardianFacts: guardianFactsOf(db),
             now,
           },
           payment,
@@ -297,7 +301,9 @@ async function leftBy(hash: Hex) {
 const named = (text: string, addresses: readonly Address[]): Address[] =>
   addresses.filter((address) => text.includes(bare(address)));
 
-/** Of both stories: what no line may hold. */
+/** Of both stories: what no line may hold. The server is given the kits' addresses and the relay's
+ *  key, so those two test the server. The phrases and the founders' own keys never reach it: they
+ *  test this file and its helpers, whose lines are heard too. */
 const secrets = { phrases: [] as string[], keys: [relayKey], kitAddresses: [] as Address[] };
 /** How many of them `lines` hold: a private key or an address of a kit, with 0x or without and in any
  *  letter case, and three words of a phrase that follow each other. A number, so that a test that
@@ -568,9 +574,12 @@ function story(p: {
       s = await start(outside);
       expect(sendsOf(a)).toEqual(stored);
 
-      // For ten minutes the first try may still land: it is looked at, and nothing is sent.
-      await minutes(9);
-      expect([signed, node.handed.length, await relayNonce()]).toEqual([1, 1, nonce]);
+      // Bytes the node took may still land for ten minutes: they are looked at, and nothing is sent.
+      // Bytes it refused never left, and wait for nothing.
+      if (p.firstSend.sends === "lost") {
+        await minutes(9);
+        expect([signed, node.handed.length, await relayNonce()]).toEqual([1, 1, nonce]);
+      }
       await minutes(1);
       expect([signed, node.handed]).toEqual([1, [rawTx, rawTx]]);
       expect(await relayNonce()).toBe(nonce + 1);
@@ -585,7 +594,7 @@ function story(p: {
     test(p.second, async () => {
       const kept = await get("/founder/kit");
       expect(kept).toMatchObject({ kept: true, addressesHash: kit.hash, used: 1 });
-      // The session and the kit are those of before the restart: no door of either is called.
+      // The session and the kit are those of before the restart: no door that writes either is called.
       b = await create();
       expect([b.account.owner, b.account.kitIndex]).toEqual([p.owners(who)[1], 1]);
       expect(b.account.kitAddress).toBe(kit.addresses[1]);
@@ -686,7 +695,7 @@ story({
   second:
     "a second company needs no new kit: another wallet owns its account, and another address of the kit protects it",
   onChain:
-    "nothing on chain of one company names a wallet, an address of the kit or the account of the other",
+    "neither creation names a wallet, an address of the kit or the account of the other company",
 });
 
 story({
@@ -708,6 +717,16 @@ story({
 });
 
 describe("the lines of both stories, the restarts included", () => {
+  test("none is critical, and the only warnings are the sign-up that broke off and the send the node refused", () => {
+    const lines = ear.lines.map((line) => JSON.parse(line));
+    expect(lines.filter((line) => line.severity !== undefined)).toEqual([]);
+    const warnings = lines.filter((line) => line.level !== undefined && line.level !== "info");
+    expect(warnings.map((line) => [line.opslog, line.level])).toEqual([
+      ["founder_check_unavailable", "warn"],
+      ["guardian_account_send_failed", "warn"],
+    ]);
+  });
+
   test("none holds three words of a phrase, a private key or an address of a kit", () => {
     const events = ear.lines.flatMap((line) => /"opslog":"(\w+)"/.exec(line)?.[1] ?? []);
     const times = (event: string) => events.filter((e) => e === event).length;

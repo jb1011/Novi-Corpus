@@ -26,6 +26,7 @@ import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
@@ -103,6 +104,7 @@ function buildTestApp(environment: "sandbox" | "production" = "production", acce
     parties,
     requests,
     pin,
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: environment,
     sandboxSyntheticPii: false,
     maxPerTenant: 3,

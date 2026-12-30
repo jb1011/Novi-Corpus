@@ -312,6 +312,20 @@ describe("founder_sign_ins", () => {
     expect(signIns.find("cred-1")?.creationSentAt).toBe(T0 + 5);
   });
 
+  test("the invitation is the row's word: none is released over a creation that left since the row was read, and no creation is kept for a released one", () => {
+    invite();
+    note("cred-1", HASH);
+    signIns.creationSent("cred-1", T0 + 5, null);
+    expect(signIns.release("cred-1", T0 + 9, null)).toBe(false);
+    expect(signIns.release("cred-1", T0 + 9, T0 + 4)).toBe(false);
+    expect(signIns.find("cred-1")?.releasedAt).toBeNull();
+    expect(signIns.release("cred-1", T0 + 9, T0 + 5)).toBe(true);
+    expect(signIns.creationSent("cred-1", T0 + 10, T0 + 5)).toBe(false);
+    expect(signIns.find("cred-1")?.creationSentAt).toBe(T0 + 5);
+    signIns.takeBack("cred-1");
+    expect(signIns.creationSent("cred-1", T0 + 10, T0 + 5)).toBe(true);
+  });
+
   test("a noted row changes in nothing but its release and its last creation", () => {
     invite();
     invite(HASH_2);
@@ -326,8 +340,8 @@ describe("founder_sign_ins", () => {
     ])
       expect(set(change), change).toThrow(/moves once/);
     expect(set(`login_checked_at = ${T0}, login_clean = 1`)).toThrow(/CHECK/);
-    expect(signIns.release("cred-1", T0 + 5)).toBe(true);
-    expect(signIns.release("cred-1", T0 + 6)).toBe(false);
+    expect(signIns.release("cred-1", T0 + 5, null)).toBe(true);
+    expect(signIns.release("cred-1", T0 + 6, null)).toBe(false);
     expect(signIns.find("cred-1")?.releasedAt).toBe(T0 + 5);
     expect(signIns.takeBack("cred-1")).toBe(true);
     expect(signIns.find("cred-1")?.releasedAt).toBeNull();
@@ -353,7 +367,7 @@ describe("founder_sign_ins", () => {
     note("cred-1", HASH);
     expect(signIns.holderOf(HASH)?.credentialId).toBe("cred-1");
     expect(() => note("cred-2", HASH)).toThrow();
-    signIns.release("cred-1", T0 + 5);
+    signIns.release("cred-1", T0 + 5, null);
     expect(signIns.holderOf(HASH)).toBeUndefined();
     note("cred-2", HASH);
     expect(signIns.holderOf(HASH)?.credentialId).toBe("cred-2");
@@ -396,7 +410,7 @@ describe("founder_sign_ins", () => {
     db.prepare("DELETE FROM founder_sign_ins WHERE credential_id = 'cred-1'").run();
     invite(HASH_2);
     note("cred-2", HASH_2);
-    signIns.release("cred-2", T0 + 5);
+    signIns.release("cred-2", T0 + 5, null);
     note("cred-3", HASH_2);
     expect(() =>
       db

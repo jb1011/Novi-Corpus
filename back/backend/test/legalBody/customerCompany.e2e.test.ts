@@ -28,6 +28,7 @@ import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { buildCli } from "../../src/cli/index";
 import { companyUnavailableMessage } from "../../src/formation";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { attestationFactsFor, deriveAttestationState } from "../../src/legalBody/attestation";
 import {
@@ -248,6 +249,7 @@ function deploy(charging: boolean) {
         parties,
         requests,
         pin,
+        guardianFacts: guardianFactsOf(db),
         ...formationLimits,
         payment,
         // Production's door checks, always clear: the settle of a legal-body company reads them.

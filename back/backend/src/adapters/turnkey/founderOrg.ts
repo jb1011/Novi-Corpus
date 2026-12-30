@@ -70,10 +70,11 @@ export interface FounderOrg {
   walletId: string;
   /** The key on path `m/44'/60'/0'/0/i` is `keys[i]`: at least two, all different. */
   keys: Address[];
-  /** The passkeys of the founder's user, as Turnkey writes their ids. */
+  /** The passkeys of the founder's user, their ids in our one form (`credentialIdInOneForm`),
+   *  whatever Turnkey's spelling. */
   credentialIds: string[];
   /** Turnkey marks the wallet exported or imported: its keys may be held outside Turnkey too. False
-   *  proves less, since the export of a single account sets no flag on the wallet. An account found
+   *  proves less, since the export of a single account may set no flag on the wallet. An account found
    *  with it is not to be linked. `founderLoginState` does not read it: a founder may take their own
    *  wallet out later, and that must not lock them out. */
   keysKnownOutside: boolean;
@@ -119,6 +120,20 @@ const PAGE = 100;
 const wholePage = { paginationOptions: { limit: String(PAGE) } };
 
 const KEY_PATH = /^m\/44'\/60'\/0'\/0\/(\d{1,10})$/;
+
+/** A passkey's id in the one form we keep, send and compare: base64url without padding. Null for
+ *  text that is not base64 of either alphabet, or that holds no byte. */
+export function credentialIdInOneForm(credentialId: string): string | null {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(credentialId)) return null;
+  return Buffer.from(credentialId, "base64url").toString("base64url") || null;
+}
+
+/** An activity's status, when it has the form of one: these errors' own words reach a log line, and
+ *  no text of Turnkey's does. */
+const statusOf = (status: unknown): string =>
+  typeof status === "string" && /^ACTIVITY_STATUS_[A-Z_]{1,40}$/.test(status)
+    ? status
+    : "another status";
 
 /** A list from Turnkey's answer. One that is missing throws. */
 function listOf<T>(list: readonly T[] | undefined, what: string, org: string): readonly T[] {
@@ -206,7 +221,7 @@ export async function createFounderOrganization(
   if (status === "ACTIVITY_STATUS_FAILED" || status === "ACTIVITY_STATUS_REJECTED")
     throw new FounderOrgRefusedError(`Turnkey refused the passkey: ${status}`);
   if (status !== "ACTIVITY_STATUS_COMPLETED")
-    throw new FounderOrgError(`Turnkey has not finished making the account: ${status}`);
+    throw new FounderOrgError(`Turnkey has not finished making the account: ${statusOf(status)}`);
 
   const subOrganizationId = made.subOrganizationId;
   try {
@@ -357,7 +372,8 @@ async function readAccount(
       walletId,
       keys: keysInPathOrder(ethereum, subOrganizationId),
       credentialIds: listOf(user.authenticators, "passkeys", subOrganizationId).map(
-        (passkey) => passkey.credentialId,
+        // One we cannot read is a passkey all the same, and none of ours.
+        ({ credentialId }) => credentialIdInOneForm(credentialId) ?? credentialId,
       ),
       keysKnownOutside: wallet.exported || wallet.imported,
     },

@@ -38,6 +38,7 @@ import {
   withEntityEnding,
 } from "../../src/formation/intake";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { LegalTextStatus } from "../../src/legalBody/texts/index";
@@ -114,6 +115,7 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "sandbox" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "sandbox",
     legalTexts: legalTextsWithStatus({ agreement }),
     sandboxSyntheticPii: false,

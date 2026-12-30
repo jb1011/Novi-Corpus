@@ -43,6 +43,7 @@ import { DEFAULT_INDUSTRY, NAME_MAX_LENGTH, PURPOSE_MAX_LENGTH } from "../../src
 import { decryptSsn, parsePiiKey } from "../../src/formation/pii";
 import { hasLivePayment } from "../../src/formation/status";
 import { planGuardianAccount } from "../../src/founder/guardianAccounts";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -97,6 +98,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     maxPerTenant: 3,
     dailyCeiling: 10,
     transaction: (fn) => db.transaction(fn)(),
+    guardianFacts: guardianFactsOf(db),
     now: () => NOW,
     ...over,
   };
@@ -1027,6 +1029,7 @@ describe("where a company's Guardian is an account of its own", () => {
       legalTexts: octoberLegalTexts(),
       screening: h.founder.screening,
       now: () => h.clock.ms,
+      guardianFacts: guardianFactsOf(h.db),
       guardianAccounts: { founder: h.founder, offered: () => h.gate.offered },
       ...over,
     });
@@ -1219,11 +1222,42 @@ describe("where a company's Guardian is an account of its own", () => {
     expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
   });
 
-  test("with the setting off nothing of an account is read or written, and the answer is today's", async () => {
-    const who = await founder(false);
+  test("with the setting off nothing of an account is read or written, and the answer is today's, for a founder with a wallet of their own", async () => {
+    const who = await founder(false, "ownWallet");
     const made = create(who, accountDeps({ guardianAccounts: undefined }));
     expect(made).toEqual({ companyId: made.companyId });
     expect(rows().list(who.accountId)).toEqual([]);
+  });
+
+  test("with the setting off, a founder whose wallet only signs in is refused before a row is written, right after the access list: their company could never have a Guardian", async () => {
+    const who = await founder();
+    const partyId = party(who);
+    const off = { guardianAccounts: undefined, world: undefined };
+    const attempt = (over: Partial<CreateCompanyDeps> = {}, caller = who.caller) =>
+      refusalOf(() => createCompany(accountDeps({ ...off, ...over }), caller, legalBody(partyId)));
+    expect(attempt()).toMatchObject(refused("guardian_accounts_closed", 503));
+    // One of the wallets kept to own a company's account is no Guardian of an order either.
+    const [kept] = h.founder.reserved.ofSignIn(
+      h.sign_ins()[0]?.sub_organization_id as string,
+      who.accountId,
+    );
+    expect(attempt({}, { ...who.caller, wallet: kept?.wallet as `0x${string}` })).toMatchObject(
+      refused("guardian_accounts_closed", 503),
+    );
+    expect(attempt({ access: listedOnly([]) })).toMatchObject(refused("access_by_invitation", 403));
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
+    // A company for agents asks nothing of the wallet.
+    const unasked = () => {
+      throw new Error("nothing is read of the wallet");
+    };
+    const d = accountDeps({
+      guardianAccounts: undefined,
+      guardianFacts: { companyHasAccount: unasked, walletOnlySignsIn: unasked },
+    });
+    expect(createCompany(d, who.caller, intake(partyId))).toEqual({
+      companyId: expect.any(String),
+    });
   });
 
   test("nor for a company for agents, with the setting on", async () => {

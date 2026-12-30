@@ -1,17 +1,27 @@
+import { createECDH } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 /**
  * What the composition root builds and starts for the founders: the Face ID settings from the
  * configuration, and the look at the parent organization's origins, which never holds the start.
  */
-import { createECDH } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type FounderClient, FounderOrgRefusedError } from "../../src/adapters/turnkey/founderOrg";
 import { loadConfig } from "../../src/config/env";
+import { founderSignInCheck } from "../../src/founder/signInCheck";
 import { READ_LIMIT_MS, unavailable } from "../../src/founder/turnkeyLimits";
-import { founderFaceIdOf, guardianFactsOf, reportParentOrigins } from "../../src/founder/wiring";
+import {
+  founderDepsOf,
+  founderFaceIdOf,
+  guardianFactsOf,
+  reportParentOrigins,
+} from "../../src/founder/wiring";
+import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { FOUNDER_ORIGIN, FOUNDER_PARENT, turnkeyError } from "../helpers/founderFakes";
+import { clearScreening } from "../helpers/screeningFixtures";
 
 const BASE = {
   ARC_TESTNET_RPC_URL: "https://rpc.example",
@@ -145,24 +155,24 @@ test("Face ID is what the founders' block says, or nothing", () => {
   });
 });
 
-test("what an order reads of the guardian accounts is found by index", () => {
+/** How SQLite looks up each statement `read` runs on a new database, in the order they are run. */
+async function plansOf(read: (db: Database.Database) => unknown): Promise<string[]> {
   const db = openDatabase(":memory:");
   migrate(db);
   const reads: string[] = [];
   const { prepare } = db;
-  // Each statement a read runs, as it is run.
   db.prepare = (sql: string) => {
     const made = prepare.call(db, sql);
-    const { get } = made;
-    made.get = (...values: unknown[]) => {
-      reads.push(sql);
-      return get.apply(made, values as never);
-    };
+    for (const how of ["get", "all"] as const) {
+      const run = made[how];
+      made[how] = ((...values: unknown[]) => {
+        reads.push(sql);
+        return run.apply(made, values as never);
+      }) as never;
+    }
     return made as never;
   };
-  const facts = guardianFactsOf(db);
-  expect(facts.companyHasAccount("co_none")).toBe(false);
-  expect(facts.walletOnlySignsIn(`0x${"1".repeat(40)}`)).toBe(false);
+  await read(db);
   db.prepare = prepare;
   const plans = reads.map((sql) =>
     (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("x") as { detail: string }[])
@@ -170,6 +180,42 @@ test("what an order reads of the guardian accounts is found by index", () => {
       .join(" | "),
   );
   db.close();
+  return plans;
+}
+
+test("what a sign-in reads of a wallet none of our rows names is one row found by index each time, in four tables", async () => {
+  const plans = await plansOf(async (db) => {
+    const deps = founderDepsOf(db, {
+      accounts: new SqliteAccountRepository(db),
+      accessList: new SqliteAccessListRepository(db),
+      invitationRequired: false,
+      newAccountLimiter: () => true,
+      faceId: undefined,
+      platform: [],
+      chainId: 5042002,
+      screening: clearScreening(db, () => 0),
+    });
+    const address = `0x${"1".repeat(40)}` as const;
+    const open = () => "opened";
+    expect(await founderSignInCheck(deps, { address, caller: "c", admit: () => {}, open })).toBe(
+      "opened",
+    );
+  });
+  for (const plan of plans)
+    expect(plan).toMatch(
+      /^SEARCH \w+ USING (COVERING )?INDEX idx_(account_wallets|reserved_owner_wallets|recovery_kit_addresses|founder_sign_ins)_/,
+    );
+  for (const table of ["reserved_owner_wallets", "recovery_kit_addresses", "founder_sign_ins"])
+    expect(plans.join(), table).toContain(table);
+  expect(plans.join()).not.toMatch(/SCAN/);
+});
+
+test("what an order reads of the guardian accounts is found by index", async () => {
+  const plans = await plansOf((db) => {
+    const facts = guardianFactsOf(db);
+    expect(facts.companyHasAccount("co_none")).toBe(false);
+    expect(facts.walletOnlySignsIn(`0x${"1".repeat(40)}`)).toBe(false);
+  });
   expect(plans).toEqual([
     expect.stringMatching(/^SEARCH guardian_accounts USING INDEX \S+company_in_use/),
     expect.stringMatching(/^SEARCH founder_sign_ins USING INDEX \S+wallet/),
@@ -203,6 +249,13 @@ describe("the composition root", () => {
     const orders = rest("const legalBodyOrders", 20_000).split("const legalBodyGasSeed")[0];
     expect(orders).toContain(" ordersNotOpen: accountTable !== null, ");
     expect(orders).toContain(" guardianFacts: guardianFactsOf(db), ");
+  });
+
+  test("makes no company that could never have a Guardian: the formed door reads what is stored whatever the setting, as the order door does", () => {
+    const companyDeps = rest("const companyDeps = ", 20_000).split(" : undefined; ")[0];
+    expect(companyDeps).toContain(" guardianFacts: guardianFactsOf(db), ");
+    // Beside the switch, never under it.
+    expect(companyDeps).not.toMatch(/\{[^{}]*\.\.\.\([^()]*guardianFacts/);
   });
 
   test("lets the platform's direct calls go to the contract that creates an account, and to no other", () => {

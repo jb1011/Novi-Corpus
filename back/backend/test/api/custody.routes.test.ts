@@ -6,6 +6,7 @@ import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../../src/formation";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -174,6 +175,7 @@ function formationDeps(
       parties,
       requests,
       pin,
+      guardianFacts: guardianFactsOf(db),
       sandboxSyntheticPii: opts.environment === "sandbox",
       maxPerTenant: 3,
       dailyCeiling: 10,

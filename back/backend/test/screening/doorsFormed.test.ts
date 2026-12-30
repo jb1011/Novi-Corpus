@@ -38,6 +38,7 @@ import {
   quoteOf,
 } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -204,6 +205,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production",
     legalTexts: legalTextsWithStatus({ agreement: "approved" }),
     sandboxSyntheticPii: false,

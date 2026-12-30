@@ -51,6 +51,7 @@ import {
 } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
+import type { GuardianFacts } from "../legalBody/orders";
 import { refusal } from "../legalBody/sentences";
 import type { LegalTextSet } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
@@ -221,6 +222,10 @@ export interface CreateCompanyDeps {
    * read or written. A company for agents never has one.
    */
   guardianAccounts?: CompanyAccounts;
+  /** What the order door reads of the founders (`LegalBodyOrderDeps.guardianFacts`), the same here:
+   *  read by the formed door where `guardianAccounts` is absent, since the setting may be off again
+   *  once founders have signed up with Face ID. */
+  guardianFacts: GuardianFacts;
   /** False on a deployment without the full product (no FACTORY_ADDRESS): a company for agents is
    *  refused there, since no agent can ever be attached to it. Absent reads as true. */
   fullProductAvailable?: boolean;
@@ -336,7 +341,10 @@ export function createCompany(
   //        refused before World ID or anything else is read. Not required: nothing is read.
   //    a2. Where the Guardian is to be an account of its own, that one can be planned
   //        (`companyAccountOwner`): the contracts verified, the founder's kit kept, a wallet left to
-  //        own it. Elsewhere nothing is read.
+  //        own it. Elsewhere, a founder whose wallet only signs in is refused, as by the order door
+  //        (`createOrder` step 0a): their company is given no account later, so it could never have
+  //        a Guardian, and it would be paid for and filed all the same. Of any other founder
+  //        nothing is read but that.
   //     b. A REAL human, whatever the enforcement switch says: a waiver is refused on both
   //        environments, and a box with no World block answers 503 rather than filing.
   //     c. The per-human company cap, counted as the agent door counts it.
@@ -360,6 +368,8 @@ export function createCompany(
     assertListed(deps.access, tenantId);
     if (deps.guardianAccounts !== undefined)
       accountOwner = companyAccountOwner(deps.guardianAccounts, caller);
+    else if (deps.guardianFacts.walletOnlySignsIn(caller.wallet))
+      throw refusal("guardian_accounts_closed", 503);
     const verification = assertRealHuman(deps.world, tenantId, door);
     assertHumanCompanyCap(deps.world, verification);
     assertIdentityVerified(deps.identity, deps.world, tenantId, door);

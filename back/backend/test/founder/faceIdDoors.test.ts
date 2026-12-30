@@ -5,7 +5,8 @@
  * What must hold: one passkey never makes two accounts, an invitation opens one, nobody is handed
  * a session for an account that this very post did not make, and no failure is a dead end.
  */
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FounderClient } from "../../src/adapters/turnkey/founderOrg";
@@ -13,6 +14,7 @@ import { finishSignIn } from "../../src/founder/finishSignIn";
 import { CREATION_LIMIT_MS, READ_LIMIT_MS } from "../../src/founder/turnkeyLimits";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { withKeyedLock } from "../../src/payments/keyedMutex";
+import { openDatabase } from "../../src/persistence/db";
 import {
   FOUNDER_ORIGIN,
   type FounderHarness,
@@ -371,6 +373,29 @@ describe("one passkey, one account", () => {
     const again = passkeyFor(await h.challenge(next), { credentialId: spellings[1]! });
     expect(refusedAs(await h.register(again, next))).toEqual([409, "sign_in_exists"]);
     expect(h.sign_ins()).toHaveLength(1);
+  });
+
+  test("Turnkey may write the id back in another spelling: the sign-up ends, and one whose answer was lost is found and finished", async () => {
+    h.turnkey.spelling.of = (id) => Buffer.from(id, "base64url").toString("base64");
+    const { passkey } = await h.signUp();
+    expect(h.turnkey.spelling.of(passkey.attestation.credentialId)).not.toBe(
+      passkey.attestation.credentialId,
+    );
+    expect(h.sign_ins()[0]).toMatchObject({
+      credential_id: passkey.attestation.credentialId,
+      state: "ready",
+    });
+
+    const code = h.invite();
+    const second = passkeyFor(await h.challenge(code));
+    h.turnkey.loseAnswer();
+    expect((await h.register(second, code)).status).toBe(503);
+    h.clock.ms += 3 * MINUTE;
+    expect(refusedAs(await h.register(second, code))).toEqual([409, "sign_in_exists"]);
+    const org = [...h.turnkey.orgs.values()].at(-1)!;
+    const reply = await h.signIn(org.keys[0]!, { subOrganizationId: org.id });
+    expect(reply.status).toBe(200);
+    expect(h.sign_ins().map((row) => row.state)).toEqual(["ready", "ready"]);
   });
 
   test("two posts of one passkey at the same time: one creation, one session", async () => {
@@ -774,6 +799,72 @@ describe("an invitation whose page was closed", () => {
     expect(reply).toEqual([409, "sign_in_not_finished"]);
     expect(h.sign_ins()[0]?.released_at).toBeNull();
     expect(asked).toBe(0);
+  });
+
+  describe("with two servers, each on its own connection to one database file", () => {
+    let dir: string;
+    let other: FounderHarness;
+    beforeEach(async () => {
+      dir = mkdtempSync(join(tmpdir(), "two-servers-"));
+      const file = join(dir, "legalbody.db");
+      const { clock, turnkey } = h;
+      h.close();
+      h = founderHarness({ after: { db: openDatabase(file), clock, turnkey } });
+      // New modules: neither knows a lock of the other.
+      vi.resetModules();
+      const again = await import("../helpers/founderFakes");
+      other = again.founderHarness({ after: { db: openDatabase(file), clock, turnkey } });
+    });
+    afterEach(() => {
+      other.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** The next question to Turnkey's filter waits for the test; those after it do not. */
+    function holdNextAnswer() {
+      const [asked, answer] = [deferred<void>(), deferred<{ organizationIds: string[] }>()];
+      h.turnkey.over.getSubOrgIds = () => {
+        h.turnkey.over.getSubOrgIds = undefined;
+        asked.resolve();
+        return answer.promise;
+      };
+      return { asked: asked.promise, none: () => answer.resolve({ organizationIds: [] }) };
+    }
+
+    test("a creation that leaves from one while the other asks Turnkey about the invitation holds it: the first passkey has its account, and no other takes its place", async () => {
+      const { code, passkey } = await closedBeforeTheAccount();
+      h.clock.ms += 11 * MINUTE;
+      const question = holdNextAnswer();
+      const opened = other.askChallenge(code);
+      await question.asked;
+      const creation = h.turnkey.holdCreation();
+      const posted = h.register(passkey, code);
+      await creation.called;
+      question.none();
+      expect(refusedAs(await opened)).toEqual([409, "sign_in_not_finished"]);
+      expect(h.sign_ins()).toMatchObject([{ state: "noted", released_at: null }]);
+      await creation.finish();
+      expect((await posted).status).toBe(201);
+      expect(h.sign_ins()).toMatchObject([{ state: "ready", released_at: null }]);
+      expect([h.turnkey.orgs.size, h.count("accounts")]).toEqual([1, 1]);
+    });
+
+    test("an invitation the other releases while this one asks Turnkey about the passkey: no creation leaves for it", async () => {
+      const { code, passkey } = await closedBeforeTheAccount();
+      h.clock.ms += 11 * MINUTE;
+      const question = holdNextAnswer();
+      const posted = h.register(passkey, code);
+      await question.asked;
+      const next = passkeyFor(await other.challenge(code));
+      question.none();
+      const before = h.turnkey.calls("createSubOrganization");
+      expect(refusedAs(await posted)).toEqual([503, "sign_in_check_unavailable"]);
+      expect(h.turnkey.calls("createSubOrganization")).toBe(before);
+      // The invitation is the next passkey's, and the first one hears so.
+      expect((await other.register(next, code)).status).toBe(201);
+      expect(refusedAs(await h.register(passkey, code))).toEqual([403, "invite_used"]);
+      expect([h.turnkey.orgs.size, h.count("accounts")]).toEqual([1, 1]);
+    });
   });
 
   test("a post for which no creation ever left holds it for ten minutes as well", async () => {

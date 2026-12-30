@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { AccessDeps } from "../../src/access/access";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { planGuardianAccount } from "../../src/founder/guardianAccounts";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -90,6 +91,7 @@ function start(p: { setting?: boolean; access?: AccessDeps; payment?: boolean } 
             world: worldFor(new SqliteWorldStore(db), { maxCompaniesPerHuman: 9 }),
             screening: founder.screening,
             now: founder.now,
+            guardianFacts: guardianFactsOf(db),
             ...access,
             ...(p.payment === true ? { payment, maxPerTenant: 1, dailyCeiling: 1 } : {}),
             ...(p.setting === false
@@ -106,8 +108,8 @@ beforeEach(() => start());
 afterEach(() => h.close());
 
 let humans = 0;
-async function founder(kept = true): Promise<TestFounder> {
-  const who = await k.faceId();
+async function founder(kept = true, how: "faceId" | "ownWallet" = "faceId"): Promise<TestFounder> {
+  const who = await k[how]();
   humans += 1;
   recordHuman(new SqliteWorldStore(h.db), who.accountId, `d${humans}`, h.clock.ms);
   const { hash, addresses } = kit(0);
@@ -272,7 +274,7 @@ describe("POST /companies", () => {
     companies.create = () => {
       throw new TypeError("no");
     };
-    expect(await create(await founder(false))).toEqual(FAILED);
+    expect(await create(await founder(false, "ownWallet"))).toEqual(FAILED);
     expect(failed()).toEqual([]);
   });
 
@@ -298,7 +300,7 @@ describe("POST /companies", () => {
     for (const setting of [true, false]) {
       h.close();
       start({ setting, payment: true });
-      const who = await founder();
+      const who = await founder(true, "ownWallet");
       const said = linesOfCreates();
       const { status, body: answer } = await create(who);
       expect([status, answer.payment?.amountUsdc !== undefined], `${setting}`).toEqual([201, true]);
@@ -314,7 +316,7 @@ describe("POST /companies", () => {
     for (const setting of [true, false]) {
       h.close();
       start({ setting, payment: true });
-      const who = await founder();
+      const who = await founder(true, "ownWallet");
       // Nothing refuses before the commit itself.
       h.db.exec(
         `CREATE TABLE t_there (id INTEGER PRIMARY KEY);
@@ -336,10 +338,25 @@ describe("POST /companies", () => {
     expect([status, answer]).toEqual([201, { companyId: expect.any(String) }]);
     h.close();
     start({ setting: false });
-    const who = await founder(false);
+    const who = await founder(false, "ownWallet");
     const reply = await create(who);
     expect([reply.status, reply.body]).toEqual([201, { companyId: expect.any(String) }]);
     expect(accountsOf(who)).toEqual([]);
+  });
+
+  test("with the setting off again, a founder whose wallet only signs in is told so before a company is made or a price given: no order of it would ever name a Guardian", async () => {
+    h.close();
+    start({ setting: false, payment: true });
+    for (const kept of [true, false]) {
+      const who = await founder(kept);
+      h.lines.length = 0;
+      expect(await create(who)).toEqual(refusal(503, "guardian_accounts_closed"));
+      expect(companies.listByTenant(who.accountId)).toEqual([]);
+      expect([h.count("formation_payments"), checks.asked, h.lines]).toEqual([0, [], []]);
+    }
+    // A company for agents never has a Guardian.
+    const { status } = await create(await founder(false), { for: undefined });
+    expect(status).toBe(201);
   });
 });
 

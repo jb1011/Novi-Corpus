@@ -555,3 +555,55 @@ test("the fund signer still refuses a nonce that is not a number, in the same wo
   ).rejects.toThrow(/^signFundTreasury: no usable nonce for this transfer \(got NaN\)$/);
   expect(n.requests).toEqual([]);
 });
+
+test.each<[string, (adapter: ArcAdapter, request: PreparedPlatformTx) => Promise<{ rawTx: Hex }>]>([
+  [
+    "signFundTreasury",
+    (adapter, request) =>
+      adapter.signFundTreasury({ usdc: USDC, treasury: TREASURY, amount: 5n, request }),
+  ],
+  [
+    "signRelayedCall",
+    (adapter, request) => adapter.signRelayedCall({ call: CALL, gas: GAS, request }),
+  ],
+])(
+  "%s signs what it was given, though the caller's object changes while the nonce is read",
+  async (_, sign) => {
+    const request = {
+      to: CONTROLLER,
+      data: RELAY_DATA,
+      gas: GAS,
+      chainId: FAKE_NODE_CHAIN.id,
+      type: "eip1559",
+      maxFeePerGas: 2n,
+      maxPriorityFeePerGas: 1n,
+    } as unknown as PreparedPlatformTx;
+    const n = fillUnavailable({ lockKey: PLATFORM.address, pendingNonce: PENDING });
+    const adapter = new ArcAdapter({
+      publicClient: createPublicClient({ chain: FAKE_NODE_CHAIN, transport: n.transport }),
+      managerWallet: createWalletClient({
+        account: PLATFORM,
+        chain: FAKE_NODE_CHAIN,
+        transport: n.transport,
+      }),
+      sendClient: {
+        getTransactionCount: async () => {
+          Object.assign(request, { to: ELSEWHERE, data: "0xdead", gas: 9_000_000n, value: 5n });
+          return PENDING;
+        },
+        sendRawTransaction: async () => {
+          throw new Error("nothing may be sent");
+        },
+      },
+      chainId: FAKE_NODE_CHAIN.id,
+      factory: FACTORY,
+      identityRegistry: REGISTRY,
+      controller: CONTROLLER,
+    });
+    const { rawTx } = await withSenderLock(PLATFORM.address, () => sign(adapter, request));
+    expect(request.to).toBe(ELSEWHERE);
+    const tx = parseTransaction(rawTx);
+    expect(isAddressEqual(tx.to as Address, CONTROLLER)).toBe(true);
+    expect([tx.data, tx.gas, tx.value ?? 0n, tx.nonce]).toEqual([RELAY_DATA, GAS, 0n, PENDING]);
+  },
+);

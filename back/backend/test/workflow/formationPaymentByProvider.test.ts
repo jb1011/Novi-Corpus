@@ -24,6 +24,7 @@ import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import {
@@ -144,6 +145,7 @@ function app(opts: { customerFacts?: boolean; customerFee?: boolean } = {}) {
         parties,
         requests,
         pin,
+        guardianFacts: guardianFactsOf(db),
         sandboxSyntheticPii: false,
         maxPerTenant: 3,
         dailyCeiling: 10,

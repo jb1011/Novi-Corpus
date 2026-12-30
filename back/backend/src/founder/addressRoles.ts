@@ -31,39 +31,51 @@ export type AddressRole =
 export interface AddressRoles {
   /** The first role found; null for an address with none, and for a value that is no address. */
   roleOf(address: string): AddressRole | null;
+  /** How many of the addresses have a role, in one read of each column whatever their number. */
+  countTaken(addresses: readonly string[]): number;
 }
 
-/** Every column that names an agent's wallet. */
-const AGENT_WALLET_COLUMNS: readonly (readonly [table: string, column: string])[] = [
-  ["agreement_adoptions", "agent_key"],
-  ["legal_bodies", "identity_owner"],
-  ["pot_declarations", "address"],
-  ["entities", "operator"],
-  ["entities", "previous_operator"],
-  ["entities", "pocket_address"],
+/** Every column that names an address, in the order of `AddressRole`. Those of an agent's wallet have
+ *  no index on it in lower case, so a look there reads the whole table: neither a sign-in nor a door
+ *  that is open to anybody asks for a role. */
+const NAMED_IN: readonly (readonly [role: AddressRole, table: string, column: string])[] = [
+  ["account_wallet", "account_wallets", "wallet"],
+  ["owner_wallet", "reserved_owner_wallets", "wallet"],
+  ["kit_address", "recovery_kit_addresses", "address"],
+  ["guardian_account", "guardian_accounts", "address"],
+  ["agent_wallet", "agreement_adoptions", "agent_key"],
+  ["agent_wallet", "legal_bodies", "identity_owner"],
+  ["agent_wallet", "pot_declarations", "address"],
+  ["agent_wallet", "entities", "operator"],
+  ["agent_wallet", "entities", "previous_operator"],
+  ["agent_wallet", "entities", "pocket_address"],
 ];
 
 /** The roles over the database, `platform` being our own addresses (`platformAddresses`). Each call
  *  reads the tables as they are then. */
 export function addressRolesOf(db: Database.Database, platform: readonly Address[]): AddressRoles {
-  const names = (table: string, column: string) => {
-    const found = db.prepare(`SELECT 1 FROM ${table} WHERE lower(${column}) = ? LIMIT 1`);
-    return (address: string) => found.get(address) !== undefined;
-  };
-  const agentWallets = AGENT_WALLET_COLUMNS.map(([table, column]) => names(table, column));
+  const columns = NAMED_IN.map(([role, table, column]) => ({
+    role,
+    names: db.prepare(`SELECT 1 FROM ${table} WHERE lower(${column}) = ? LIMIT 1`),
+    namesOf: db
+      .prepare(
+        `SELECT DISTINCT lower(${column}) FROM ${table}
+          WHERE lower(${column}) IN (SELECT value FROM json_each(?))`,
+      )
+      .pluck(),
+  }));
   const ours = new Set(platform.map((address) => address.toLowerCase()));
-  const inOrder: readonly (readonly [AddressRole, (address: string) => boolean])[] = [
-    ["account_wallet", names("account_wallets", "wallet")],
-    ["owner_wallet", names("reserved_owner_wallets", "wallet")],
-    ["kit_address", names("recovery_kit_addresses", "address")],
-    ["guardian_account", names("guardian_accounts", "address")],
-    ["agent_wallet", (address) => agentWallets.some((named) => named(address))],
-    ["platform", (address) => ours.has(address)],
-  ];
   return {
     roleOf(address) {
       const lower = address.toLowerCase();
-      return inOrder.find(([, has]) => has(lower))?.[0] ?? null;
+      const found = columns.find(({ names }) => names.get(lower) !== undefined);
+      return found?.role ?? (ours.has(lower) ? "platform" : null);
+    },
+    countTaken(addresses) {
+      const asked = addresses.map((address) => address.toLowerCase());
+      const list = JSON.stringify(asked);
+      const named = new Set(columns.flatMap(({ namesOf }) => namesOf.all(list) as string[]));
+      return asked.filter((address) => named.has(address) || ours.has(address)).length;
     },
   };
 }

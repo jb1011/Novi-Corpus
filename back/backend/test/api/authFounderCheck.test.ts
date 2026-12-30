@@ -305,11 +305,14 @@ describe("a wallet kept for one of the founder's companies", () => {
     expect([h.count("accounts"), h.count("account_wallets")]).toEqual([1, 1]);
   });
 
-  test("is what its one role says, whatever else is stored of it", async () => {
-    h.founder.roles = { roleOf: () => "owner_wallet" };
-    expect(refusedAs(await h.signIn(newKey()))).toEqual([403, "owner_wallet_does_not_sign_in"]);
-    expect(h.turnkey.asked).toEqual([]);
-    nothingOpened();
+  test("is found in the table it is kept in: a sign-in asks for no other role of an address, which would read tables that have no index for it", async () => {
+    const { org } = await h.signUp();
+    const asked = () => {
+      throw new Error("a sign-in asks for no role");
+    };
+    h.founder.roles = { roleOf: asked, countTaken: asked };
+    expect(refusedAs(await h.signIn(org.keys[1]!))).toEqual([403, "owner_wallet_does_not_sign_in"]);
+    expect((await h.signIn(newKey())).status).toBe(200);
   });
 
   test("signs in once it joined its account's list, and the login is checked for it too", async () => {

@@ -35,6 +35,7 @@ import {
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -92,6 +93,7 @@ function deps(): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "sandbox" },
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 10,
     dailyCeiling: 100,

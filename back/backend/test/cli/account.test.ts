@@ -232,6 +232,25 @@ describe("account:show on the seeded shape of an earlier build, migrated", () =>
     expect(totals).toEqual(written);
   });
 
+  test("on a database the API of this build has not started on: the tables it does not have are skipped and named, with what to do, and the rest is as before", () => {
+    const { A: seedA } = seeded.accounts;
+    const whole = shown(seedA.session);
+    const missing = [
+      "access_invites",
+      "founder_sign_ins",
+      "reserved_owner_wallets",
+      "recovery_kits",
+      "guardian_accounts",
+    ];
+    earlier.pragma("foreign_keys = OFF");
+    for (const table of missing) earlier.exec(`DROP TABLE ${table}`);
+    expect(shown(seedA.session)).toEqual({
+      ...whole,
+      tablesNotHere: missing,
+      next: "start the API of this build once, then run this again",
+    });
+  });
+
   test("an account with no screening of its wallet says none", () => {
     const { B: seedB } = seeded.accounts;
     const out = shown(seedB.session) as { wallets: { screening: string }[] };

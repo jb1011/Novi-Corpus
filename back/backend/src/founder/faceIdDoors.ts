@@ -7,6 +7,7 @@ import {
   FounderOrgRefusedError,
   SESSION_KEY_SECONDS,
   createFounderOrganization,
+  credentialIdInOneForm,
   findFounderOrganizations,
 } from "../adapters/turnkey/founderOrg";
 import type { GuardianPasskey } from "../adapters/turnkey/provisioner";
@@ -147,7 +148,8 @@ async function freeIfAbandoned(
       findFounderOrganizations(faceId.client, faceId.organizationId, { credentialId }),
     );
     if (found.length > 0) throw refusal("sign_in_exists", 409);
-    if (deps.signIns.release(credentialId, deps.now()))
+    // Another server may have sent a creation for it while Turnkey was asked: it holds it then.
+    if (deps.signIns.release(credentialId, deps.now(), row.creationSentAt))
       opsLog("founder_invite_released", { level: "info" });
   });
 }
@@ -185,7 +187,7 @@ export async function registerPasskey<T>(
   open: (founder: FounderSignedUp) => Promise<T>,
 ): Promise<T> {
   const faceId = offered(deps);
-  const credentialId = oneForm(p.passkey.attestation.credentialId);
+  const credentialId = credentialIdInOneForm(p.passkey.attestation.credentialId);
   if (credentialId === null) throw refusal("passkey_not_accepted", 400);
   return withCredentialLock(credentialId, CREATION_LIMIT_MS, async (keep) => {
     const row = deps.signIns.find(credentialId);
@@ -210,13 +212,6 @@ export async function registerPasskey<T>(
       subOrganizationId: org.subOrganizationId,
     });
   });
-}
-
-/** A credential id in the one form we keep and give Turnkey: base64url without padding. Null for
- *  text that is not base64 of either alphabet, or that holds no byte. */
-function oneForm(credentialId: string): string | null {
-  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(credentialId)) return null;
-  return Buffer.from(credentialId, "base64url").toString("base64url") || null;
 }
 
 /** The row of a passkey nobody posted before, in one transaction: a refusal leaves the challenge
@@ -287,8 +282,9 @@ function assertMadeFor(faceId: FounderFaceId, passkey: GuardianPasskey, challeng
 /**
  * The account at Turnkey, made once. A creation that passed its limit keeps the passkey's turn
  * until it ends, so that no other is started beside it; what it made then is left for the founder's
- * next sign-in. When it leaves is written first, over the last one we read (`sentBefore`): of two
- * servers that both heard "none" from Turnkey, one writes it, and the other sends nothing.
+ * next sign-in. When it leaves is written first, over the last one we read (`sentBefore`) and while
+ * the row holds its invitation: of two servers that both heard "none" from Turnkey, one writes it or
+ * gives the invitation away, and the other sends nothing.
  */
 async function makeAccount(
   deps: FounderDeps,

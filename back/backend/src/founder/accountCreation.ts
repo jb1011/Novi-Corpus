@@ -6,7 +6,7 @@ import {
   type PreparedDirectCall,
 } from "../adapters/arc/directCall";
 import type { GuardianAccountChainPort } from "../adapters/arc/guardianAccountChain";
-import { nodeAlreadyHasBytes } from "../adapters/arc/legalBodyChain";
+import { nodeAlreadyHasBytes, nodeHoldsBytes } from "../adapters/arc/legalBodyChain";
 import { withSenderLock } from "../adapters/arc/senderLock";
 import {
   type GuardianAccountReading,
@@ -55,7 +55,8 @@ export const ACCOUNT_CREATE_GAS_CEILING = 600_000n;
 export const ACCOUNT_CREATE_MAX_FEE_WEI = 100_000_000_000_000_000n;
 /** How many creations are signed for one account in 24 hours. */
 export const ACCOUNT_SENDS_PER_ROW_PER_DAY = 3;
-/** How long after its last broadcast a creation the chain does not show is sent again. */
+/** How long after its last broadcast a creation the chain does not show is sent again. One that
+ *  never left does not wait: it is tried at each pass. */
 export const ACCOUNT_REBROADCAST_AFTER_MS = 600_000;
 
 const MINUTE_MS = 60_000;
@@ -122,9 +123,10 @@ export function companyCleared(
  *     as it was planned. That code was seen is kept either way;
  *  c. the company is abandoned: the row is put away as soon as nothing sent can land, unless code
  *     was ever seen at its address;
- *  d. a creation was sent and can still land: it is looked at every minute whatever became of the
- *     company or the founder, so that it is found dead, or its account found. After ten minutes the
- *     same bytes are sent again, only while the company is cleared and its founder and owner are;
+ *  d. a creation was signed and can still land: it is looked at every minute whatever became of the
+ *     company or the founder, so that it is found dead, or its account found. The same bytes are
+ *     sent again, at each pass until they leave and every ten minutes from then on, only while the
+ *     company is cleared and its founder and owner are;
  *  e. nothing can land and the company is not cleared: nothing, and the schedule stays, so the tick
  *     after the payment takes it. The founder is held, or the owner wallet has no clear verdict: it
  *     is asked about;
@@ -177,22 +179,24 @@ function movedForward(deps: AccountCreationDeps, id: string, nowMs: number): boo
   }
 }
 
-/** When each line that is written once an hour at most was last written, per table of sends: a
- *  process has one, and two test databases never share it. */
+/** When each line that is written once an hour at most was last written, within the hour, per table
+ *  of sends: a process has one, and two test databases never share it. */
 const lineAt = new WeakMap<GuardianAccountSendRepository, Map<string, number>>();
 
-/** True once an hour for each `line`, whichever account asks. */
+/** True once an hour for each `line`. One that speaks of an account names it. */
 function onceAnHour(sends: GuardianAccountSendRepository, line: string, nowMs: number): boolean {
   const lines = lineAt.get(sends) ?? new Map<string, number>();
   lineAt.set(sends, lines);
-  const last = lines.get(line);
-  if (last !== undefined && nowMs - last < HOUR_MS) return false;
+  for (const [written, at] of lines) if (nowMs - at >= HOUR_MS) lines.delete(written);
+  if (lines.has(line)) return false;
   lines.set(line, nowMs);
   return true;
 }
 
-/** Why a creation is not signed, as its critical line says it. */
+/** Why a creation is not signed, as its critical line says it. The first two speak of one account;
+ *  the others of the gas and the fee, which are the same for every account. */
 type NotCreated = "other_address" | "reverted" | "out_of_gas" | "gas_too_high" | "fee_too_high";
+const OF_ONE_ACCOUNT: ReadonlySet<NotCreated> = new Set(["other_address", "reverted"]);
 
 /** One pass over `row`, under its lock. */
 class Pass {
@@ -222,14 +226,16 @@ class Pass {
     // d.
     const live = deps.sends.live(this.id);
     if (live !== undefined) {
-      const lastAt = Math.max(live.signedAt, live.lastBroadcastAt ?? 0);
-      if (this.nowMs - lastAt < ACCOUNT_REBROADCAST_AFTER_MS) return this.lookAgain("waiting");
+      const { lastBroadcastAt } = live;
+      if (lastBroadcastAt !== null && this.nowMs - lastBroadcastAt < ACCOUNT_REBROADCAST_AFTER_MS)
+        return this.lookAgain("waiting");
       if (!(await this.isDead(live, reading.block))) {
-        await withSenderLock(deps.relay.platformAddress, async () => {
+        const refused = await withSenderLock(deps.relay.platformAddress, async () => {
           // Read once it is this send's turn: the wait may have been long.
-          if (companyCleared(deps, companyId) && this.founderClear()) await this.broadcast(live);
+          if (!companyCleared(deps, companyId) || !this.founderClear()) return false;
+          return !(await this.broadcast(live));
         });
-        return this.stillSent();
+        return this.stillSent(live, refused);
       }
       deps.sends.markDead(live.txHash, this.nowMs);
     }
@@ -307,7 +313,7 @@ class Pass {
   private async abandoned(block: bigint): Promise<SettleOutcome> {
     const { deps, id, nowMs } = this;
     const live = deps.sends.live(id);
-    if (live !== undefined && !(await this.isDead(live, block))) return this.stillSent();
+    if (live !== undefined && !(await this.isDead(live, block))) return this.stillSent(live, false);
     const stays = deps.transaction(() => {
       if (live !== undefined) deps.sends.markDead(live.txHash, nowMs);
       // Read here: the founder's own reading door may have seen the code since.
@@ -357,41 +363,64 @@ class Pass {
     return (await chain.codeHash(this.row.address, block)) === null;
   }
 
-  /** Something sent can still land: the next pass is in a minute. Bytes that never left, though it
-   *  is past the time they are sent again, are one critical line an hour, whoever's they are: the
-   *  platform's wallet may be empty. */
-  private stillSent(): SettleOutcome {
-    const { deps, id, nowMs } = this;
-    const live = deps.sends.live(id);
-    if (
-      live?.lastBroadcastAt === null &&
-      nowMs - live.signedAt >= ACCOUNT_REBROADCAST_AFTER_MS &&
-      onceAnHour(deps.sends, "not_sent", nowMs)
-    )
-      opsLog("guardian_account_creation_not_sent", {
+  /** `send` can still land: the next pass is in a minute, and an operator is told when somebody
+   *  should look. */
+  private stillSent(send: GuardianAccountSend, refused: boolean): SettleOutcome {
+    const line = this.toTell(send, refused);
+    if (line !== undefined && onceAnHour(this.deps.sends, `${line.event}:${this.id}`, this.nowMs))
+      opsLog(line.event, {
         level: "error",
         severity: "CRITICAL",
-        guardianAccountId: id,
+        guardianAccountId: this.id,
+        ...line.fields,
       });
     return this.lookAgain("waiting");
   }
 
-  /** Puts stored bytes on the wire: one line the first time they leave. A failure is one line and no
-   *  more: they are stored, and the chain says what became of them. The caller holds the relay's send
-   *  lock. */
+  /**
+   * What an operator is told of a send that can still land, each once an hour for each account.
+   * `send` is as this pass found it, `refused` whether this pass tried it and it did not leave.
+   *  - It never left, ten minutes after its signature, and was refused again just now: the platform's
+   *    wallet may be empty. When nothing was tried, since the company is not cleared or the founder
+   *    is held, nothing is wrong with the wallet or the node, and nothing is said.
+   *  - It left at an earlier pass, and an hour after its signature it has neither landed nor died.
+   *    That is said whatever became of the company: all that the relay sent after it waits behind
+   *    its nonce.
+   */
+  private toTell(
+    send: GuardianAccountSend,
+    refused: boolean,
+  ): { event: string; fields?: { hours: number } } | undefined {
+    const age = this.nowMs - send.signedAt;
+    if (send.lastBroadcastAt === null)
+      return refused && age >= ACCOUNT_REBROADCAST_AFTER_MS
+        ? { event: "guardian_account_creation_not_sent" }
+        : undefined;
+    if (age < HOUR_MS) return undefined;
+    return {
+      event: "guardian_account_creation_stuck",
+      fields: { hours: Math.floor(age / HOUR_MS) },
+    };
+  }
+
+  /** Puts stored bytes on the wire: one line the first time they leave. A failure is one line, and
+   *  false: they are stored, and the chain says what became of them. A node that says their nonce is
+   *  spent may mean the bytes themselves only when they left before; the first time it is another
+   *  transaction's, and they never left. The caller holds the relay's send lock. */
   private async broadcast(
     send: Pick<GuardianAccountSend, "txHash" | "rawTx" | "lastBroadcastAt">,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.deps.relay.sendRawDirectCall(send.rawTx);
     } catch (err) {
-      if (!nodeAlreadyHasBytes(err)) {
+      const left = send.lastBroadcastAt === null ? nodeHoldsBytes(err) : nodeAlreadyHasBytes(err);
+      if (!left) {
         opsLog("guardian_account_send_failed", {
           level: "warn",
           guardianAccountId: this.id,
           errorName: nameOf(err),
         });
-        return;
+        return false;
       }
     }
     this.deps.sends.noteBroadcast(send.txHash, this.nowMs);
@@ -401,6 +430,7 @@ class Pass {
         guardianAccountId: this.id,
         txHash: send.txHash,
       });
+    return true;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -463,8 +493,8 @@ class Pass {
     return contracts;
   }
 
-  /** Stores what was just signed, unless the row, its company or the caps changed since they were
-   *  read: other requests, and an operator's own process, write meanwhile. */
+  /** Stores what was just signed, unless the row, its company, the founder's checks or the caps
+   *  changed since they were read: other requests, and an operator's own process, write meanwhile. */
   private stored(send: {
     txHash: `0x${string}`;
     rawTx: `0x${string}`;
@@ -476,7 +506,8 @@ class Pass {
       const row = deps.accounts.find(id);
       if (row?.state !== "planned" || row.outOfUseAt !== null || row.companyId === null)
         return false;
-      if (!companyCleared(deps, row.companyId) || this.capReached() !== undefined) return false;
+      if (!companyCleared(deps, row.companyId) || !this.founderClear()) return false;
+      if (this.capReached() !== undefined) return false;
       const { txHash, rawTx, nonce, gas } = send;
       deps.sends.insert({ txHash, guardianAccountId: id, nonce, rawTx, gas, signedAt: nowMs });
       return true;
@@ -490,14 +521,16 @@ class Pass {
     return sends.countSince(since) >= maxCreatesPerDay ? "all" : undefined;
   }
 
-  /** One critical line an hour for each cap, however many accounts wait behind it. */
+  /** One critical line an hour for an account that met its own cap, and one for the cap of all,
+   *  however many accounts wait behind it. */
   private capped(kind: "account" | "all"): SettleOutcome {
-    if (onceAnHour(this.deps.sends, `capped_${kind}`, this.nowMs))
+    const ofOne = kind === "account";
+    if (onceAnHour(this.deps.sends, ofOne ? `capped:${this.id}` : "capped", this.nowMs))
       opsLog("guardian_account_creates_capped", {
         level: "error",
         severity: "CRITICAL",
         kind,
-        guardianAccountId: this.id,
+        ...this.named(ofOne),
       });
     return this.lookAgain("capped", HOUR_MS);
   }
@@ -508,9 +541,15 @@ class Pass {
       level: "error",
       severity: "CRITICAL",
       code,
-      guardianAccountId: this.id,
+      ...this.named(OF_ONE_ACCOUNT.has(code)),
     });
     return this.lookAgain("waiting", HOUR_MS);
+  }
+
+  /** The account of a critical line: under the name that makes it an alert of its own where the line
+   *  speaks of it, and under one that does not where every account would say the same. */
+  private named(ofOne: boolean): { guardianAccountId: string } | { waitingAccountId: string } {
+    return ofOne ? { guardianAccountId: this.id } : { waitingAccountId: this.id };
   }
 }
 

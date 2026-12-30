@@ -18,6 +18,7 @@ import {
   type FounderOrg,
   FounderOrgError,
   buildFounderClient,
+  credentialIdInOneForm,
   findFounderOrganizations,
   founderLoginState,
   parentOriginsState,
@@ -34,7 +35,7 @@ async function tell(what: string, read: () => Promise<string>): Promise<void> {
   } catch (err) {
     const why =
       err instanceof TurnkeyRequestError
-        ? `Turnkey's error code ${err.code}`
+        ? `Turnkey's error code ${Number.isInteger(err.code) ? err.code : "is not a number"}`
         : err instanceof FounderOrgError
           ? err.message
           : "an error that is neither Turnkey's nor ours (a lost connection, or an answer of another form); its text is not printed";
@@ -77,6 +78,17 @@ async function checkAccount(c: FounderClient, parentId: string, id: string): Pro
       ].join(", ");
     });
     return `${users.length} [${each.join("; ")}]`;
+  });
+
+  // The reads bring every id to the form we keep and send, base64url without padding; this says
+  // whether Turnkey already writes it so.
+  await tell("  passkey ids spelled as we send them", async () => {
+    const { users } = await c.getUsers(at);
+    const passkeys = users.flatMap((user) => user.authenticators);
+    if (passkeys.length === 0) return "no passkey";
+    return passkeys.every((p) => credentialIdInOneForm(p.credentialId) === p.credentialId)
+      ? "yes"
+      : "NO";
   });
 
   let org: FounderOrg | null = null;

@@ -139,6 +139,12 @@ describe.each(MODES)("direct call, $name", (mode) => {
       why: /is not a contract this server may call directly/,
     },
     {
+      what: "any target, on a server with an empty list",
+      call: CALL,
+      targets: [],
+      why: /is not a contract this server may call directly/,
+    },
+    {
       what: "the controller, listed or not",
       call: { ...CALL, to: CONTROLLER.toLowerCase() as Address },
       targets: [TARGET, CONTROLLER],
@@ -217,6 +223,14 @@ describe.each(MODES)("direct call, $name", (mode) => {
       what: "with an error of the contract's own",
       data: `0x1a2b3c4d${"ef".repeat(32)}`,
       reason: "error 0x1a2b3c4d",
+    },
+    {
+      what: "with a long reason, with lines of its own",
+      data: encodeErrorResult({
+        abi: parseAbi(["error Error(string)"]),
+        args: [`first\nsecond\u001b[31m\u2028\u202e${"x".repeat(500)}`],
+      }),
+      reason: `first second [31m  ${"x".repeat(100 - 19)}`,
     },
     { what: "with empty data", data: "0x", reason: "no reason given" },
     { what: "with no data at all", data: undefined, reason: "no reason given" },

@@ -17,6 +17,7 @@ import {
 import { type CreateCompanyDeps, createCompany } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { feeAtomicFor, insertQuote } from "../../src/formation/payment";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
 import {
   type CompanyStatus,
@@ -116,6 +117,7 @@ function createDeps(): CreateCompanyDeps {
     parties,
     requests,
     pin: FORMATION_PIN,
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 3,
     dailyCeiling: 10,

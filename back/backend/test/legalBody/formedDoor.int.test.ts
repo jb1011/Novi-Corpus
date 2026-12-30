@@ -425,6 +425,7 @@ function deploy(): Deployment {
         parties,
         requests,
         pin,
+        guardianFacts: guardianFactsOf(db),
         ...formationLimits,
         maxTotal: 10,
         world,

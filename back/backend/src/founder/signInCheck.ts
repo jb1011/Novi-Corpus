@@ -66,17 +66,18 @@ function providerChanged(named: Named, reasons: readonly (Mismatch | LoginReason
  * Refuses, by our own rows, a wallet no account may be opened for: one kept for a founder's company,
  * an address of a recovery kit (only whoever holds that kit hears so), and the first wallet of a
  * sign-in whose account was closed, which would else open a second one. While an account holds it,
- * the first and the last sign in like any other. One retired from its account is left to the
- * sign-in door, which has its own answer.
+ * a wallet signs in like any other. One retired from its account is left to the sign-in door, which
+ * has its own answer. Every wallet that signs in passes here, before anything counts how often: each
+ * look is one row found by index, and an address is asked for no other role (`addressRoles.ts`).
  */
 function refuseByOurRows(deps: FounderDeps, address: Address): void {
-  const held = deps.accounts.findByCurrentWallet(address) !== undefined;
-  const role = deps.roles.roleOf(address);
-  if (role === "owner_wallet" || (!held && deps.reserved.find(address) !== undefined))
+  if (deps.accounts.findByCurrentWallet(address) !== undefined) return;
+  if (deps.reserved.find(address) !== undefined)
     throw refusal("owner_wallet_does_not_sign_in", 403);
-  if (role === "kit_address") throw refusal("kit_address_does_not_sign_in", 403);
+  if (deps.accounts.isRetired(address)) return;
+  if (deps.kits.holds(address)) throw refusal("kit_address_does_not_sign_in", 403);
   const own = deps.signIns.findByWallet(address);
-  if (!held && own !== undefined && !deps.accounts.isRetired(address))
+  if (own !== undefined)
     throw providerChanged({ subOrganizationId: own.subOrganizationId as string }, [
       "account_closed",
     ]);

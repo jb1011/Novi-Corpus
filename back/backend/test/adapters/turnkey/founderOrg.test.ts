@@ -396,6 +396,20 @@ describe("the creation", () => {
       expect((await failureOf(create(createdWith(() => {}, org)))).message).toContain("passkey");
   });
 
+  test("a passkey's id that reads back in another spelling of base64 is the passkey that was sent", async () => {
+    const id = Buffer.from([0xfb, 0xef, 0xff, 0x01]).toString("base64url");
+    const attestation = { ...PASSKEY.attestation, credentialId: id };
+    const make = (spelled: string) =>
+      createFounderOrganization(
+        createdWith(() => {}, cleanOrg("made", { credentialId: spelled })),
+        { name: LABEL, passkey: { ...PASSKEY, attestation }, keySlots: 5 },
+      );
+    expect(id).toBe("--__AQ");
+    for (const spelled of [id, "++//AQ==", "++//AQ", "--__AQ=="])
+      expect((await make(spelled)).credentialIds, spelled).toEqual([id]);
+    expect((await failureOf(make("++//AA=="))).message).toContain("passkey");
+  });
+
   test("throws when the new wallet is already marked exported or imported", async () => {
     for (const mark of ["exported", "imported"] as const) {
       const org = cleanOrg("made");
@@ -496,6 +510,25 @@ describe("the creation", () => {
       );
       expect(failure, status).not.toBeInstanceOf(FounderOrgRefusedError);
       expect(failure.message, status).toContain(status);
+    }
+  });
+
+  test("a status that has not the form of one is not repeated: an error's own words reach a log line", async () => {
+    for (const status of [
+      "no wallet for 0xabc",
+      "ACTIVITY_STATUS_FAILED for 0xabc",
+      `ACTIVITY_STATUS_${"X".repeat(200)}`,
+      "",
+      undefined,
+      { text: "0xabc" },
+    ]) {
+      const failure = await failureOf(
+        create(
+          answering(async () => ({ activity: { status } }) as Answer<"createSubOrganization">),
+        ),
+      );
+      expect(failure).toBeInstanceOf(FounderOrgError);
+      expect(failure.message).toBe("Turnkey has not finished making the account: another status");
     }
   });
 
@@ -901,6 +934,20 @@ describe("finding an account", () => {
     await failureOf(findFounderOrganizations(mixed, PARENT, { credentialId: "credential-1" }));
   });
 
+  test("the account that holds the passkey under another spelling of its id is the one that was asked for", async () => {
+    const id = "--__AQ";
+    const one = cleanOrg("one", { credentialId: "++//AQ==" });
+    const { client } = fakeTurnkey({ one }, { found: ["one"] });
+    const found = await findFounderOrganizations(client, PARENT, { credentialId: id });
+    expect(found.map((org) => org.credentialIds)).toEqual([[id]]);
+    // Text that is no base64 stays as it is: it counts for a passkey, and is none of ours.
+    one.users[0]!.authenticators.push(passkeyOf("not base64!"));
+    expect((await readFounderOrganization(client, "one"))?.credentialIds).toEqual([
+      id,
+      "not base64!",
+    ]);
+  });
+
   test("an organization the filter names and Turnkey does not hold throws", async () => {
     const { client } = fakeTurnkey({}, { found: ["gone"] });
     await failureOf(findFounderOrganizations(client, PARENT, { credentialId: "credential-1" }));
@@ -1207,20 +1254,24 @@ describe("the client", () => {
   });
 
   test("an error of the SDK is never taken for one of ours, whose text may be shown", async () => {
-    const ours = [
-      founderLoginState(fakeTurnkey({ one: { ...cleanOrg("one"), users: [] } }).client, {
-        subOrganizationId: "one",
-        userId: "one-user",
-      }),
-      findFounderOrganizations(fakeTurnkey({}, { found: ["gone"] }).client, PARENT, {
-        credentialId: "credential-1",
-      }),
-      readFounderOrganization(
-        fakeTurnkey({ one: { ...cleanOrg("one"), wallets: [] } }).client,
-        "one",
-      ),
+    // Each starts at its turn: one that is not waited for yet would fail with nobody to hear it.
+    const ours: (() => Promise<unknown>)[] = [
+      () =>
+        founderLoginState(fakeTurnkey({ one: { ...cleanOrg("one"), users: [] } }).client, {
+          subOrganizationId: "one",
+          userId: "one-user",
+        }),
+      () =>
+        findFounderOrganizations(fakeTurnkey({}, { found: ["gone"] }).client, PARENT, {
+          credentialId: "credential-1",
+        }),
+      () =>
+        readFounderOrganization(
+          fakeTurnkey({ one: { ...cleanOrg("one"), wallets: [] } }).client,
+          "one",
+        ),
     ];
-    for (const work of ours) expect(await failureOf(work)).toBeInstanceOf(FounderOrgError);
+    for (const work of ours) expect(await failureOf(work())).toBeInstanceOf(FounderOrgError);
 
     // The settings refuse a key of this form at start. The SDK would write it whole in its error.
     const malformed = `0x${"5e".repeat(32)}`;

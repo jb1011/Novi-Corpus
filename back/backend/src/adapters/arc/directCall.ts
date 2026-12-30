@@ -19,7 +19,8 @@ import { revertData } from "./relay";
  * composition gives the adapter, and the checks that hold a call to it are here: pure, so they run
  * before anything is read, and again on what is about to be signed.
  *
- * No refusal and no revert repeats the call's data. It can name addresses that belong in no log.
+ * No refusal of ours repeats the call's data, and nor do the errors a revert becomes here: it can
+ * name addresses that belong in no log. A revert's reason is the contract's own text, cut short.
  */
 export interface DirectCall {
   to: Address;
@@ -44,7 +45,8 @@ export interface PreparedDirectCall {
 
 /**
  * The simulation reverted: the contract refuses this call, whoever pays for it. `reason` is what
- * the revert said, in one short text. viem's own error is NOT carried as a cause: its message
+ * the revert said, {@link MAX_REASON} characters of it at most and all on one line: the contract
+ * wrote it, and it goes into our log lines. viem's own error is NOT carried as a cause: its message
  * spells out the call's data.
  */
 export class DirectCallRevertedError extends Error {
@@ -128,12 +130,18 @@ export function directCallError(err: unknown, label: string): unknown {
   return new DirectCallRevertedError(label, shortReason(revertData(err)));
 }
 
-/** The text of a `require`, a panic's code, or the selector of an error we do not know. */
+/** The most of a revert's reason that is kept. */
+const MAX_REASON = 100;
+
+/** The text of a `require`, a panic's code, or the selector of an error we do not know: cut to
+ *  {@link MAX_REASON}, with a space for every character that is not one to read (a control
+ *  character, a line's end, half of a pair). */
 function shortReason(data: Hex | undefined): string {
   if (data === undefined) return "no reason given";
   try {
     const { errorName, args } = decodeErrorResult({ data });
-    return errorName === "Error" ? String(args[0]) : `${errorName}(${args.join(", ")})`;
+    const said = errorName === "Error" ? String(args[0]) : `${errorName}(${args.join(", ")})`;
+    return said.slice(0, MAX_REASON).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
   } catch {
     return `error ${slice(data, 0, 4)}`;
   }

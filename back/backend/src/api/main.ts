@@ -1128,8 +1128,10 @@ async function main() {
         payment: formationPayment,
         // The door checks: the formed create, its edit of the names and the settle gate on them.
         screening,
-        // GUARDIAN_ACCOUNTS: the formed door binds an account to each company it creates.
+        // GUARDIAN_ACCOUNTS: the formed door binds an account to each company it creates. With the
+        // setting off again, it makes none for a founder who signs in with Face ID.
         ...(accountGate ? { guardianAccounts: { founder, offered: accountGate.offered } } : {}),
+        guardianFacts: guardianFactsOf(db),
       }
     : undefined;
 

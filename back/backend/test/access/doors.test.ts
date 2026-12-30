@@ -28,6 +28,7 @@ import {
   updateCompanyParty,
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentitySessionDeps } from "../../src/identity/sessions";
 import type { IdentityDeps } from "../../src/identity/state";
 import {
@@ -195,6 +196,7 @@ function formedDeps(
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(s.db),
     legalBodyEnvironment: "production",
     legalTexts: legalTextsWithStatus({ agreement: "approved" }),
     sandboxSyntheticPii: false,

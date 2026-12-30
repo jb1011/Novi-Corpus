@@ -17,6 +17,7 @@ import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { agreementDocNames } from "../../src/legalBody/agreement";
 import type { LegalBodyOrderDeps, LegalBodyOrderView } from "../../src/legalBody/orders";
@@ -192,6 +193,7 @@ function makeApp(opts: { legalBodyOrders?: LegalBodyOrderDeps; charging?: boolea
             parties,
             requests,
             pin,
+            guardianFacts: guardianFactsOf(db),
             sandboxSyntheticPii: false,
             maxPerTenant: 3,
             dailyCeiling: 10,

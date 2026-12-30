@@ -45,6 +45,8 @@ export interface RecoveryKitRepository {
   replacedAt(accountId: AccountId, at: number): boolean;
   /** How many kits the account has kept since `sinceMs`, that moment left out. */
   countKeptSince(accountId: AccountId, sinceMs: number): number;
+  /** Whether the address is one of a kit, of any account, one that was replaced included. */
+  holds(address: string): boolean;
   /** The first address of the kit that no guardian account that counts names. */
   firstFree(kitId: string): KitAddress | undefined;
   /** How many addresses of the kit a guardian account that counts names. */
@@ -97,6 +99,9 @@ export class SqliteRecoveryKitRepository implements RecoveryKitRepository {
       countKept: db
         .prepare("SELECT count(*) FROM recovery_kits WHERE account_id = ? AND kept_at > ?")
         .pluck(),
+      holds: db.prepare(
+        "SELECT 1 FROM recovery_kit_addresses WHERE lower(address) = lower(?) LIMIT 1",
+      ),
       firstFree: db.prepare(
         `SELECT a.kit_index, a.address FROM recovery_kit_addresses a
           WHERE a.kit_id = ? AND NOT EXISTS (${NAMED})
@@ -140,6 +145,10 @@ export class SqliteRecoveryKitRepository implements RecoveryKitRepository {
 
   countKeptSince(accountId: AccountId, sinceMs: number): number {
     return this.stmts.countKept.get(accountId, sinceMs) as number;
+  }
+
+  holds(address: string): boolean {
+    return this.stmts.holds.get(address) !== undefined;
   }
 
   firstFree(kitId: string): KitAddress | undefined {

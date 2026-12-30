@@ -19,6 +19,9 @@ import { hasTables, refuse } from "./operator";
  * one sentence, on a database the API of this build has not migrated yet.
  */
 
+/** What makes the tables a command does not find: the operator's commands never migrate. */
+export const START_ONCE = "start the API of this build once, then run this again";
+
 /** The accounts' own tables, which `migrate` makes together. */
 const ACCOUNTS_OWN_TABLES = ["accounts", "account_wallets", "auth_sessions"] as const;
 
@@ -29,9 +32,7 @@ const ACCOUNTS_OWN_TABLES = ["accounts", "account_wallets", "auth_sessions"] as 
  */
 export function accountRepositoryOf(db: Database.Database): SqliteAccountRepository {
   if (!hasTables(db, ACCOUNTS_OWN_TABLES))
-    refuse(
-      "the accounts tables are not here yet: start the API of this build once, then run this again",
-    );
+    refuse(`the accounts tables are not here yet: ${START_ONCE}`);
   return new SqliteAccountRepository(db);
 }
 

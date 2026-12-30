@@ -361,6 +361,8 @@ function isThenable(x: unknown): boolean {
  * is pending; after it is mined, `nonce too low`.
  */
 const ALREADY_HAS_BYTES = /already known|already imported|nonce too low/i;
+/** The part of it that speaks of these very bytes. */
+const HOLDS_BYTES = /already known|already imported/i;
 
 /** How far down a cause chain to look for the node's words. Cause chains can be cyclic. */
 const MAX_CAUSE_HOPS = 8;
@@ -372,10 +374,22 @@ const MAX_CAUSE_HOPS = 8;
  * down the cause chain.
  */
 export function nodeAlreadyHasBytes(err: unknown): boolean {
+  return nodeSays(err, ALREADY_HAS_BYTES);
+}
+
+/**
+ * Did the node refuse a send because it already has these very bytes? A spent nonce is not that:
+ * the first time bytes are sent, it is another transaction that took it. Read as above.
+ */
+export function nodeHoldsBytes(err: unknown): boolean {
+  return nodeSays(err, HOLDS_BYTES);
+}
+
+function nodeSays(err: unknown, words: RegExp): boolean {
   for (let e: unknown = err, hops = 0; e instanceof Error && hops < MAX_CAUSE_HOPS; hops++) {
     const { details, shortMessage } = e as { details?: unknown; shortMessage?: unknown };
     for (const text of [details, shortMessage, e.message])
-      if (typeof text === "string" && ALREADY_HAS_BYTES.test(text)) return true;
+      if (typeof text === "string" && words.test(text)) return true;
     e = (e as { cause?: unknown }).cause;
   }
   return false;

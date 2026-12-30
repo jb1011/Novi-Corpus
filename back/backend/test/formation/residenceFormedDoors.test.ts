@@ -40,6 +40,7 @@ import {
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { FORMATION_PRODUCT } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -151,6 +152,7 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "sandbox" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "sandbox",
     legalTexts: CHARTER_LEGAL_TEXTS,
     guardianScope: { residences, onSandbox: false },

@@ -3915,10 +3915,11 @@ const GUARDIAN_ACCOUNT_OWNER_REFUSED = `(NEW.owner_kind = 'owner_wallet'
  *    gives its address (owner, kit address, salt), is bound to a company of its account once, and
  *    is `created` once the chain shows it. `code_seen_at` is when code was first read at its address,
  *    whatever it was: from then on nothing gives its wallet and its kit address to another company.
- *    `next_check_at` and `checks` are the schedule of whoever looks. A row COUNTS while it is in use (`out_of_use_at` null) or `created`: one that counts
- *    holds its kit address, and its owner where that is an `owner_wallet`, so a planned row that is
- *    put away frees both and one on chain never does. A company has one row in use, and an account
- *    one that no company has yet. An `owner_wallet` is one kept for the row's account; a
+ *    `next_check_at` and `checks` are the schedule of whoever looks. A row COUNTS while it is in
+ *    use (`out_of_use_at` null) or `created`: one that counts holds its kit address, and its owner
+ *    where that is an `owner_wallet`, so a planned row that is put away frees both and one on chain
+ *    never does. A company has one row in use, and an account one that no company has yet. An
+ *    `owner_wallet` is one kept for the row's account; a
  *    `sign_in_wallet` is a wallet the account holds or held, neither one kept for a founder nor the
  *    one that signs in with Face ID. That is asked when the row is written and again when a company
  *    takes it, for a wallet may have become one of Face ID between the two. A company that had that

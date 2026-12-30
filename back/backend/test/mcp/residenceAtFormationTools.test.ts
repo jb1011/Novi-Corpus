@@ -28,6 +28,7 @@ import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { FORMATION_PRODUCT, insertQuote } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
@@ -125,6 +126,7 @@ function buildTestApp({ charging = false }: { charging?: boolean } = {}) {
     parties,
     requests,
     pin,
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production" as const,
     sandboxSyntheticPii: false,
     maxPerTenant: 3,

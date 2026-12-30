@@ -30,6 +30,7 @@ import {
 } from "../../src/formation/company";
 import { formedCapReached } from "../../src/formation/formedDoor";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -114,6 +115,7 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "sandbox" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "sandbox",
     legalTexts: APPROVED,
     sandboxSyntheticPii: false,

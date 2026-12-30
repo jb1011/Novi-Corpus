@@ -11,8 +11,8 @@ import {
 } from "../persistence/screeningRepository";
 import { SqliteSessionStore } from "../persistence/sessionStore";
 import { screeningReadOf } from "../screening/wiring";
-import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
-import { osUser, parseReason, print, refuse, withDatabase } from "./operator";
+import { ACCOUNT_ARG_HELP, START_ONCE, accountRepositoryOf, resolveAccountArg } from "./accountArg";
+import { hasTables, osUser, parseReason, print, refuse, withDatabase } from "./operator";
 
 /**
  * THE OPERATOR'S COMMANDS OVER ONE ACCOUNT, named by its id or by a wallet it holds or held
@@ -22,7 +22,8 @@ import { osUser, parseReason, print, refuse, withDatabase } from "./operator";
  *    closed, null while it is open), every wallet it holds or held, oldest first, with its start,
  *    its end and why, how it was proven and its screening, the number of its open sessions, and
  *    how many rows each table that keeps an account id (`ACCOUNT_TABLES`) holds under it, under
- *    the entry's condition, the tables with none left out. A wallet's screening is its state as
+ *    the entry's condition, the tables with none left out. A table this database does not have yet
+ *    is named instead (`tablesNotHere`), with what makes it. A wallet's screening is its state as
  *    this deployment's doors read it (`subjectState`: `clear`, `pending`, `under_review` or
  *    `not_served`), read from the screenings under the account, the kind `wallet` and the
  *    address, on this deployment's environment; `none` when no screening of that wallet under the
@@ -71,12 +72,22 @@ function screeningOf(
 }
 
 /** The rows each `ACCOUNT_TABLES` column holds under the account, in either spelling it keeps,
- *  under the entry's condition; the columns with none left out. */
-function rowsOf(db: Database.Database, accountId: AccountId): Record<string, number> {
+ *  under the entry's condition; the columns with none left out. The commands never migrate, so a
+ *  build that was installed and not started yet finds a database without its newest tables: those
+ *  are skipped and named. */
+function rowsOf(
+  db: Database.Database,
+  accountId: AccountId,
+): { rows: Record<string, number>; tablesNotHere: string[] } {
   const rows: Record<string, number> = {};
+  const tablesNotHere = new Set<string>();
   const lower = accountIdLower(accountId);
   for (const entry of ACCOUNT_TABLES) {
     const { table, column } = entry;
+    if (!hasTables(db, [table])) {
+      tablesNotHere.add(table);
+      continue;
+    }
     const n = db
       .prepare(
         `SELECT count(*) FROM "${table}" WHERE lower("${column}") = ? AND ${accountRowsWhere(entry)}`,
@@ -85,7 +96,7 @@ function rowsOf(db: Database.Database, accountId: AccountId): Record<string, num
       .get(lower) as number;
     if (n > 0) rows[`${table}.${column}`] = n;
   }
-  return rows;
+  return { rows, tablesNotHere: [...tablesNotHere] };
 }
 
 /** What `account:show` prints for the account `value` names. */
@@ -102,6 +113,7 @@ export function showAccount(
     // Unreachable: the resolver answers an account it found.
     if (account === undefined) throw new Error(`account:show: no account ${accountId}`);
     const screening = screeningOf(db, cfg, accountId);
+    const { rows, tablesNotHere } = rowsOf(db, accountId);
     return {
       accountId: account.accountId,
       origin: account.origin,
@@ -119,7 +131,8 @@ export function showAccount(
         accountId,
         Math.floor(Date.now() / 1000),
       ),
-      rows: rowsOf(db, accountId),
+      rows,
+      ...(tablesNotHere.length === 0 ? {} : { tablesNotHere, next: START_ONCE }),
     };
   })();
 }

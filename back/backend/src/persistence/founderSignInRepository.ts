@@ -73,12 +73,14 @@ export interface FounderSignInRepository {
   /** The ready row whose sign-in wallet this is, in any letter case. */
   findByWallet(wallet: string): FounderSignIn | undefined;
   findBySubOrganization(subOrganizationId: string): FounderSignIn | undefined;
-  /** A noted row stops holding its invitation. False when it does not hold it. */
-  release(credentialId: string, at: number): boolean;
+  /** A noted row whose last creation left at `sentAt`, null for none, stops holding its invitation.
+   *  False when another left since, and when it does not hold it. */
+  release(credentialId: string, at: number, sentAt: number | null): boolean;
   /** A released row holds its invitation again. Throws when another row holds it. */
   takeBack(credentialId: string): boolean;
   /** Keeps when a request to make the account leaves. `before` is the last one as the caller read
-   *  it, null for none. False when another left since, and for a row that is not noted. */
+   *  it, null for none. False when another left since, and for a row that is not noted or was
+   *  released: its invitation may be another passkey's by now. */
   creationSent(credentialId: string, at: number, before: number | null): boolean;
   /** Deletes a noted row whose last creation left at `sentAt`, null for none. False when another
    *  left since, and for any other row. */
@@ -163,7 +165,8 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
       bySubOrganization: db.prepare("SELECT * FROM founder_sign_ins WHERE sub_organization_id = ?"),
       release: db.prepare(
         `UPDATE founder_sign_ins SET released_at = ?
-          WHERE credential_id = ? AND state = 'noted' AND released_at IS NULL`,
+          WHERE credential_id = ? AND state = 'noted' AND released_at IS NULL
+            AND creation_sent_at IS ?`,
       ),
       takeBack: db.prepare(
         `UPDATE founder_sign_ins SET released_at = NULL
@@ -171,7 +174,8 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
       ),
       creationSent: db.prepare(
         `UPDATE founder_sign_ins SET creation_sent_at = ?
-          WHERE credential_id = ? AND state = 'noted' AND creation_sent_at IS ?`,
+          WHERE credential_id = ? AND state = 'noted' AND creation_sent_at IS ?
+            AND released_at IS NULL`,
       ),
       forget: db.prepare(
         `DELETE FROM founder_sign_ins
@@ -230,8 +234,8 @@ export class SqliteFounderSignInRepository implements FounderSignInRepository {
     return this.one(this.stmts.bySubOrganization.get(subOrganizationId));
   }
 
-  release(credentialId: string, at: number): boolean {
-    return this.stmts.release.run(at, credentialId).changes === 1;
+  release(credentialId: string, at: number, sentAt: number | null): boolean {
+    return this.stmts.release.run(at, credentialId, sentAt).changes === 1;
   }
 
   takeBack(credentialId: string): boolean {

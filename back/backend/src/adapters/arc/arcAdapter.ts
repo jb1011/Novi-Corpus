@@ -561,7 +561,8 @@ export class ArcAdapter {
    * Everything the direct call's transaction needs except its nonce, with the caller's `gas`,
    * fetched with NO LOCK held. As in {prepareRelayedCall}, whatever gas or nonce the preparation
    * came back with counts for nothing: `request.gas` is always `gas`, and the nonce is picked by
-   * {signDirectCall}.
+   * {signDirectCall}. A failure is rethrown untouched, and viem's message then spells out the
+   * call's data, so a caller logs its `shortMessage` at most.
    */
   async prepareDirectCall(call: DirectCall, gas: bigint): Promise<PreparedDirectCall> {
     const account = this.directCallSender(call);
@@ -591,7 +592,9 @@ export class ArcAdapter {
   }
 
   /** Put a signed direct call on the wire: the same send as {sendRawRelayedCall}, with NO lock of
-   *  its own and the same word on bytes the node already has. */
+   *  its own and the same word on bytes the node already has. A failure is rethrown untouched, and
+   *  viem's message then spells out the signed bytes, the call's data among them, so a caller logs
+   *  its `shortMessage` at most. */
   async sendRawDirectCall(rawTx: Hex): Promise<Hex> {
     return this.sendRawPlatformTx(rawTx);
   }
@@ -1072,11 +1075,15 @@ export class ArcAdapter {
    *
    * Any nonce already in `request` is replaced: the only nonce that counts is the one picked here,
    * inside the lock. `operation` names the caller in the refusal.
+   *
+   * What is signed is a copy taken before anything else, so a change made to the caller's object
+   * while the nonce is read never reaches the signature.
    */
   private async signPlatformTx(
     request: PreparedPlatformTx,
     operation: string,
   ): Promise<{ rawTx: Hex; txHash: Hex; nonce: number }> {
+    const given = { ...request };
     const account = this.d.managerWallet.account;
     if (!account)
       throw new Error(
@@ -1093,7 +1100,7 @@ export class ArcAdapter {
     // registrar's rule, verbatim).
     if (!Number.isInteger(nonce))
       throw new Error(`${operation}: no usable nonce for this transfer (got ${nonce})`);
-    const numbered = { ...request, nonce };
+    const numbered = { ...given, nonce };
     // Signed by the ACCOUNT, not through the wallet action, which would ask the node for the chain
     // id first — one more call inside the caller's lock, for a value the request already carries.
     // See `localSend.ts`, which does the same for every other send from a local key.

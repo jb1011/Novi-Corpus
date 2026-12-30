@@ -21,6 +21,7 @@ import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { createCompany } from "../../src/formation/company";
 import { PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -148,6 +149,7 @@ function makeApp(
     world: formation?.world,
     identity: formation?.identity,
     legalTexts: formation?.legalTexts,
+    guardianFacts: guardianFactsOf(db),
   };
   const runner = new OnboardingRunner({
     repo,

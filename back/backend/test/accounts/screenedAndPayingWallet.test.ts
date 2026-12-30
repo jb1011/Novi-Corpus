@@ -47,6 +47,7 @@ import {
   quoteOf,
 } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import {
   CUSTOMER_COMPANY_PLACEHOLDER,
   createCustomerCompany,
@@ -319,6 +320,7 @@ function createDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production",
     legalTexts: legalTextsWithStatus({ agreement: "approved" }),
     sandboxSyntheticPii: false,

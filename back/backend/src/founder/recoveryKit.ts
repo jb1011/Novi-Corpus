@@ -266,7 +266,7 @@ export async function keepKit(
   const look = (): RecoveryKit | undefined => {
     const current = deps.kits.current(accountId);
     if (current?.addressesHash === addressesHash) return current;
-    const taken = addresses.filter((address) => deps.roles.roleOf(address) !== null).length;
+    const taken = deps.roles.countTaken(addresses);
     if (taken > 0) {
       opsLog("recovery_kit_not_accepted", { level: "warn", taken });
       throw refusal("kit_not_accepted", 409);

@@ -17,6 +17,7 @@ import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { CreateCompanyDeps } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -113,6 +114,7 @@ function makeApp(opts: { formation?: boolean } = {}) {
     parties,
     requests,
     pin,
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production",
     sandboxSyntheticPii: false,
     maxPerTenant: 10,

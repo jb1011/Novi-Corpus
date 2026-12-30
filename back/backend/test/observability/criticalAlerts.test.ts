@@ -547,6 +547,23 @@ describe("the audit's round", () => {
     }
   });
 
+  test("a company's guardian account in trouble: each account is its own alert inside the hour, and its id stays in the journal; what stops them all is one", async () => {
+    const id = (n: string) => `ga_${n.repeat(32)}`;
+    const line = { level: "error", severity: "CRITICAL" };
+    const alerts = build();
+    for (const guardianAccountId of [id("a"), id("b"), id("b")])
+      alerts.tap("guardian_account_not_as_planned", { ...line, code: "owners", guardianAccountId });
+    for (const waitingAccountId of [id("a"), id("b"), id("c")])
+      alerts.tap("guardian_account_creates_capped", { ...line, kind: "all", waitingAccountId });
+    await alerts.idle();
+    expect(posts.map((p) => [p.body.rule, p.body.detail])).toEqual([
+      ["guardian_account_not_as_planned", { code: "owners" }],
+      ["guardian_account_not_as_planned", { code: "owners" }],
+      ["guardian_account_creates_capped", { kind: "all" }],
+    ]);
+    expect(JSON.stringify(posts)).not.toMatch(/AccountId|ga_/);
+  });
+
   test("the organization a stranger names, and one that was just made wrong, are one alert an hour whatever their ids", async () => {
     const alerts = build();
     for (let i = 0; i < MAX_QUEUE + 10; i += 1) {
