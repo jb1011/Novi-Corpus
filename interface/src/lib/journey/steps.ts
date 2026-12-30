@@ -134,8 +134,10 @@ export const charterIsRead = (state: JourneyState): boolean =>
 export const declarationIsRead = (state: JourneyState): boolean =>
   state.declarationReadOf !== null && state.declarationReadOf === declarationKey(state);
 
-/** "Later" is offered where something can still be done with no account. */
-export const mayWaitToSave = (state: JourneyState): boolean => state.way === "agentFirst";
+/** "Later" is offered where something can still be done with no account: not on a company that is
+ *  there already, whose next question needs one. */
+export const mayWaitToSave = (state: JourneyState): boolean =>
+  state.way === "agentFirst" && !ownsCompany(state);
 
 /** Whether what a screen asks for is given. */
 export function isDone(state: JourneyState, screen: Screen): boolean {
@@ -151,7 +153,8 @@ export function isDone(state: JourneyState, screen: Screen): boolean {
     case "may":
       return permissionsProblem(state.permissions) === null;
     case "save":
-      return state.account !== null || (state.saveLater && mayWaitToSave(state));
+      // Said before the company was chosen, "Later" stands: the company's question asks again.
+      return state.account !== null || (state.saveLater && state.way === "agentFirst");
     case "hasCompany":
       // What shows that a company is theirs is sent to us, so it needs the account.
       return state.companyKind === "new" || (ownsCompany(state) && state.account !== null);

@@ -17,6 +17,7 @@ import {
   type WayThrough,
 } from "@/lib/journey/samples";
 import { RETURNS, createSampleServer } from "@/lib/journey/sampleServer";
+import { sampleWalk } from "@/lib/journey/sampleWalk";
 import { draftOf } from "@/lib/journey/server";
 import {
   CHECKS,
@@ -246,6 +247,18 @@ describe("a founder who has been here before", () => {
   test("one more company can be one they have, checked by us like the first", () => {
     const own = applyEvent(startOf("moreCompany"), { type: "companyKind", value: "existing" });
     expect(screensOf(own)).toEqual(["name", "does", "may", "hasCompany", "ownCompany", "built", "review", "ourCheck", "checkout", "receipt", "connect", "sign", "live"]);
+  });
+
+  test("one more company is filed under its own name, by a jump and by the fill button", async () => {
+    const own = `${SAMPLE.secondCompanyNames[0]} DAO LLC`;
+    expect(at("moreCompany", "live").filedName).toBe(own);
+    let state = startOf("moreCompany");
+    for (let i = 0; i < 24 && state.screen !== "live"; i++) {
+      const { server, controls, approver } = createSampleServer(state, { wait: async () => {} });
+      for await (const event of sampleWalk(state, server, controls, approver)) state = advance(state, event);
+      if (isDone(state, state.screen)) state = goNext(state);
+    }
+    expect([state.screen, state.agentName, state.filedName]).toEqual(["live", SAMPLE.secondAgent.name, own]);
   });
 
   test("one more agent has two steps, and joins the agents that are there", () => {

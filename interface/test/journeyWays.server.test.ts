@@ -98,6 +98,7 @@ describe("the agent comes later", () => {
   test("the account cannot wait", () => {
     expect(offers(asked("first", "save", { account: null }), SAVE.later)).toBe(true);
     expect(offers(asked("agentLater", "save", { account: null }), SAVE.later)).toBe(false);
+    expect(offers(asked("own", "save", { account: null }), SAVE.later)).toBe(false);
   });
 
   test("the review says what the Charter leaves open", () => {

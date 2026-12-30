@@ -621,6 +621,9 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-go[data-locked="true"]::before {
   transform: translateX(-101%);
 }
+.journey .j-go > svg {
+  flex: none;
+}
 .journey .j-lock-bow {
   transform-origin: 16px 11px;
 }
@@ -633,6 +636,10 @@ html[data-theme="dark"] .journey .j-brand img {
   font-size: 15px;
   line-height: 1.4;
   color: var(--muted);
+}
+/* Empty, it takes no room, and stays in the page to be heard when it changes. */
+.journey .j-reason:empty {
+  position: absolute;
 }
 .journey .j-reason span {
   display: inline-block;
@@ -4067,6 +4074,14 @@ html[data-theme="dark"] .journey .j-brand img {
   .journey .j-back-in :is(.j-signin, .j-mine) {
     margin-top: 0;
   }
+  /* The other ways in belong to the sign-in: they stay over the card. */
+  .journey .j-back-in .j-arrive-doors {
+    order: 0;
+  }
+  .journey .j-next ol {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
   .journey .j-mine article {
     grid-template-columns: minmax(0, 1fr);
     padding: 20px;
@@ -4080,6 +4095,9 @@ html[data-theme="dark"] .journey .j-brand img {
     display: grid;
     grid-template-columns: 26px minmax(0, 1fr);
     gap: 16px;
+  }
+  .journey .j-track li:not(:last-child) {
+    min-height: 54px;
   }
   .journey .j-track-line {
     flex-direction: column;
@@ -4196,11 +4214,6 @@ html[data-theme="dark"] .journey .j-brand img {
   .journey .j-receipt dl > div {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
-  }
-  /* Empty, it takes no room, and stays in the page to be heard when it changes. */
-  .journey .j-reason:empty {
-    min-height: 0;
-    margin-bottom: -12px;
   }
   .journey .j-reason {
     order: -1;
@@ -4610,6 +4623,13 @@ html[data-theme="dark"] .journey .j-brand img {
   }
   .journey .j-sheet[open]::backdrop {
     animation: j-fade 200ms ease-out;
+  }
+
+  /* What leaves is a copy, new to the page: it only fades, and plays none of its entrances again. */
+  .journey .j-gone *,
+  .journey .j-gone ::before,
+  .journey .j-gone ::after {
+    animation: none !important;
   }
 
   /* Nothing moves on the review, the payment and the signature, whatever the rules above say. A

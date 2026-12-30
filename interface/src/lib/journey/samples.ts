@@ -192,13 +192,14 @@ export const SAMPLE_COMPANY: FounderCompany = {
   agents: [SAMPLE.agentName],
 };
 
-const FILED: JourneyEvent = {
+/** Wyoming files the first of the founder's names. */
+const filed = ({ companyNames: [first] }: JourneyState): JourneyEvent => ({
   type: "filing",
   stage: "filed",
-  name: SAMPLE_COMPANY.name,
+  name: first.trim() === "" ? SAMPLE_COMPANY.name : filedNameOf(first),
   number: SAMPLE.filingNumber,
   refusedNames: [],
-};
+});
 const DECLARED: readonly JourneyEvent[] = [
   { type: "charterRead" },
   { type: "declarationRead" },
@@ -214,11 +215,11 @@ const AGAIN: Partial<Record<Screen, readonly JourneyEvent[]>> = {
 
 /** The answers a screen takes from the founder alone, with no server in between. On the wait, what
  *  the agent and Wyoming do as well. */
-export function sampleAnswer(screen: Screen, state?: JourneyState): readonly JourneyEvent[] {
+export function sampleAnswer(screen: Screen, state: JourneyState): readonly JourneyEvent[] {
   if (screen === "wait")
-    return state?.way === "companyFirst" ? [FILED] : [...ANSWERS.connect!, FILED];
-  if (screen === "review" && state && ownsCompany(state)) return DECLARED;
-  return (state?.known ? AGAIN[screen] : undefined) ?? ANSWERS[screen] ?? [];
+    return state.way === "companyFirst" ? [filed(state)] : [...ANSWERS.connect!, filed(state)];
+  if (screen === "review" && ownsCompany(state)) return DECLARED;
+  return (state.known ? AGAIN[screen] : undefined) ?? ANSWERS[screen] ?? [];
 }
 
 /** The five ways through that the preview opens. */

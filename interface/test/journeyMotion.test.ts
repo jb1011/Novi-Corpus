@@ -69,6 +69,10 @@ describe("the movement in journey.css", () => {
     expect(still).not.toMatch(/animation(-name)?: none/);
   });
 
+  test("the copy of a question that leaves plays none of its entrances again", () => {
+    expect(moving).toMatch(/\.journey \.j-gone \*,[^{]*\{\s*animation: none !important;/);
+  });
+
   test("the same limit holds for what the code moves itself", () => {
     for (const time of Object.values(MOTION)) expect(time).toBeLessThanOrEqual(400);
     // The seal closes, then the card goes to the map: one moment, within its second.

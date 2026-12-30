@@ -40,7 +40,7 @@ export async function* sampleWalk(
       return;
     }
     case "ownCompany":
-      for (const answer of sampleAnswer(screen)) {
+      for (const answer of sampleAnswer(screen, state)) {
         if (answer.type === "proof") await server.keepProof(new Blob());
         yield answer;
       }
@@ -102,7 +102,7 @@ export async function* sampleWalk(
       }
       // The sample founder prefers not to give a number.
       if (state.taxNumber === "asked") yield { type: "taxNumber", value: "declined" };
-      for (const answer of sampleAnswer(screen)) yield answer;
+      for (const answer of sampleAnswer(screen, state)) yield answer;
       return;
     case "checkout": {
       const { checkout } = await server.openCheckout("card");
@@ -134,6 +134,6 @@ export async function* sampleWalk(
       return;
     }
     default:
-      for (const answer of sampleAnswer(screen)) yield answer;
+      for (const answer of sampleAnswer(screen, state)) yield answer;
   }
 }
