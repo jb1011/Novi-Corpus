@@ -128,7 +128,7 @@ const BODY_STATUSES = ["active", "winding_down", "dissolved"] as const;
 
 /** The name of the `status()` value a body reports. A value outside the contract's enum throws: it
  *  is not a state this code knows. */
-function bodyStatusName(body: Address, value: number): (typeof BODY_STATUSES)[number] {
+export function bodyStatusName(body: Address, value: number): (typeof BODY_STATUSES)[number] {
   const status = BODY_STATUSES[value];
   if (status === undefined)
     throw new Error(
@@ -508,11 +508,11 @@ const SNAPSHOT_MAX_BODIES_PER_AGENT = 4;
 const SNAPSHOT_MAX_BODIES = 100;
 /** Through Multicall3, the most sub-call data, in bytes, one `aggregate3` carries (viem's
  *  `batchSize`): beyond it, viem starts another `eth_call`, at the same block. */
-const SNAPSHOT_MULTICALL_BATCH_BYTES = 4096;
+export const SNAPSHOT_MULTICALL_BATCH_BYTES = 4096;
 /** Without Multicall3, the most reads in flight at once. A snapshot of 100 agents with one body
  *  each is 700 reads (two per agent, five per body), which a rate-limited node would refuse if they
  *  all went at once. */
-const SNAPSHOT_READS_IN_FLIGHT = 20;
+export const SNAPSHOT_READS_IN_FLIGHT = 20;
 
 /** Refuse a snapshot outside its bounds, before anything is read: 1 to {SNAPSHOT_MAX_AGENTS}
  *  agents, at most {SNAPSHOT_MAX_BODIES_PER_AGENT} bodies per agent and {SNAPSHOT_MAX_BODIES} in
@@ -541,7 +541,7 @@ function checkSnapshotBounds(requests: readonly SnapshotRequest[]): void {
  * failure rejects, and no read starts after it: reads already in flight finish, and their answers
  * are not used.
  */
-async function mapInFlight<T, R>(
+export async function mapInFlight<T, R>(
   items: readonly T[],
   limit: number,
   read: (item: T) => Promise<R>,

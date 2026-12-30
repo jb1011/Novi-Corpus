@@ -332,7 +332,7 @@ function beginningsOf(
 
 /** The class of what was thrown. Of viem's errors the innermost: the outer ones only repeat which
  *  call failed. */
-function classOf(err: unknown): string {
+export function classOf(err: unknown): string {
   if (err instanceof BaseError) {
     const inner = err.walk((e) => !((e as BaseError).cause instanceof BaseError));
     return (inner ?? err).name;
