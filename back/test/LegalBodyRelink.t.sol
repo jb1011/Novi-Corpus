@@ -480,6 +480,40 @@ contract LegalBodyRelinkTest is LegalBodyUpgradeTestBase {
         assertEq(_linked(), body);
     }
 
+    /// The same, one re-link later, so the change completes at a re-link nonce of 1, not 0. The
+    /// new guardian approved a re-link over that nonce before it took over; the completed change
+    /// moves the nonce to 2, so that approval is void. A fresh pair over the nonce now works.
+    function test_relink_signatureFromBeforeAGuardianChangeRefused_afterAnEarlierRelink() public {
+        _point(body);
+        _transfer(newOwner);
+        _relinkBySig(body, newOwnerPk, guardianPk);
+        assertEq(factory.relinkNonce(body), 1);
+        assertEq(_linked(), body);
+
+        _transfer(idOwner);
+        assertEq(_linked(), address(0), "the identity moved again: not linked");
+        _scheduleChange(body, guardianPk, newGuardianPk);
+        vm.warp(_changeAt(body));
+
+        uint256 d = _deadline();
+        bytes32 before = factory.relinkDigest(body, agentId, idOwner, 1, d);
+        bytes memory ownerSig = _sign(ownerPk, before);
+        bytes memory newGuardianSig = _sign(newGuardianPk, before);
+
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), newGuardian);
+        assertEq(factory.relinkNonce(body), 2, "the completed change adds one to the re-link nonce");
+
+        _expectRefused(body, d, ownerSig, newGuardianSig);
+        assertEq(factory.identityOwnerOf(body), newOwner);
+
+        _relinkBySig(body, ownerPk, newGuardianPk);
+        assertEq(factory.identityOwnerOf(body), idOwner);
+        assertEq(factory.relinkNonce(body), 3);
+        assertEq(_linked(), body);
+    }
+
     /// The identity goes from A to B and back to A, re-linked each time: B's by signatures a
     /// stranger sends, A's by A's own call with the guardian's signature.
     function test_relink_awayAndBack() public {
