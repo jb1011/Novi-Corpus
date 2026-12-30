@@ -46,9 +46,14 @@ export const MAX_GRANTS_READ = 20;
 /** The most texts one read gives of each grant, the newest ones. `versionsTotal` says how many
  *  there are. */
 export const MAX_VERSIONS_READ = 10;
+/** The longest text `texts` gives, in bytes. */
+export const MAX_TEXT_BYTES_READ = 8_192;
+/** The most texts of several parts one call of `texts` reads. */
+export const MAX_SEVERAL_PARTS_READ = 20;
 
-/** Why a grant is not in force, as `grantInForce` answers. A paused grant has `ended`. */
-export type NotInForce = "no_grant" | "removed" | "not_started" | "ended";
+/** Why a grant is not in force, as `grantInForce` answers. A paused grant has `ended`. The
+ *  contract's fourth reason, "no grant", is never given for a grant it counts. */
+export type NotInForce = "removed" | "not_started" | "ended";
 
 /** One text of a grant. */
 export interface GrantVersionRead {
@@ -71,10 +76,12 @@ export interface GrantRead {
    *  active: that is `bodyStatus`. */
   inForce: boolean;
   reason: NotInForce | null;
-  /** The last text that has started, even when it has ended or the grant is removed. An index in
-   *  the grant's own list, like `waiting`. */
+  /** The last text whose date has come, even when it has ended or the grant is removed. An index in
+   *  the grant's own list, like `waiting`. The contract does not look at the removal here: on a
+   *  removed grant this can be a text that never applied, the one that waited when the grant was
+   *  removed, once its date has passed. Its `from` is then after `removedAt`. */
   current: number | null;
-  /** The text that has not started. On a removed grant it never will. */
+  /** The text whose date has not come. On a removed grant it will never apply. */
   waiting: number | null;
   versionsTotal: number;
   /** Newest first. */
@@ -109,26 +116,28 @@ export interface RecordRead {
   grants: readonly GrantRead[];
 }
 
-/** A text by its fingerprint. Only a text of one part is read; `parts` says how many a longer one
- *  has. */
+/** A text by its fingerprint. `not_shown`: it is longer than {MAX_TEXT_BYTES_READ}, or this call had
+ *  read {MAX_SEVERAL_PARTS_READ} texts of several parts already. */
 export type TextRead =
   | { status: "read"; bytes: Uint8Array }
-  | { status: "too_long"; parts: number }
+  | { status: "not_shown"; parts: number }
   | { status: "not_published" };
 
-/** The most texts kept in memory: 4 MB at the most. */
+/** The most texts kept in memory, 4 MB at the most, and the most long ones remembered as such. */
 const MAX_TEXTS_KEPT = 500;
 /**
- * The sub-call data of 16 `textOf`, 36 bytes each: the most one request asks. Sixteen texts of the
- * longest part take about 10 million gas to read, under what one transaction may use. A batch of
- * the usual size would hold 113 of them, about 70 million gas, which a node may refuse.
+ * The sub-call data of 16 `textOf`, 36 bytes each: the most one request asks of texts of one part.
+ * Sixteen of the longest take about 10 million gas to read. A batch of the usual size would hold
+ * 113 of them, about 70 million, and Arc's nodes give one call 30 million.
  */
 const TEXTS_BATCH_BYTES = 16 * 36;
+/** The most texts of several parts asked for at once: each can cost a node 15 million gas and
+ *  answer 131,072 bytes. */
+const SEVERAL_PARTS_IN_FLIGHT = 4;
 const ONE_SECOND_MS = 1_000;
 
-/** The reasons of `grantInForce`, by the word the contract gives. */
+/** The reasons of `grantInForce` for a grant the record counts, by the word the contract gives. */
 const REASONS: ReadonlyMap<Hex, NotInForce> = new Map([
-  [stringToHex("no grant", { size: 32 }), "no_grant"],
   [stringToHex("removed", { size: 32 }), "removed"],
   [stringToHex("not started", { size: 32 }), "not_started"],
   [stringToHex("ended", { size: 32 }), "ended"],
@@ -155,8 +164,14 @@ function reasonOf(inForce: boolean, word: Hex): NotInForce | null {
   if (inForce) return null;
   const reason = REASONS.get(word);
   if (reason === undefined)
-    throw new Error("RecordReader: the Treasury Record gives a reason this code does not know");
+    throw new Error("RecordReader: the Treasury Record gives a reason no grant it counts can have");
   return reason;
+}
+
+/** Puts `value` in `memory`, and lets the oldest go when {MAX_TEXTS_KEPT} are there. */
+function remember<T>(memory: Map<Hex, T>, fingerprint: Hex, value: T): void {
+  if (memory.size >= MAX_TEXTS_KEPT) memory.delete(memory.keys().next().value!);
+  memory.set(fingerprint, value);
 }
 
 /**
@@ -174,8 +189,10 @@ async function inOurWords<T>(ask: () => Promise<T>): Promise<T> {
 }
 
 export class RecordReader {
-  /** Texts of one part by their fingerprint, the oldest first. A published text never changes. */
+  /** Texts by their fingerprint, the oldest first. A published text never changes. */
   private readonly kept = new Map<Hex, Uint8Array>();
+  /** The parts of each text found longer than {MAX_TEXT_BYTES_READ}, so that it is read once. */
+  private readonly long = new Map<Hex, number>();
 
   constructor(
     private readonly d: {
@@ -193,7 +210,8 @@ export class RecordReader {
    * of a transaction it saw mined; a head below it is never read.
    *
    * At most three rounds of calls, each built on the answers of the one before. An address the
-   * factory records no guardian for is not a legal body of this deployment, and throws.
+   * factory records no guardian for is not a legal body of this deployment: it throws, and nothing
+   * is ever called at that address, whose code could be anyone's.
    */
   async read(legalBody: Address, notBelow?: bigint): Promise<RecordRead> {
     const head = await this.headFrom(notBelow);
@@ -204,11 +222,10 @@ export class RecordReader {
     const creator = { address: contracts.receiverFactory, abi: agentReceiverFactoryAbi } as const;
     const args = [legalBody] as const;
 
-    const [bodyRecord, status, agentKey, named, treasury, receiver, confirmation, grantsTotal] =
+    const [bodyRecord, agentKey, named, treasury, receiver, confirmation, grantsTotal] =
       (await this.answers(
         [
           { ...factory, functionName: "bodyRecord", args },
-          { address: legalBody, abi: legalBodyAbi, functionName: "status" },
           { ...record, functionName: "agentKeyOf", args },
           { ...record, functionName: "namedTreasuryOf", args },
           { ...record, functionName: "treasuryOf", args },
@@ -219,7 +236,6 @@ export class RecordReader {
         head.number,
       )) as readonly [
         readonly [guardian: Address, delay: bigint, version: number],
-        number,
         Address,
         Address,
         Address,
@@ -235,9 +251,10 @@ export class RecordReader {
       number,
       id: grantIdOf(legalBody, number),
     }));
-    const [line, ...facts] = (await this.answers(
+    const [line, status, ...facts] = (await this.answers(
       [
         { ...company, functionName: "companyOf", args: [guardian] },
+        { address: legalBody, abi: legalBodyAbi, functionName: "status" },
         ...newest.flatMap(({ id }) => [
           { ...record, functionName: "grantOf", args: [id] },
           { ...record, functionName: "grantInForce", args: [id] },
@@ -245,10 +262,12 @@ export class RecordReader {
         ]),
       ],
       head.number,
-    )) as [CompanyLine, ...unknown[]];
+    )) as [CompanyLine, number, ...unknown[]];
 
     const grants = newest.map(({ number, id }, i) => {
-      const [, , removedAt, , , , isWaiting] = facts[3 * i] as GrantOf;
+      const [holder, itsNumber, removedAt, , , , isWaiting] = facts[3 * i] as GrantOf;
+      if (!isAddressEqual(holder, legalBody) || itsNumber !== number)
+        throw new Error("RecordReader: the Treasury Record gives another grant than the one asked");
       const [inForce, word] = facts[3 * i + 1] as readonly [boolean, Hex];
       const versionsTotal = Number(facts[3 * i + 2] as bigint);
       // Only the newest text can wait: `setGrant` replaces one that still does. So the last text
@@ -306,49 +325,68 @@ export class RecordReader {
   /**
    * The texts with these fingerprints, as the store holds them at the block `at`: that of the
    * `read` that named them. Bytes that are not the fingerprint's own throw.
+   *
+   * How a text was cut says nothing of its length: anyone can publish a short one in two parts
+   * before us, and the first copy stays for life. So a text of several parts is read too, at most
+   * {MAX_SEVERAL_PARTS_READ} in one call, in the order given. The others are `not_shown` this time,
+   * and a later call reads them.
    */
   async texts(fingerprints: readonly Hex[], at: bigint): Promise<ReadonlyMap<Hex, TextRead>> {
     const record = { address: this.d.contracts.treasuryRecord, abi: treasuryRecordAbi } as const;
+    const textOf = (fingerprint: Hex) =>
+      ({ ...record, functionName: "textOf", args: [fingerprint] }) as const;
     const found = new Map<Hex, TextRead>();
-    const asked = [...new Set(fingerprints)].filter((fingerprint) => {
+    const asked: Hex[] = [];
+    for (const fingerprint of new Set(fingerprints)) {
       const bytes = this.kept.get(fingerprint);
+      const parts = this.long.get(fingerprint);
       if (bytes) found.set(fingerprint, { status: "read", bytes: bytes.slice() });
-      return bytes === undefined;
-    });
+      else if (parts) found.set(fingerprint, { status: "not_shown", parts });
+      else asked.push(fingerprint);
+    }
 
-    const parts = (await this.answers(
+    const counts = (await this.answers(
       asked.map((fingerprint) => ({ ...record, functionName: "partsOf", args: [fingerprint] })),
       at,
     )) as bigint[];
-    const short: Hex[] = [];
+    const inOnePart: Hex[] = [];
+    const inSeveral: { fingerprint: Hex; parts: number }[] = [];
     asked.forEach((fingerprint, i) => {
-      const count = Number(parts[i]);
-      if (count === 1) short.push(fingerprint);
-      else if (count === 0) found.set(fingerprint, { status: "not_published" });
-      else found.set(fingerprint, { status: "too_long", parts: count });
+      const parts = Number(counts[i]);
+      if (parts === 0) found.set(fingerprint, { status: "not_published" });
+      else if (parts === 1) inOnePart.push(fingerprint);
+      else if (inSeveral.length < MAX_SEVERAL_PARTS_READ) inSeveral.push({ fingerprint, parts });
+      else found.set(fingerprint, { status: "not_shown", parts });
     });
 
-    const words = (await this.answers(
-      short.map((fingerprint) => ({ ...record, functionName: "textOf", args: [fingerprint] })),
-      at,
-      TEXTS_BATCH_BYTES,
-    )) as Hex[];
-    short.forEach((fingerprint, i) => {
-      const bytes = hexToBytes(words[i]!);
+    const take = (fingerprint: Hex, parts: number, words: Hex) => {
+      const bytes = hexToBytes(words);
       if (keccak256(bytes) !== fingerprint)
         throw new Error(
           `RecordReader: the bytes given for ${fingerprint} have another fingerprint`,
         );
-      this.keep(fingerprint, bytes);
+      if (bytes.length > MAX_TEXT_BYTES_READ) {
+        remember(this.long, fingerprint, parts);
+        found.set(fingerprint, { status: "not_shown", parts });
+        return;
+      }
+      remember(this.kept, fingerprint, bytes);
       // A copy, as above: the caller may change what it is given.
       found.set(fingerprint, { status: "read", bytes: bytes.slice() });
-    });
+    };
+    const words = (await this.answers(inOnePart.map(textOf), at, TEXTS_BATCH_BYTES)) as Hex[];
+    inOnePart.forEach((fingerprint, i) => take(fingerprint, 1, words[i]!));
+    // Each is taken as it comes, so a call that fails later does not lose it.
+    await mapInFlight(inSeveral, SEVERAL_PARTS_IN_FLIGHT, async ({ fingerprint, parts }) =>
+      take(
+        fingerprint,
+        parts,
+        await inOurWords(() =>
+          this.d.client.readContract({ ...textOf(fingerprint), blockNumber: at }),
+        ),
+      ),
+    );
     return found;
-  }
-
-  private keep(fingerprint: Hex, bytes: Uint8Array): void {
-    if (this.kept.size >= MAX_TEXTS_KEPT) this.kept.delete(this.kept.keys().next().value!);
-    this.kept.set(fingerprint, bytes);
   }
 
   /** The head, asked for once more after a second when it is below `notBelow`. */

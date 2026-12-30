@@ -12,6 +12,7 @@ import {
   type PublicClient,
   type TestClient,
   bytesToHex,
+  concat,
   createPublicClient,
   createTestClient,
   createWalletClient,
@@ -19,7 +20,6 @@ import {
   encodeFunctionData,
   keccak256,
   parseEventLogs,
-  toFunctionSelector,
   zeroAddress,
 } from "viem";
 import { type PrivateKeyAccount, privateKeyToAccount } from "viem/accounts";
@@ -44,7 +44,7 @@ import { deployRecordStack } from "../helpers/recordStack";
 /** This file's own port. */
 const PORT = 8563;
 
-/** anvil's published test keys (accounts #0 to #4): never real wallets. */
+/** anvil's published test keys (accounts #0 to #6): never real wallets. */
 const novi = privateKeyToAccount(
   "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
 );
@@ -60,6 +60,13 @@ const companyGuardian = privateKeyToAccount(
 );
 const treasury = privateKeyToAccount(
   "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
+);
+/** The two wallets of the test that changes a guardian. */
+const formerGuardian = privateKeyToAccount(
+  "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
+);
+const newGuardian = privateKeyToAccount(
+  "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e",
 );
 
 /** The delay every legal body here is created with: 48 hours, the shortest. */
@@ -111,7 +118,7 @@ afterAll(() => anvil?.stop());
 
 /** One call, mined. A revert throws. Returns its receipt and its block's time. */
 async function send(account: PrivateKeyAccount, to: Address, data: Hex) {
-  const hash = await walletOf(account).sendTransaction({ to, data, gas: 10_000_000n });
+  const hash = await walletOf(account).sendTransaction({ to, data, gas: 16_000_000n });
   const receipt = await pub.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`transaction ${hash} reverted`);
   const { timestamp } = await pub.getBlock({ blockNumber: receipt.blockNumber });
@@ -135,6 +142,23 @@ const publish = (text: Uint8Array) =>
       args: [bytesToHex(text)],
     }),
   );
+
+/** A text published as these parts. */
+async function publishInParts(...parts: readonly Uint8Array[]): Promise<void> {
+  const draft = keccak256(concat(parts.map((part) => keccak256(part))));
+  const onRecord = (data: Hex) => send(novi, contracts.treasuryRecord, data);
+  for (const part of parts)
+    await onRecord(
+      encodeFunctionData({
+        abi: treasuryRecordAbi,
+        functionName: "stagePart",
+        args: [draft, bytesToHex(part)],
+      }),
+    );
+  await onRecord(
+    encodeFunctionData({ abi: treasuryRecordAbi, functionName: "publishStaged", args: [draft] }),
+  );
+}
 
 /** A legal body of the factory, whose guardian is `who`. */
 async function newLegalBody(who: PrivateKeyAccount = guardian): Promise<Address> {
@@ -211,9 +235,10 @@ async function setGrant(
   text: Hex,
   from: number,
   until: number,
+  who = guardian,
 ): Promise<number> {
   const { time } = await send(
-    guardian,
+    who,
     contracts.treasuryRecord,
     encodeFunctionData({
       abi: treasuryRecordAbi,
@@ -249,9 +274,10 @@ const name = async (
   functionName: "setTreasury" | "setAgentKey",
   body: Address,
   address: Address,
+  who = guardian,
 ): Promise<unknown> =>
   send(
-    guardian,
+    who,
     contracts.treasuryRecord,
     encodeFunctionData({
       abi: treasuryRecordAbi,
@@ -317,9 +343,10 @@ describe("a legal body with nothing recorded", () => {
   });
 
   test("an address the factory did not create: it throws", async () => {
-    await expect(readerWith().read(treasury.address)).rejects.toThrow();
-    // The same code, and no record of it in the factory.
-    await expect(readerWith().read(implementation)).rejects.toThrow("no guardian");
+    // A key, and the legal body's own code with no record of it in the factory.
+    for (const address of [treasury.address, implementation])
+      for (const multicall3 of [MULTICALL3_ADDRESS, undefined])
+        await expect(readerWith({ multicall3 }).read(address)).rejects.toThrow("no guardian");
   });
 });
 
@@ -400,7 +427,7 @@ describe("grants", () => {
         removedAt: lastRemovedAt,
         inForce: false,
         reason: "removed",
-        // Its list as the contract keeps it: the text at 1 never starts.
+        // Its list as the contract keeps it: the text at 1 waits, and will never apply.
         current: 0,
         waiting: 1,
         versionsTotal: 2,
@@ -468,6 +495,18 @@ describe("grants", () => {
         versions: [{ index: 0, text: A, from: inForceFrom, until: far, approvedBy }],
       },
     ]);
+
+    // Past the date of the text that waited on the removed grant: the contract names it as the
+    // last one started, though the grant was removed before.
+    await mineAt(later);
+    const [removed] = (await read(body)).grants;
+    expect(stateOf(removed!)).toEqual({
+      inForce: false,
+      reason: "removed",
+      current: 1,
+      waiting: null,
+    });
+    expect(removed!.versions[0]!.from).toBeGreaterThan(removed!.removedAt!);
   });
 
   test("each state changes at its own second, with no transaction", async () => {
@@ -565,10 +604,20 @@ test("one read is of one block: a removal made after it is not seen, and all els
 
 describe("the company's line", () => {
   const onLine = (who: PrivateKeyAccount, data: Hex) => send(who, contracts.companyRecord, data);
-  const setCompany = (details: Hex) =>
+  const setCompany = (details: Hex, who = companyGuardian) =>
     onLine(
-      companyGuardian,
+      who,
       encodeFunctionData({ abi: companyRecordAbi, functionName: "setCompany", args: [details] }),
+    );
+  /** Novi Corpus confirms `details` on `company`'s line until `until`. */
+  const confirm = (company: Address, details: Hex, until: number) =>
+    onLine(
+      novi,
+      encodeFunctionData({
+        abi: companyRecordAbi,
+        functionName: "setConfirmation",
+        args: [company, details, BigInt(until)],
+      }),
     );
   const [first, second] = [keccak256(DETAILS_1), keccak256(DETAILS_2)];
 
@@ -597,14 +646,7 @@ describe("the company's line", () => {
     expect(await companyOf(body)).toEqual({ ...written, guardianConfirmedAt: time });
 
     const until = time + 1_000;
-    await onLine(
-      novi,
-      encodeFunctionData({
-        abi: companyRecordAbi,
-        functionName: "setConfirmation",
-        args: [address, first, BigInt(until)],
-      }),
-    );
+    await confirm(address, first, until);
     const confirmed = {
       ...written,
       guardianConfirmedAt: time,
@@ -637,6 +679,84 @@ describe("the company's line", () => {
     await mineAt(until + 1);
     expect(await companyOf(body)).toEqual({ ...confirmed, confirmed: false });
   });
+
+  test("a change of guardian: the record stays, and the line is the new guardian's", async () => {
+    const [from, to] = [formerGuardian, newGuardian];
+    const body = await newLegalBody(from);
+    const far = (await now()) + 10_000_000;
+    const grantedAt = await setGrant(body, 0, A, 0, far, from);
+    await name("setAgentKey", body, identityOwner.address, from);
+    await name("setTreasury", body, treasury.address, from);
+    await send(
+      treasury,
+      contracts.treasuryRecord,
+      encodeFunctionData({ abi: treasuryRecordAbi, functionName: "acceptLegalBody", args: [body] }),
+    );
+    await setCompany(first, from);
+    await confirm(from.address, first, far);
+    await setCompany(second, to);
+
+    // The former guardian sends the change itself; the new one signs it.
+    const statement = "Words of a change of guardian, written for a test.";
+    const deadline = BigInt(await now()) + 7_200n;
+    const digest = await pub.readContract({
+      address: factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "guardianChangeDigest",
+      args: [statement, body, from.address, to.address, keccak256("0x0a"), 0n, deadline],
+    });
+    const { time } = await send(
+      from,
+      factory,
+      encodeFunctionData({
+        abi: legalBodyFactoryAbi,
+        functionName: "scheduleGuardianChange",
+        args: [body, to.address, statement, deadline, "0x", await to.sign({ hash: digest })],
+      }),
+    );
+    await mineAt(time + 14 * 24 * 60 * 60);
+    const before = await read(body);
+    expect(before.guardian).toBe(from.address);
+    expect(before.company).toMatchObject({
+      address: from.address,
+      details: first,
+      confirmed: true,
+    });
+
+    await send(
+      novi,
+      factory,
+      encodeFunctionData({
+        abi: legalBodyFactoryAbi,
+        functionName: "executeGuardianChange",
+        args: [body],
+      }),
+    );
+    const after = await read(body);
+    expect(after).toEqual({
+      ...before,
+      blockNumber: before.blockNumber + 1n,
+      blockTime: after.blockTime,
+      guardian: to.address,
+      company: {
+        address: to.address,
+        details: second,
+        guardianConfirmedAt: null,
+        confirmedUntil: null,
+        confirmed: false,
+      },
+    });
+    expect(after).toMatchObject({
+      agentKey: identityOwner.address,
+      treasury: treasury.address,
+      grants: [
+        {
+          inForce: true,
+          versions: [{ index: 0, text: A, from: grantedAt, until: far, approvedBy: from.address }],
+        },
+      ],
+    });
+  });
 });
 
 describe("texts", () => {
@@ -655,50 +775,77 @@ describe("texts", () => {
     return { requests, reader: readerWith({ client, multicall3 }) };
   }
 
-  test("one part is read, two parts are too long and never read, none is not published", async () => {
-    const long = textOfLength(8_193);
-    const draft = keccak256("0xd1");
-    for (const part of [long.subarray(0, 8_192), long.subarray(8_192)])
-      await send(
-        novi,
-        contracts.treasuryRecord,
-        encodeFunctionData({
-          abi: treasuryRecordAbi,
-          functionName: "stagePart",
-          args: [draft, bytesToHex(part)],
-        }),
-      );
-    await send(
-      novi,
-      contracts.treasuryRecord,
-      encodeFunctionData({ abi: treasuryRecordAbi, functionName: "publishStaged", args: [draft] }),
-    );
+  const headNumber = () => pub.getBlockNumber({ cacheTime: 0 });
+
+  test("read however they were cut, up to 8,192 bytes; longer ones are asked for once", async () => {
+    const [short, longest, long] = [900, 8_192, 8_193].map(textOfLength) as [
+      Uint8Array,
+      Uint8Array,
+      Uint8Array,
+    ];
+    await publishInParts(short.subarray(0, 1), short.subarray(1));
+    await publishInParts(longest.subarray(0, 5_000), longest.subarray(5_000));
+    await publishInParts(long.subarray(0, 8_192), long.subarray(8_192));
     // Bytes that are no text in any encoding: read as they are.
     const noText = Uint8Array.from([0xff, 0xfe, 0x00, 0xc3]);
     await publish(noText);
+    // Published again in one part by its owner: the first copy stays.
+    await publish(short);
 
     const nowhere = keccak256("0xee");
     for (const multicall3 of [MULTICALL3_ADDRESS, undefined]) {
       const { requests, reader } = recorded(multicall3);
-      const asked = [keccak256(long), A, nowhere, keccak256(noText)];
-      expect(await reader.texts(asked, await pub.getBlockNumber({ cacheTime: 0 }))).toEqual(
+      const expected = new Map<Hex, unknown>([
+        [keccak256(long), { status: "not_shown", parts: 2 }],
+        [keccak256(short), { status: "read", bytes: short }],
+        [keccak256(longest), { status: "read", bytes: longest }],
+        [A, { status: "read", bytes: TEXT_A }],
+        [keccak256(noText), { status: "read", bytes: noText }],
+      ]);
+      const asked = [...expected.keys()];
+      const at = await headNumber();
+      expect(await reader.texts([...asked, nowhere], at)).toEqual(
+        new Map([...expected, [nowhere, { status: "not_published" }]]),
+      );
+      const before = requests.length;
+      expect(await reader.texts(asked, at)).toEqual(expected);
+      expect(requests).toHaveLength(before);
+    }
+  });
+
+  test("the longest text the contract holds: not shown, and the others are read", async () => {
+    const text = textOfLength(131_072);
+    await publishInParts(
+      ...Array.from({ length: 16 }, (_, i) => text.subarray(i * 8_192, (i + 1) * 8_192)),
+    );
+    const { requests, reader } = recorded(MULTICALL3_ADDRESS);
+    for (let i = 0; i < 2; i++)
+      expect(await reader.texts([keccak256(text), A], await headNumber())).toEqual(
         new Map<Hex, unknown>([
-          [keccak256(long), { status: "too_long", parts: 2 }],
+          [keccak256(text), { status: "not_shown", parts: 16 }],
           [A, { status: "read", bytes: TEXT_A }],
-          [nowhere, { status: "not_published" }],
-          [keccak256(noText), { status: "read", bytes: noText }],
         ]),
       );
-      const readOf = (fingerprint: Hex) =>
-        `${toFunctionSelector("textOf(bytes32)").slice(2)}${fingerprint.slice(2)}`;
-      expect(requests.some((request) => request.includes(readOf(A)))).toBe(true);
-      expect(requests.some((request) => request.includes(readOf(keccak256(long))))).toBe(false);
-    }
+    expect(requests).toHaveLength(3);
+  });
+
+  test("25 texts of two parts: 20 in one call, the other 5 in the next", async () => {
+    const texts = Array.from({ length: 25 }, (_, i) => Uint8Array.from([i, 1, 2, 3]));
+    for (const text of texts) await publishInParts(text.subarray(0, 2), text.subarray(2));
+    const reader = readerWith();
+    const at = await headNumber();
+    const asked = texts.map((text) => keccak256(text));
+    const read = texts.map((text) => [keccak256(text), { status: "read", bytes: text }] as const);
+    const left = asked.slice(20).map((text) => [text, { status: "not_shown", parts: 2 }] as const);
+    expect(await reader.texts(asked, at)).toEqual(
+      new Map<Hex, unknown>([...read.slice(0, 20), ...left]),
+    );
+    expect(await reader.texts(asked, at)).toEqual(new Map<Hex, unknown>(read));
   });
 
   test("at a block before it was published: not published", async () => {
     const text = textOfLength(33);
-    const before = await pub.getBlockNumber({ cacheTime: 0 });
+    const before = await headNumber();
     await publish(text);
     const reader = readerWith();
     expect(await reader.texts([keccak256(text)], before)).toEqual(
@@ -710,14 +857,15 @@ describe("texts", () => {
   test("40 texts of the longest part: all read, each request within one transaction's gas", async () => {
     const texts = Array.from({ length: 40 }, (_, i) => {
       const text = textOfLength(8_192);
-      text[0] = i;
+      // Not 0: the longest text of the test above, published in two parts, starts with it.
+      text[0] = i + 1;
       return text;
     });
     for (const text of texts) await publish(text);
     const { requests, reader } = recorded(MULTICALL3_ADDRESS);
     const read = await reader.texts(
       texts.map((text) => keccak256(text)),
-      await pub.getBlockNumber({ cacheTime: 0 }),
+      await headNumber(),
     );
     expect(read).toEqual(
       new Map(texts.map((text) => [keccak256(text), { status: "read", bytes: text }])),
@@ -728,7 +876,6 @@ describe("texts", () => {
         return pub.estimateGas({ to, data, account: novi.address });
       }),
     );
-    console.log(`gas of each request: ${gas.join(", ")}`);
     for (const used of gas) expect(used).toBeLessThan(16_777_216n);
   });
 });

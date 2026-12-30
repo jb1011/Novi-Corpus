@@ -13,12 +13,15 @@ import {
   type Transport,
   createPublicClient,
   decodeFunctionData,
+  encodeAbiParameters,
   encodeErrorResult,
   encodeFunctionResult,
   getAddress,
   keccak256,
   multicall3Abi,
   parseAbi,
+  parseAbiParameters,
+  slice,
   stringToHex,
   toHex,
   zeroAddress,
@@ -89,6 +92,8 @@ interface FakeChain {
   versions: number;
   /** The reason `grantInForce` gives, when no grant is in force. */
   reason?: Hex;
+  /** What `grantOf` says of whose grant it is, in place of the truth. */
+  grantOf?: { legalBody?: Address; number?: number };
   texts: Map<Hex, { parts: bigint; bytes: Hex }>;
   /** A view that reverts, as `contract.view`. */
   failing?: string;
@@ -114,6 +119,15 @@ const PLACES: Record<Address, { contract: string; abi: Abi }> = {
 
 const TEXT = keccak256(toHex("a text"));
 
+/** The number of the grant with this id, one of the newest 30. */
+function numberOf(id: Hex, grants: number): number {
+  for (let number = grants - 1; number >= Math.max(0, grants - 30); number--) {
+    const key = encodeAbiParameters(parseAbiParameters("address, uint256"), [BODY, BigInt(number)]);
+    if (slice(keccak256(key), 0, 12) === id) return number;
+  }
+  throw new Error("the fake chain has no grant with this id");
+}
+
 /** What a view of the contracts returns. */
 function answerOf(chain: FakeChain, view: string, args: readonly unknown[]): unknown {
   const lineOf = (company: Address) => chain.lines.get(company) ?? line(zeroHash);
@@ -134,7 +148,11 @@ function answerOf(chain: FakeChain, view: string, args: readonly unknown[]): unk
     case "record.grantVersionCount":
       return BigInt(chain.versions);
     case "record.grantOf":
-      return [BODY, 0, 0, TEXT, 1, 2_000_000_000, false, zeroHash, 0, 0];
+      return [
+        chain.grantOf?.legalBody ?? BODY,
+        chain.grantOf?.number ?? numberOf(args[0] as Hex, chain.grants),
+        ...[0, TEXT, 1, 2_000_000_000, false, zeroHash, 0, 0],
+      ];
     case "record.grantInForce":
       return [chain.reason === undefined, chain.reason ?? zeroHash];
     case "record.grantVersion":
@@ -267,6 +285,23 @@ function viewsAsked(node: FakeRpcNode): string[][] {
     });
 }
 
+/** `node`'s transport, counting the most requests it had in flight at once. */
+function countingInFlight(node: FakeRpcNode): { transport: Transport; peak: () => number } {
+  let inFlight = 0;
+  let peak = 0;
+  const transport: Transport = (params) => {
+    const inner = node.transport(params);
+    const send = inner.request as (args: unknown) => Promise<unknown>;
+    const request = async (args: unknown) => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return send(args).finally(() => inFlight--);
+    };
+    return { ...inner, request: request as typeof inner.request };
+  };
+  return { transport, peak: () => peak };
+}
+
 /** The block each call was made at. */
 const blocksAsked = (node: FakeRpcNode) =>
   new Set(node.requests.filter((r) => r.method === "eth_call").map(({ params }) => params[1]));
@@ -341,20 +376,9 @@ describe("how much one read asks", () => {
 
   test("a full record with single reads: 20 at once, never more", async () => {
     const node = nodeOver(emptyRecord({ grants: 20, versions: 10 }));
-    let inFlight = 0;
-    let peak = 0;
-    const transport: Transport = (params) => {
-      const inner = node.transport(params);
-      const send = inner.request as (args: unknown) => Promise<unknown>;
-      const request = async (args: unknown) => {
-        peak = Math.max(peak, ++inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        return send(args).finally(() => inFlight--);
-      };
-      return { ...inner, request: request as typeof inner.request };
-    };
+    const { transport, peak } = countingInFlight(node);
     await readerOver(node, { transport, multicall3: undefined }).read(BODY);
-    expect(peak).toBe(20);
+    expect(peak()).toBe(20);
   });
 });
 
@@ -377,8 +401,13 @@ describe.each(WAYS)("one block for every read, %s", (_, multicall3) => {
   });
 
   test("texts are read at the block the caller names", async () => {
-    const node = nodeOver(emptyRecord({ texts: new Map([textOf("words")]) }));
-    await readerOver(node, { multicall3 }).texts([textOf("words")[0]], 70n);
+    const texts = new Map([textOf("in one part"), textOf("in two parts", 2n)]);
+    const node = nodeOver(emptyRecord({ texts }));
+    await readerOver(node, { multicall3 }).texts([...texts.keys()], 70n);
+    expect(viewsAsked(node).flat().sort()).toEqual([
+      ...["record.partsOf", "record.partsOf"],
+      ...["record.textOf", "record.textOf"],
+    ]);
     expect(blocksAsked(node)).toEqual(new Set(["0x46"]));
   });
 });
@@ -386,7 +415,6 @@ describe.each(WAYS)("one block for every read, %s", (_, multicall3) => {
 /** Every view one `read` asks. */
 const VIEWS = [
   "factory.bodyRecord",
-  "body.status",
   "record.agentKeyOf",
   "record.namedTreasuryOf",
   "record.treasuryOf",
@@ -394,6 +422,7 @@ const VIEWS = [
   "company.confirmationOf",
   "record.grantCount",
   "company.companyOf",
+  "body.status",
   "record.grantOf",
   "record.grantInForce",
   "record.grantVersionCount",
@@ -413,6 +442,16 @@ describe("a read that fails is never an answer", () => {
       expectOurWordsOnly(await failureOf(readerOver(node, { multicall3 }).read(BODY)));
     });
 
+  test.each([
+    ["record.partsOf", 1n],
+    ["record.textOf", 1n],
+    ["record.textOf", 2n],
+  ])("%s reverts for a text in %d part(s): it throws, in our words", async (failing, parts) => {
+    const [fingerprint, text] = textOf("words", parts);
+    const node = nodeOver(emptyRecord({ texts: new Map([[fingerprint, text]]), failing }));
+    expectOurWordsOnly(await failureOf(readerOver(node).texts([fingerprint], HEAD.number)));
+  });
+
   test("a node that is down: it throws, and the message has the class of the error", async () => {
     const node = fakeRpcNode({ everyCall: { httpStatus: 503, body: FOREIGN_WORDS } });
     const failed = await failureOf(readerOver(node).read(BODY));
@@ -420,21 +459,40 @@ describe("a read that fails is never an answer", () => {
     expectOurWordsOnly(failed);
   });
 
-  test("an address the factory records no guardian for", async () => {
-    const node = nodeOver(emptyRecord({ guardian: zeroAddress }));
-    await expect(readerOver(node).read(BODY)).rejects.toThrow("no guardian");
+  test.each(WAYS)("an address the factory does not know is never called, %s", async (_, way) => {
+    const node = nodeOver(emptyRecord({ guardian: zeroAddress, failing: "body.status" }));
+    await expect(readerOver(node, { multicall3: way }).read(BODY)).rejects.toThrow("no guardian");
+    expect(
+      viewsAsked(node)
+        .flat()
+        .filter((view) => view.startsWith("body.")),
+    ).toEqual([]);
   });
 
-  test("a status, or a reason, the contracts do not have", async () => {
+  test("a status the contract does not have", async () => {
     await expect(readerOver(nodeOver(emptyRecord({ status: 3 }))).read(BODY)).rejects.toThrow(
       "status 3",
     );
-    const reason = stringToHex(FOREIGN_WORDS, { size: 32 });
-    const node = nodeOver(emptyRecord({ grants: 1, versions: 1, reason }));
-    const failed = await failureOf(readerOver(node).read(BODY));
-    expect(failed.message).toContain("reason");
-    expectOurWordsOnly(failed);
   });
+
+  test.each([FOREIGN_WORDS, "no grant"])(
+    "a reason that no grant the record counts can have: %s",
+    async (words) => {
+      const reason = stringToHex(words, { size: 32 });
+      const node = nodeOver(emptyRecord({ grants: 1, versions: 1, reason }));
+      const failed = await failureOf(readerOver(node).read(BODY));
+      expect(failed.message).toContain("reason");
+      expectOurWordsOnly(failed);
+    },
+  );
+
+  test.each([{ legalBody: placeholder(0xb0d2) }, { legalBody: zeroAddress }, { number: 1 }])(
+    "another grant than the one asked for: %o",
+    async (grantOf) => {
+      const node = nodeOver(emptyRecord({ grants: 3, versions: 1, grantOf }));
+      await expect(readerOver(node).read(BODY)).rejects.toThrow("another grant");
+    },
+  );
 });
 
 test("after a change of guardian, the company's line is the new guardian's", async () => {
@@ -501,15 +559,20 @@ describe("the head", () => {
   });
 });
 
-/** A text of one part with its fingerprint, as the store holds it. */
-function textOf(words: string): [Hex, { parts: bigint; bytes: Hex }] {
+/** A text with its fingerprint, as the store holds it: in one part unless told otherwise. */
+function textOf(words: string, parts = 1n): [Hex, { parts: bigint; bytes: Hex }] {
   const bytes = stringToHex(words);
-  return [keccak256(bytes), { parts: 1n, bytes }];
+  return [keccak256(bytes), { parts, bytes }];
 }
 const bytesOf = (words: string) => new TextEncoder().encode(words);
+/** `count` texts of `parts` parts, each of `length` bytes. */
+const manyTexts = (count: number, parts: bigint, length: number) =>
+  new Map(Array.from({ length: count }, (_, i) => textOf(`text ${i}`.padEnd(length, "."), parts)));
 
 describe("texts", () => {
   const at = HEAD.number;
+  const statusesOf = (read: ReadonlyMap<Hex, { status: string }>) =>
+    [...read.values()].map(({ status }) => status);
 
   test("read twice, asked for once; a text named twice too", async () => {
     const [fingerprint, text] = textOf("the words of a grant");
@@ -535,39 +598,33 @@ describe("texts", () => {
     }
   });
 
-  test("bytes that are not the text's: it throws, and they are not kept", async () => {
-    const [fingerprint, text] = textOf("the words of a grant");
-    const texts = new Map([[fingerprint, { parts: 1n, bytes: stringToHex(FOREIGN_WORDS) }]]);
-    const reader = readerOver(nodeOver(emptyRecord({ texts })));
-    const failed = await failureOf(reader.texts([fingerprint], at));
-    expect(failed.message).toContain("fingerprint");
-    expectOurWordsOnly(failed);
-    await expect(reader.texts([fingerprint], at)).rejects.toThrow("fingerprint");
-    texts.set(fingerprint, { parts: 1n, bytes: "0x" });
-    await expect(reader.texts([fingerprint], at)).rejects.toThrow("fingerprint");
-    texts.set(fingerprint, text);
-    expect((await reader.texts([fingerprint], at)).get(fingerprint)?.status).toBe("read");
-  });
+  test.each([1n, 2n])(
+    "bytes that are not the text's, in %d part(s): it throws, and they are not kept",
+    async (parts) => {
+      const [fingerprint, text] = textOf("the words of a grant", parts);
+      const texts = new Map<Hex, { parts: bigint; bytes: Hex }>();
+      const reader = readerOver(nodeOver(emptyRecord({ texts })));
+      // The last is above the length that is shown: it must not be remembered as such.
+      for (const words of [FOREIGN_WORDS, "", FOREIGN_WORDS.padEnd(8_193)]) {
+        texts.set(fingerprint, { parts, bytes: stringToHex(words) });
+        const failed = await failureOf(reader.texts([fingerprint], at));
+        expect(failed.message).toContain("fingerprint");
+        expectOurWordsOnly(failed);
+      }
+      texts.set(fingerprint, text);
+      expect((await reader.texts([fingerprint], at)).get(fingerprint)?.status).toBe("read");
+    },
+  );
 
-  test("a text not published yet, or too long, is asked about again each time", async () => {
+  test("a text not published yet is asked about again", async () => {
     const [fingerprint, text] = textOf("published later");
-    const long = keccak256("0x11");
-    const texts = new Map([[long, { parts: 2n, bytes: "0x11" as Hex }]]);
-    const node = nodeOver(emptyRecord({ texts }));
-    const reader = readerOver(node);
-    expect(await reader.texts([fingerprint, long], at)).toEqual(
-      new Map<Hex, unknown>([
-        [fingerprint, { status: "not_published" }],
-        [long, { status: "too_long", parts: 2 }],
-      ]),
+    const texts = new Map<Hex, { parts: bigint; bytes: Hex }>();
+    const reader = readerOver(nodeOver(emptyRecord({ texts })));
+    expect(await reader.texts([fingerprint], at)).toEqual(
+      new Map([[fingerprint, { status: "not_published" }]]),
     );
     texts.set(fingerprint, text);
-    expect((await reader.texts([fingerprint, long], at)).get(fingerprint)?.status).toBe("read");
-    expect(viewsAsked(node)).toEqual([
-      ["record.partsOf", "record.partsOf"],
-      ["record.partsOf", "record.partsOf"],
-      ["record.textOf"],
-    ]);
+    expect((await reader.texts([fingerprint], at)).get(fingerprint)?.status).toBe("read");
   });
 
   test("no text asked for: no request", async () => {
@@ -577,13 +634,11 @@ describe("texts", () => {
   });
 
   test("501 texts: all are answered, 16 to a request, and the last 500 are kept", async () => {
-    const texts = new Map(Array.from({ length: 501 }, (_, i) => textOf(`text ${i}`)));
+    const texts = manyTexts(501, 1n, 10);
     const fingerprints = [...texts.keys()];
     const node = nodeOver(emptyRecord({ texts }));
     const reader = readerOver(node);
-    const read = await reader.texts(fingerprints, at);
-    expect(read.size).toBe(501);
-    expect([...read.values()].every(({ status }) => status === "read")).toBe(true);
+    expect(statusesOf(await reader.texts(fingerprints, at))).toEqual(Array(501).fill("read"));
     const batches = viewsAsked(node).filter(([view]) => view === "record.textOf");
     expect(Math.max(...batches.map((views) => views.length))).toBe(16);
 
@@ -592,5 +647,87 @@ describe("texts", () => {
     expect(node.requests).toHaveLength(before);
     await reader.texts(fingerprints.slice(0, 1), at);
     expect(node.requests).toHaveLength(before + 2);
+  });
+
+  describe("of several parts", () => {
+    test("read word for word, alone in its request, and asked for once", async () => {
+      const words = "the details of a company ".repeat(36);
+      const cut = textOf(words, 2n);
+      const node = nodeOver(emptyRecord({ texts: new Map([textOf("a"), cut, textOf("b")]) }));
+      const reader = readerOver(node);
+      const asked = [textOf("a")[0], cut[0], textOf("b")[0]];
+      for (let i = 0; i < 2; i++)
+        expect((await reader.texts(asked, at)).get(cut[0])).toEqual({
+          status: "read",
+          bytes: bytesOf(words),
+        });
+      expect(viewsAsked(node)).toEqual([
+        ["record.partsOf", "record.partsOf", "record.partsOf"],
+        ["record.textOf", "record.textOf"],
+        ["record.textOf"],
+      ]);
+    });
+
+    test("8,192 bytes are shown; 8,193 are not, and are asked for once", async () => {
+      const [shown, long] = [textOf("s".repeat(8_192), 3n), textOf("l".repeat(8_193), 3n)];
+      const node = nodeOver(emptyRecord({ texts: new Map([shown, long]) }));
+      const reader = readerOver(node);
+      for (let i = 0; i < 2; i++)
+        expect(await reader.texts([long[0], shown[0]], at)).toEqual(
+          new Map<Hex, unknown>([
+            [long[0], { status: "not_shown", parts: 3 }],
+            [shown[0], { status: "read", bytes: bytesOf("s".repeat(8_192)) }],
+          ]),
+        );
+      expect(node.requests).toHaveLength(3);
+    });
+
+    test("25 of them: 20 in one call, in the order given, 4 at once; the next call the other 5", async () => {
+      const texts = manyTexts(25, 2n, 900);
+      // Not the order of the store.
+      const asked = [...texts.keys()].reverse();
+      const node = nodeOver(emptyRecord({ texts }));
+      const { transport, peak } = countingInFlight(node);
+      const reader = readerOver(node, { transport });
+      const first = await reader.texts(asked, at);
+      for (const [i, fingerprint] of asked.entries())
+        expect(first.get(fingerprint)).toEqual(
+          i < 20
+            ? { status: "read", bytes: expect.any(Uint8Array) }
+            : { status: "not_shown", parts: 2 },
+        );
+      expect(peak()).toBe(4);
+      expect(node.requests).toHaveLength(1 + 20);
+      expect(statusesOf(await reader.texts(asked, at))).toEqual(Array(25).fill("read"));
+      expect(node.requests).toHaveLength(1 + 20 + 1 + 5);
+    });
+
+    test("one that fails: it throws, and what was read before it is not read again", async () => {
+      const [good, bad] = [textOf("good", 2n), textOf("bad", 2n)];
+      const texts = new Map([good, [bad[0], { parts: 2n, bytes: "0x11" as Hex }]]);
+      const node = nodeOver(emptyRecord({ texts }));
+      const reader = readerOver(node);
+      await expect(reader.texts([good[0], bad[0]], at)).rejects.toThrow("fingerprint");
+      const before = node.requests.length;
+      expect((await reader.texts([good[0]], at)).get(good[0])?.status).toBe("read");
+      expect(node.requests).toHaveLength(before);
+    });
+
+    test("501 long ones: the last 500 are remembered", async () => {
+      const texts = manyTexts(501, 2n, 8_193);
+      const fingerprints = [...texts.keys()];
+      const node = nodeOver(emptyRecord({ texts }));
+      const reader = readerOver(node);
+      for (let i = 0; i < fingerprints.length; i += 20)
+        await reader.texts(fingerprints.slice(i, i + 20), at);
+
+      const before = node.requests.length;
+      expect(statusesOf(await reader.texts(fingerprints.slice(1), at))).toEqual(
+        Array(500).fill("not_shown"),
+      );
+      expect(node.requests).toHaveLength(before);
+      await reader.texts(fingerprints.slice(0, 1), at);
+      expect(node.requests).toHaveLength(before + 2);
+    });
   });
 });
