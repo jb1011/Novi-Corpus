@@ -156,26 +156,34 @@ class Stop extends Error {
 }
 
 /**
- * One pass at publishing `bytes`. It ends `published`, or `pending` with the reason and the point
+ * One pass at publishing `text`. It ends `published`, or `pending` with the reason and the point
  * the text stands at. The caller makes another pass later.
  *
  * One pass at a time per text in this process, so that two orders of one text do not race for one
  * nonce. That spares sends that would be refused; what is right does not depend on it.
+ *
+ * What the caller throws from one of its two callbacks comes out as it is, never as a `chain` stop:
+ * it is no fault of a node.
  */
 export async function publishText(
   chain: PublisherChain,
-  bytes: Uint8Array,
+  text: Uint8Array,
   p: {
     /** The caller stores the hash and counts the send, before the bytes leave. False: its ceiling
-     *  is reached, and they never do. */
+     *  is reached, and they never do. When it throws they never do either, the nonce stays free, and
+     *  `publishText` rejects with that error. */
     beforeSend: (hash: Hex) => boolean;
-    /** For the order's view and the operator; never read back to decide a send. */
+    /** For the order's view and the operator; never read back to decide a send. When it throws,
+     *  `publishText` rejects with that error; what was sent stays, and a next pass goes on. */
     onProgress: (at: PublishProgress) => void;
     until: number;
     now: () => number;
     sleep: (ms: number) => Promise<void>;
   },
 ): Promise<PublishOutcome> {
+  // A copy, made before anything is waited for: the array is still the caller's to change. The
+  // fingerprint, the parts and every send come from this one copy.
+  const bytes = new Uint8Array(text);
   const parts = partsOfText(bytes);
   const fingerprint = keccak256(bytes);
   return withKeyedLock(`record-text:${fingerprint}`, async () => {
@@ -189,11 +197,14 @@ export async function publishText(
     /** In a row: states from before that send, and sends the key's next nonce did not allow. */
     let behind = 0;
     let moved = 0;
+    /** What the caller's `beforeSend` threw. */
+    let callersOwn: { error: unknown } | undefined;
 
     const reach = (attempt: number, staged: number) => {
       if (attempt === at.attempt && staged === at.staged) return;
       at = { ...at, attempt, staged };
-      p.onProgress(at);
+      // A copy: `at` says which draft the next send writes in.
+      p.onProgress({ ...at });
     };
 
     /** One question to the chain. Whatever it throws ends the pass; the line says which question
@@ -202,6 +213,7 @@ export async function publishText(
       try {
         return await question();
       } catch (err) {
+        if (callersOwn) throw callersOwn.error;
         opsLog("record_text_chain_call_failed", {
           level: "warn",
           fingerprint,
@@ -212,11 +224,23 @@ export async function publishText(
       }
     };
 
-    /** The one call a text with `staged` parts in `draft` asks for. */
-    const callAt = (draft: Hex | null, staged: number): RecordCall => {
+    /** `beforeSend`, asked in the middle of a call to the chain: what it throws is kept apart from
+     *  what the chain throws. */
+    const leaves = (hash: Hex): boolean => {
+      try {
+        return p.beforeSend(hash);
+      } catch (error) {
+        callersOwn = { error };
+        throw error;
+      }
+    };
+
+    /** The one call the text asks for, when `draft` holds `staged` of its parts and sealing it would
+     *  publish `held`. */
+    const callAt = (draft: Hex | null, held: Hex | null, staged: number): RecordCall => {
       if (draft === null) return { fn: "publish", args: [bytesToHex(bytes)] };
-      // All the parts: what the seal would publish is the whole text, and nothing else.
-      if (staged === parts.length) return { fn: "publishStaged", args: [draft] };
+      // The one step that cannot be undone: only when it publishes the very text asked for.
+      if (held === fingerprint) return { fn: "publishStaged", args: [draft] };
       return { fn: "stagePart", args: [draft, bytesToHex(parts[staged]!)] };
     };
 
@@ -245,7 +269,7 @@ export async function publishText(
         }
         behind = 0;
 
-        beginnings ??= beginningsOf(bytes, short ? 0 : parts.length);
+        beginnings ??= beginningsOf(bytes, fingerprint, short ? 0 : parts.length);
         const staged = beginnings.get(state.staged);
         if (staged === undefined) {
           if (at.attempt >= PUBLISH_MAX_ATTEMPTS) throw new Stop("attempts");
@@ -253,13 +277,16 @@ export async function publishText(
           continue;
         }
         reach(at.attempt, staged);
-        const call = callAt(draft, staged);
+        const call = callAt(draft, state.staged, staged);
 
         if (p.now() >= p.until) throw new Stop("time");
         if ((await ask("gasPrice", () => chain.gasPrice())) > PUBLISH_MAX_GAS_PRICE_WEI)
           throw new Stop("gas_price");
         const gas = await ask("estimate", () => chain.estimate(call, state.block));
-        if (gas === null) throw new Stop("reverted");
+        if (gas === null) {
+          opsLog("record_text_call_refused", { level: "error", fingerprint, fn: call.fn });
+          throw new Stop("reverted");
+        }
         const send = await ask("send", () =>
           chain.send(call, {
             nonce: state.nonce,
@@ -268,7 +295,7 @@ export async function publishText(
             // would hold every later send of the same key.
             maxFeePerGas: PUBLISH_MAX_GAS_PRICE_WEI,
             maxPriorityFeePerGas: PUBLISH_TIP_WEI,
-            leaves: p.beforeSend,
+            leaves,
           }),
         );
         if (send.status === "held") throw new Stop("sends");
@@ -291,11 +318,15 @@ export async function publishText(
 }
 
 /** The fingerprint of the first `k` parts of a text, for every `k`, with `k`. A draft with no part
- *  has none. */
-function beginningsOf(bytes: Uint8Array, parts: number): ReadonlyMap<Hex | null, number> {
+ *  has none. All the parts are the text itself: its own `fingerprint`, not worked out again. */
+function beginningsOf(
+  bytes: Uint8Array,
+  fingerprint: Hex,
+  parts: number,
+): ReadonlyMap<Hex | null, number> {
   const beginnings = new Map<Hex | null, number>([[null, 0]]);
   for (let k = 1; k <= parts; k++)
-    beginnings.set(keccak256(bytes.subarray(0, k * MAX_PART_BYTES)), k);
+    beginnings.set(k === parts ? fingerprint : keccak256(bytes.subarray(0, k * MAX_PART_BYTES)), k);
   return beginnings;
 }
 

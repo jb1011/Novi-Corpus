@@ -24,6 +24,7 @@ import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { resetSenderNonces } from "../../src/adapters/arc/senderLock";
 import {
   PUBLISH_MAX_GAS_PRICE_WEI,
+  type PublishProgress,
   type RecordCall,
   draftIdOf,
   partsOfText,
@@ -218,6 +219,70 @@ describe("what is sent", () => {
   });
 });
 
+describe("what the caller changes during a pass changes nothing", () => {
+  const change = (text: Uint8Array) => void text.fill(0);
+  const published = { status: "published", fingerprint: CHARTER_ID, sent: 12 };
+
+  // A Buffer too: its `slice` is a view, not a copy.
+  describe.each([
+    ["a Uint8Array", (text: Uint8Array) => Uint8Array.from(text)],
+    ["a Buffer", (text: Uint8Array) => Buffer.from(text)],
+  ])("%s", (_, copyOf) => {
+    test.each([
+      ["while the state is first read", "isPublished", 1],
+      ["at the second estimate", "estimate", 2],
+      ["when the seal is estimated", "estimate", 12],
+    ] as const)("its bytes, %s", async (_, when, nth) => {
+      const [world, text] = [new FakeWorld(), copyOf(CHARTER)];
+      let seen = 0;
+      world.before = (asked) => {
+        if (asked === when && ++seen === nth) change(text);
+      };
+      expect(await onePass(world.server(), undefined, text, 60_000)).toEqual(published);
+      expect(text).not.toEqual(copyOf(CHARTER));
+      expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+      expectPublished(world, CHARTER);
+    });
+
+    test("its bytes, while the pass waits for another of the same text", async () => {
+      const [world, text] = [new FakeWorld(), copyOf(CHARTER)];
+      const chain = world.server();
+      once(world, "broadcast", () => change(text));
+      const first = pass(chain, CHARTER, { store: new FakeProgressStore(4) });
+      const second = pass(chain, text, { forMs: 60_000 });
+      expect(await world.run(Promise.all([first, second]))).toMatchObject([
+        { status: "pending", why: "sends" },
+        { ...published, sent: 8 },
+      ]);
+      expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+      expectPublished(world, CHARTER);
+    });
+
+    test("the bytes of a text of one part", async () => {
+      const short = textOfLength(900);
+      const [world, text] = [new FakeWorld(), copyOf(short)];
+      once(world, "isPublished", () => change(text));
+      expect(await onePass(world.server(), undefined, text, 60_000)).toEqual({
+        status: "published",
+        fingerprint: keccak256(short),
+        sent: 1,
+      });
+      expectPublished(world, short);
+    });
+  });
+
+  test("the progress it is told", async () => {
+    const world = new FakeWorld();
+    const store = Object.assign(new FakeProgressStore(), {
+      onProgress: (at: PublishProgress) => {
+        Object.assign(at, { attempt: 7, staged: 0, of: 1 });
+      },
+    });
+    expect(await onePass(world.server(), store, CHARTER, 60_000)).toEqual(published);
+    expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+  });
+});
+
 describe("where a pass goes on", () => {
   const parts = partsOfText(CHARTER);
   /** Part 4 twice in the draft of `attempt`. */
@@ -330,19 +395,43 @@ describe("why nothing more is sent", () => {
     expect(world.mined[0]!.nonce).toBe(FIRST_NONCE);
   });
 
-  test("a fault of the caller's own table: nothing leaves", async () => {
-    const world = new FakeWorld();
-    class TableError extends Error {
-      override name = "TableError";
-    }
-    const store = Object.assign(new FakeProgressStore(), {
-      beforeSend: () => {
-        throw new TableError(NODE_WORDS);
-      },
+  describe("a callback of the caller throws: its own error comes out, and no line blames the node", () => {
+    const fault = new Error("the caller's own table");
+
+    test("beforeSend: nothing leaves, and the nonce stays free", async () => {
+      const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+      const chain = world.server();
+      const { beforeSend } = store;
+      const failing = Object.assign(store, {
+        beforeSend: (hash: Hex) => {
+          if (store.hashes.length === 2) throw fault;
+          return beforeSend(hash);
+        },
+      });
+      await expect(onePass(chain, failing)).rejects.toBe(fault);
+      expect(world.asked.filter((asked) => asked === "broadcast")).toHaveLength(2);
+      expect(lines()).toEqual([]);
+
+      // At once, on the same server: its send lock counts no third send.
+      expect(await onePass(chain)).toMatchObject({ status: "published", sent: 10 });
+      expect(world.mined.map(({ nonce }) => nonce)).toEqual(
+        Array.from({ length: 12 }, (_, i) => FIRST_NONCE + i),
+      );
     });
-    expect(await onePass(world.server(), store)).toMatchObject({ why: "chain" });
-    expect(world.asked).not.toContain("broadcast");
-    expect(lines()).toMatchObject([{ call: "send", errorName: "TableError" }]);
+
+    test("onProgress: what was sent stays, and the next pass goes on", async () => {
+      const world = new FakeWorld();
+      const chain = world.server();
+      const store = Object.assign(new FakeProgressStore(), {
+        onProgress: () => {
+          throw fault;
+        },
+      });
+      await expect(onePass(chain, store)).rejects.toBe(fault);
+      expect(lines()).toEqual([]);
+      expect(await onePass(chain)).toMatchObject({ status: "published", sent: 11 });
+      expect(inShort(world.mined, CHARTER)).toEqual(sendsOf(1, 11));
+    });
   });
 
   test("another send of the key between the state and each of ours: the pass reads again and goes on", async () => {
@@ -407,13 +496,35 @@ describe("why nothing more is sent", () => {
     expect(await onePass(chain)).toMatchObject({ status: "published", sent: 9 });
   });
 
-  test("a call that would revert: reverted, and no send is counted", async () => {
-    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
-    const chain = world.server();
-    vi.spyOn(chain, "estimate").mockResolvedValue(null);
-    expect(await onePass(chain, store)).toEqual({ status: "pending", why: "reverted", at: START });
-    expect(store.hashes).toEqual([]);
-  });
+  test.each([
+    ["publish", 900, 0],
+    ["stagePart", 8_200, 1],
+    ["publishStaged", 8_200, 2],
+  ] as const)(
+    "the chain would refuse %s: reverted, one line names it, and no send is counted",
+    async (fn, length, staged) => {
+      const [world, store, text] = [new FakeWorld(), new FakeProgressStore(), textOfLength(length)];
+      const fingerprint = keccak256(text);
+      world.stage(draftIdOf(fingerprint, 1), partsOfText(text).slice(0, staged));
+      const chain = world.server();
+      vi.spyOn(chain, "estimate").mockResolvedValue(null);
+      expect(await onePass(chain, store, text)).toMatchObject({
+        status: "pending",
+        why: "reverted",
+      });
+      expect(store.hashes).toEqual([]);
+      // Not the line of a send that was mined and refused: that one names its transaction.
+      expect(lines()).toEqual([
+        {
+          opslog: "record_text_call_refused",
+          at: expect.any(String),
+          level: "error",
+          fingerprint,
+          fn,
+        },
+      ]);
+    },
+  );
 
   test("the estimate is asked at the block the state was read at", async () => {
     const world = new FakeWorld();
@@ -716,6 +827,53 @@ describe("the chain production runs on", () => {
       await expect(send(fail)).rejects.toThrow();
       expect(target.raw).toEqual([]);
       expect(await send(() => true)).toMatchObject({ status: "sent" });
+    });
+  });
+
+  describe("a prepared transaction that is not a call to the record", () => {
+    const data = encodeFunctionData({
+      abi: treasuryRecordAbi,
+      functionName: "stagePart",
+      args: [DRAFT, "0x01"],
+    });
+    const prepared = async () => {
+      const target = fillLikeArc({ pendingNonce: 7 });
+      const { arc } = on(target);
+      const call = await arc.prepareRecordCall({ to: RECORD, data, gas: 6_500_000n, ...FEES });
+      return { target, arc, call };
+    };
+
+    test("a native transfer, another address, another function: refused, and nothing is signed", async () => {
+      const { target, arc, call } = await prepared();
+      const leaves = vi.fn(() => true);
+      const asked = target.calls.length;
+      const natives = [
+        await arc.prepareNativeAsPlatform(OTHER, 1n),
+        await arc.prepareNativeAsPlatform(RECORD, 1n),
+      ];
+      expect(target.calls.length).toBeGreaterThan(asked);
+      const others = [
+        { ...call, to: OTHER },
+        { ...call, to: undefined },
+        { ...call, data: toFunctionSelector("transferOwnership(address)") },
+      ];
+      const before = target.calls.length;
+      for (const bad of [...natives, ...others])
+        await expect(arc.sendRecordCall(bad, { nonce: 7, leaves })).rejects.toThrow(
+          "ArcAdapter: a record call",
+        );
+      expect(leaves).not.toHaveBeenCalled();
+      expect(target.raw).toEqual([]);
+      // Refused before the node is asked anything.
+      expect(target.calls).toHaveLength(before);
+    });
+
+    test("what is checked is what is signed, whatever becomes of the object meanwhile", async () => {
+      const { target, arc, call } = await prepared();
+      const sending = arc.sendRecordCall(call, { nonce: 7, leaves: () => true });
+      Object.assign(call, { to: OTHER, data: "0x", value: 1n });
+      expect(await sending).toMatchObject({ status: "sent" });
+      expect(parseTransaction(target.raw[0]!)).toMatchObject({ to: RECORD.toLowerCase(), data });
     });
   });
 

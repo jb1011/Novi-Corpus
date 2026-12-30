@@ -577,13 +577,7 @@ export class ArcAdapter {
     maxPriorityFeePerGas: bigint;
   }): Promise<PreparedPlatformTx> {
     const { to, data, gas, maxFeePerGas, maxPriorityFeePerGas } = p;
-    const target = this.d.recordCallTarget;
-    if (!target || !isAddressEqual(to, target))
-      throw new Error(
-        "ArcAdapter: a record call goes to the configured Treasury Record and nowhere else",
-      );
-    if (!RECORD_TEXT_SELECTORS.has(data.slice(0, 10).toLowerCase()))
-      throw new Error("ArcAdapter: a record call only publishes texts, by one of three functions");
+    this.requireRecordCall({ to, data });
     const account = this.d.managerWallet.account;
     if (!account)
       throw new Error(
@@ -594,8 +588,22 @@ export class ArcAdapter {
     return { ...prepared, gas, ...fees };
   }
 
+  /** Refuses what is not one of the three calls that publish a text, sent to the Treasury Record. */
+  private requireRecordCall({ to, data }: { to?: Address | null; data?: Hex }): void {
+    const target = this.d.recordCallTarget;
+    if (!target || !to || !isAddressEqual(to, target))
+      throw new Error(
+        "ArcAdapter: a record call goes to the configured Treasury Record and nowhere else",
+      );
+    if (!data || !RECORD_TEXT_SELECTORS.has(data.slice(0, 10).toLowerCase()))
+      throw new Error("ArcAdapter: a record call only publishes texts, by one of three functions");
+  }
+
   /**
    * The second half, inside the sender lock: the call is sent with `nonce` or not at all.
+   *
+   * The prepared object passed through the caller's hands, so it is checked again, before the nonce
+   * is read and anything is signed; what is signed is a copy taken at that moment.
    *
    * The next nonce comes from the same ledger as every other platform send. When it is not `nonce`,
    * another send of this key came in between, and nothing is signed: `moved`. Then sign, `leaves`,
@@ -607,13 +615,15 @@ export class ArcAdapter {
     prepared: PreparedPlatformTx,
     p: { nonce: number; leaves: (hash: Hex) => boolean },
   ): Promise<{ status: "sent"; hash: Hex } | { status: "moved" } | { status: "held" }> {
+    const request = { ...prepared };
+    this.requireRecordCall(request);
     const sender = this.platformAddress;
     if (!sender)
       throw new Error("ArcAdapter: manager wallet has no account: refusing to send a record call");
     return withSenderLock(sender, async () => {
       const next = await nextSenderNonce(sender, () => this.pendingNonce(sender));
       if (next !== p.nonce) return { status: "moved" };
-      const { rawTx, txHash } = await this.signPlatformTx(prepared, "sendRecordCall", next);
+      const { rawTx, txHash } = await this.signPlatformTx(request, "sendRecordCall", next);
       if (!p.leaves(txHash)) return { status: "held" };
       await this.sendRawPlatformTx(rawTx);
       return { status: "sent", hash: txHash };

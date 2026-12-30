@@ -309,8 +309,9 @@ export class FakeWorld {
 /** How many servers were made: each is a lock of its own in `senderLock.ts`. */
 let servers = 0;
 
-/** What `publishText` runs on: one server's view of a {@link FakeWorld}, request by request as
- *  `publisherChainOf` and the adapter make them, over the real send lock and its floor. */
+/** What `publishText` runs on: one server's view of a {@link FakeWorld}, over the real send lock and
+ *  its floor. It makes the requests of `publisherChainOf` and the adapter in their order, but for
+ *  the one that prepares a transaction before the lock is taken: that one is not here. */
 export class FakePublisherChain implements PublisherChain {
   constructor(
     readonly world: FakeWorld,
