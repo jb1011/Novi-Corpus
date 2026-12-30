@@ -17,16 +17,25 @@ export const ERC1967_IMPLEMENTATION_SLOT: Hex =
 
 /**
  * The runtime code of OpenZeppelin's `ERC1967Proxy` (v5.1.0), as the factory deploys it, with its
- * metadata trailer cut: solc 0.8.24, evm paris, optimizer 200 runs, via IR. The full runtime is
- * 133 bytes: these 80 and a 53-byte trailer, the hash of the build's settings, which two builds of
- * the same source can differ in. The 80 bytes jump only inside themselves, so the trailer cannot
- * change what the code does. It holds no immutables, so every body has the same code.
+ * metadata trailer cut. One entry per compiler the factory is built with, both with evm paris,
+ * optimizer 200 runs, via IR:
+ *
+ * - the first, solc 0.8.24: 80 bytes, 133 with the trailer. The factory on Arc testnet was built
+ *   with it, so its bodies run this code.
+ * - the second, solc 0.8.38: 81 bytes, 134 with the trailer. The same steps; the newer compiler
+ *   pushes a zero again where the older one kept it on the stack, one byte more. A factory built
+ *   with 0.8.38 deploys this code.
+ *
+ * The trailer, 53 bytes in both, is the hash of the build's settings, which two builds of the same
+ * source can differ in. Each entry jumps only inside itself, so the trailer cannot change what the
+ * code does. It holds no immutables, so every body of one build has the same code.
  *
  * A list, so a later build of the factory adds its entry and the bodies created before still pass.
  * An entry is never removed while a body created on it exists.
  */
 export const STANDARD_PROXY_RUNTIMES: readonly Hex[] = Object.freeze([
   "0x60806040527f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc54600090819081906001600160a01b0316368280378136915af43d82803e15604b573d90f35b3d90fdfe",
+  "0x60806040527f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc5460009081906001600160a01b0316368280378136915af43d6000803e15604b573d6000f35b3d6000fdfe",
 ]);
 
 /**

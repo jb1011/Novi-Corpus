@@ -31,10 +31,11 @@ Check every row before any transaction. Nothing on chain can prove the first two
 | Requirement | Why |
 |---|---|
 | It inherits `LegalBody`. | The upgrade lock, the upgrade entry point and the counter read then cannot be replaced. |
-| It never writes the ERC-1967 implementation slot, and writes `manager`, `guardian` or `amendmentDelay` only when that is the stated purpose of the version. | A body's code moves only through the factory, and its roles stay what its guardian agreed to. |
-| It implements `migrate(uint256 fromVersion)` as `onlyManager reinitializer(N)`, even when there is nothing to set. | The factory calls it inside the upgrade and reverts the upgrade unless the body's counter then equals `N`. |
+| It never writes the ERC-1967 implementation slot, and writes `registrar`, `guardian` or `amendmentDelay` only when that is the stated purpose of the version. | A body's code moves only through the factory, and its roles stay what its guardian agreed to. |
+| It implements `migrate(uint256 fromVersion)` as `onlyRegistrar reinitializer(N)`, even when there is nothing to set. | The factory calls it inside the upgrade and reverts the upgrade unless the body's counter then equals `N`. |
 | `N` is the number the factory will list it under: `versionCount() + 1` at the time of publishing. | The number comes from the factory's list, not from the name the team gave the version. A withdrawn version still used its number. |
 | Its migration is cumulative: it runs every earlier version's step that `fromVersion` has not had. | Guardians may skip versions. |
+| It never changes a body's status in its one-time step, and never renumbers the three existing statuses. It may add a status after them. | After every move the factory requires the body's guardian, agent, fingerprint and status to read as before, and refuses the move otherwise. The factory and the contracts that read a body's status rely on Active being a fixed word. |
 | It only appends storage: every variable of the version before it keeps its slot, offset and type. | A moved variable corrupts every body that upgrades. The storage tests in `back/test/LegalBodyUpgradeStorage.t.sol` compare layouts; add the new version to them. |
 | It was reviewed, and its source is verified on the explorer at the address to be published. | A version is only as sound as its review and its verified source. |
 
