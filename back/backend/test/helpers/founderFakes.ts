@@ -8,10 +8,18 @@
  * test's hands. No test reaches a network.
  */
 import { randomBytes, randomUUID } from "node:crypto";
+import { inspect } from "node:util";
 import { TurnkeyRequestError } from "@turnkey/sdk-server";
 import type Database from "better-sqlite3";
-import type { Address } from "viem";
-import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { type Address, type Hex, toHex } from "viem";
+import {
+  type PrivateKeyAccount,
+  english,
+  generateMnemonic,
+  generatePrivateKey,
+  mnemonicToAccount,
+  privateKeyToAccount,
+} from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { vi } from "vitest";
 import { accessDepsOf } from "../../src/access/access";
@@ -50,7 +58,61 @@ export interface FakeFounderOrg {
   exported: boolean;
 }
 
-export const newKey = (): PrivateKeyAccount => privateKeyToAccount(generatePrivateKey());
+const privateKeys = new WeakMap<PrivateKeyAccount, Hex>();
+function keyOf(privateKey: Hex): PrivateKeyAccount {
+  const key = privateKeyToAccount(privateKey);
+  privateKeys.set(key, privateKey);
+  return key;
+}
+export const newKey = (): PrivateKeyAccount => keyOf(generatePrivateKey());
+/** The private key of a key made here, for a look at what must not hold it. An assertion is never
+ *  given one: its failure would print it. */
+export function privateKeyOf(key: PrivateKeyAccount): Hex {
+  const privateKey = privateKeys.get(key);
+  if (privateKey === undefined) throw new Error("this key was not made here");
+  return privateKey;
+}
+
+/** A recovery kit as the page makes one: words, made for the test and never printed, and the keys of
+ *  the first hundred addresses of their ordinary Ethereum path, m/44'/60'/0'/0/n. */
+export function newPhrase(): { phrase: string; keys: PrivateKeyAccount[] } {
+  const phrase = generateMnemonic(english);
+  // Their branch is worked out once: from the words, each address takes a tenth of a second.
+  const branch = mnemonicToAccount(phrase, { path: "m/44'/60'/0'/0" }).getHdKey();
+  const keys = Array.from({ length: 100 }, (_, n) => {
+    const { privateKey } = branch.deriveChild(n);
+    if (!privateKey) throw new Error("an address of the phrase has no private key");
+    return keyOf(toHex(privateKey));
+  });
+  return { phrase, keys };
+}
+
+const CONSOLE_LEVELS = ["log", "info", "warn", "error", "debug"] as const;
+const WHOLE = { depth: null, maxArrayLength: null, maxStringLength: null } as const;
+const asText = (args: unknown[]): string =>
+  args.map((arg) => (typeof arg === "string" ? arg : inspect(arg, WHOLE))).join(" ");
+
+/** Where `hearConsole` keeps what a harness's own spy takes from the console. */
+let heard: string[] | undefined;
+/** From now until `stop`, whatever is written to the console, at any level, is kept as text and
+ *  shown nowhere: before a harness is built, while it is open and once it is closed. */
+export function hearConsole(): { lines: readonly string[]; stop: () => void } {
+  const lines: string[] = [];
+  const before = CONSOLE_LEVELS.map((level) => ({ level, write: console[level] }));
+  for (const level of CONSOLE_LEVELS)
+    console[level] = (...args: unknown[]) => {
+      lines.push(asText(args));
+    };
+  heard = lines;
+  return {
+    lines,
+    stop: () => {
+      heard = undefined;
+      for (const { level, write } of before) console[level] = write;
+    },
+  };
+}
+
 /** A passkey's id as the browser gives it: base64url without padding. */
 export const newCredentialId = (): string => randomBytes(20).toString("base64url");
 
@@ -214,6 +276,15 @@ export function fakeFounderTurnkey() {
     };
   }
 
+  /** The next creation makes the account, and its answer never comes. */
+  function loseAnswer(): void {
+    over.createSubOrganization = async (input) => {
+      over.createSubOrganization = undefined;
+      await honest.createSubOrganization(input);
+      throw new TypeError("fetch failed");
+    };
+  }
+
   return {
     client,
     orgs,
@@ -223,6 +294,7 @@ export function fakeFounderTurnkey() {
     over,
     hold,
     holdCreation,
+    loseAnswer,
     calls: (call: Call) => asked.filter((c) => c === call).length,
     /** The filter answers that nothing is held, whatever is. */
     blind: () => {
@@ -368,6 +440,7 @@ export function founderHarness(
 
   const lines: Record<string, unknown>[] = [];
   const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    heard?.push(asText(args));
     const text = args.map(String).join(" ");
     try {
       const line = JSON.parse(text) as Record<string, unknown>;
