@@ -10,8 +10,6 @@ testnet, and the hash of each code is pinned in `src/guardianAccount/safeAccount
 | `proxyFactory` | SafeProxyFactory | Safe smart account | 1.4.1 | LGPL-3.0 | the same |
 | `fallbackHandler` | CompatibilityFallbackHandler | Safe smart account | 1.4.1 | LGPL-3.0 | the same |
 | `multiSend141` | MultiSend | Safe smart account | 1.4.1 | LGPL-3.0 | the same |
-| `safeModuleSetup` | SafeModuleSetup | Safe modules | none in the code | LGPL-3.0 (*) | https://github.com/safe-global/safe-modules |
-| `recoveryModule` | Social Recovery Module | Candide contracts | 0.2.0 | GPL-3.0 (*) | https://github.com/candidelabs/candide-contracts |
+| `safeModuleSetup` | SafeModuleSetup | Safe modules | 0.3.0 of the 4337 package | LGPL-3.0 | https://github.com/safe-global/safe-modules, tag `4337/v0.3.0`, `modules/4337/contracts/SafeModuleSetup.sol` |
+| `recoveryModule` | Social Recovery Module | Candide contracts | 0.2.0 | GPL-3.0 | https://github.com/candidelabs/candide-contracts, tag `recovery/v0.2.0`, `contracts/modules/social_recovery/SocialRecoveryModule.sol` |
 | `multicall3` | Multicall3 | Multicall | 3 | MIT | https://github.com/mds1/multicall3 |
-
-(*) Not yet confirmed against the project's own licence file.

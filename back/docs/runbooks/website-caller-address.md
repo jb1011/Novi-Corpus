@@ -81,7 +81,8 @@ deploy this build to mainnet until they have passed on testnet.
    On testnet it starts without it, and believes no header. All the website's visitors then share
    the limit on new accounts: ten at once, then ten an hour, for each address the website's server
    calls the API from. The next new wallet is refused with `429` and
-   `Too many new accounts from this network`. So set the secret on testnet too.
+   `Too many new accounts from this network`. Where Face ID is offered, they share the allowance of its
+   sign-up as well (section 4). So set the secret on testnet too.
 
    The API is not the only program that loads these settings. On mainnet each program that loads
    them stops with the same error, before it does anything, when the secret is missing: the API
@@ -126,16 +127,25 @@ journalctl -u legalbody-api --since "$started" | grep '"opslog":"website_caller_
   ```
 
 The seen and refused lines are written only when a request that carries the header reaches a door
-that keeps a limit or a count per caller: the first sign-in of a new wallet (`POST /auth/verify`,
-the limit on new accounts), founding applications, the public lookups and the doors that share their
-allowance (the statement by agent, its Charter and the paid verification), the three notice doors,
-and the statement read record. The sign-in of a wallet that has an account takes nothing from the
-limit, and the doors behind a sign-in keep none, so that traffic writes no line. A website that
-stops sending the header writes no line at all. So the lines must be looked for: nothing raises an
-alarm by itself.
+that keeps a limit or a count per caller:
+
+- the sign-in (`POST /auth/verify`), once the wallet's signature is checked. A new wallet takes one
+  from the limit on new accounts. A wallet that has an account takes nothing from it; when its page
+  says that it came with Face ID, and we know no such sign-up for it, it takes one from an allowance
+  of ten at once, then ten a minute;
+- the two open doors of a founder's sign-up with Face ID, where the guardian accounts are on
+  (`guardian-accounts.md`): the challenge (`POST /founder/passkey/challenge`), ten at once, then ten a
+  minute, and the passkey (`POST /founder/passkey`), which takes one from the limit on new accounts
+  the first time it is posted and one from the challenge's allowance each time after;
+- founding applications, the public lookups and the doors that share their allowance (the statement by
+  agent, its Charter and the paid verification), the three notice doors, and the statement read record.
+
+The doors behind a sign-in keep no such limit, so that traffic writes no line. A website that stops
+sending the header writes no line at all. So the lines must be looked for: nothing raises an alarm by
+itself.
 
 One more line can point at a broken hop: `{"opslog":"new_account_limited","at":"…"}`, one for each
-new wallet the limit on new accounts refused, with no address in it. Several of them from ordinary
+new wallet, or new Face ID, that the limit on new accounts refused, with no address in it. Several of them from ordinary
 sign-ups, with no seen line since the start, mean the website's visitors are counted as one caller.
 
 If the seen line does not come within a few minutes of that lookup, the hop is not working. Run the
