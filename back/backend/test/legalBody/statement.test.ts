@@ -80,7 +80,7 @@ function verify(over: Partial<VerifyInput> & { signature: Hex }) {
   return verifyStatement({
     chainId: CHAIN_ID,
     factory: FACTORY,
-    tenant: owner.address,
+    guardian: owner.address,
     text: STATEMENT_OF_AUTHORITY,
     fields: FIELDS,
     issuedAt: NOW,
@@ -294,7 +294,7 @@ describe("verifyStatement", () => {
     expect(await outcome({ fields: theirs, signature: signedByTenant })).toBe("wrong_wording");
     const signedByGuardian = await signServed(messageAt(NOW, theirs), { signer: stranger });
     expect(await outcome({ fields: theirs, signature: signedByGuardian })).toBe("wrong_wording");
-    // The guardian is the tenant as the session spells it, checksummed.
+    // The guardian in the fields is the guardian given, as the session spells it: checksummed.
     const lowerCase = fieldsFor(owner.address.toLowerCase() as Address);
     const signedLowerCase = await signServed(messageAt(NOW, lowerCase));
     expect(await outcome({ fields: lowerCase, signature: signedLowerCase })).toBe("wrong_wording");

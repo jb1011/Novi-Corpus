@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { type Hex, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import {
   type NewCompanyDeclaration,
   SqliteCompanyDeclarationRepository,
@@ -12,6 +13,7 @@ import {
 } from "../../src/persistence/companyRepository";
 import { migrate } from "../../src/persistence/db";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
+import { acct } from "../helpers/accounts";
 
 const TENANT_A = getAddress("0x00000000000000000000000000000000000000a1");
 const TENANT_B = getAddress("0x00000000000000000000000000000000000000b2");
@@ -37,7 +39,7 @@ afterEach(() => db.close());
 function declaration(over: Partial<NewCompanyDeclaration> = {}): NewCompanyDeclaration {
   return {
     companyId: "co_1",
-    tenantId: TENANT_A,
+    tenantId: acct(TENANT_A),
     humanNullifier: "nullifier-0001",
     declarantName: "Ada Example",
     declarantTitle: "Manager",
@@ -222,6 +224,28 @@ describe("a declaration", () => {
     expect(declarations.find("co_unknown")).toBeUndefined();
   });
 
+  test("a tenant that is not an account id is refused at the write, and nothing is written", () => {
+    for (const tenantId of ["0x1234", "tenant-1", "", "acct_0123", `acct_${"AB".repeat(16)}`])
+      expect(
+        () => declarations.insert(declaration({ tenantId: tenantId as AccountId })),
+        tenantId,
+      ).toThrow("tenantId must be an account id");
+    expect(rowsOf()).toEqual([]);
+  });
+
+  test("a legacy id given in another letter case is written in its EIP-55 spelling", () => {
+    const input = declaration({ tenantId: TENANT_A.toLowerCase() as AccountId });
+    declarations.insert(input);
+    expect(rowsOf().map((r) => r.tenant_id)).toEqual([acct(TENANT_A)]);
+    expect(declarations.find("co_1")).toEqual({
+      ...input,
+      tenantId: acct(TENANT_A),
+      filingKey: "TEST0001",
+      piiErasedAt: null,
+      createdAt: expect.stringMatching(SQLITE_UTC),
+    });
+  });
+
   test("every spelling of one filing number is listed under its key, oldest first", () => {
     declarations.insert(declaration({ companyId: "co_1", filingNumber: "TEST-00-01" }));
     declarations.insert(
@@ -229,7 +253,7 @@ describe("a declaration", () => {
         companyId: "co_2",
         filingNumber: "TEST-0001",
         statementDigest: H("d2"),
-        tenantId: TENANT_B,
+        tenantId: acct(TENANT_B),
       }),
     );
     declarations.insert(
@@ -265,7 +289,7 @@ describe("a declaration", () => {
     declarations.insert(declaration());
     const before = rowsOf();
     const second = () =>
-      declarations.insert(declaration({ companyId: "co_2", tenantId: TENANT_B }));
+      declarations.insert(declaration({ companyId: "co_2", tenantId: acct(TENANT_B) }));
     expect(second).toThrow(/never replaced/);
     expect(rowsOf()).toEqual(before);
     // The index holds on its own: with the insert guard set aside, the same insert fails on it.

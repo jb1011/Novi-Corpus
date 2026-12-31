@@ -22,6 +22,7 @@ import {
 } from "../../src/persistence/companyRepository";
 import { migrate } from "../../src/persistence/db";
 import type { FormationRequestRecord } from "../../src/persistence/formationRepository";
+import { acct } from "../helpers/accounts";
 
 /** Invented values only: no real person, company, filing number or wallet. */
 const TENANT = getAddress("0x00000000000000000000000000000000000000a1");
@@ -439,7 +440,7 @@ describe("publicCompanyNames", () => {
     company(companyId, "customer");
     declarations.insert({
       companyId,
-      tenantId: TENANT,
+      tenantId: acct(TENANT),
       humanNullifier: "nullifier-0001",
       declarantName: "Ada Example",
       declarantTitle: "Manager",

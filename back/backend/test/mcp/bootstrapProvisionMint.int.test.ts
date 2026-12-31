@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
@@ -11,6 +12,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -55,15 +57,18 @@ let apiKeys: SqliteApiKeyStore;
 let passkeys: SqlitePasskeyStore;
 let linkCodes: SqliteLinkCodeStore;
 let app: ReturnType<typeof buildApiApp>;
+/** The account the wallet signed in to. */
+let accountId: AccountId;
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -110,9 +115,11 @@ async function login(a: ReturnType<typeof buildApiApp>) {
   return body.token as string;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallet signs in first: its agents and passkeys are under the account it opens.
+  ({ accountId } = await signInAs(sessionDepsOf(db), account, "s"));
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   passkeys = new SqlitePasskeyStore(db);
@@ -138,6 +145,7 @@ beforeEach(() => {
     passkeys,
     linkCodes,
     mcpPublicUrl: "https://mcp.example.com/mcp",
+    ...sessionDepsOf(db),
   } as never);
 });
 afterEach(() => db.close());
@@ -145,7 +153,7 @@ afterEach(() => db.close());
 test("POST /bootstrap-connection with capability:'provision' mints a key that passes both acting-tool gates end-to-end", async () => {
   const jwt = await login(app);
   const entityId = repoSeed(account.address, "agent1");
-  const guardianPasskeyId = passkeys.store(account.address, VALID_PASSKEY);
+  const guardianPasskeyId = passkeys.store({ accountId, wallet: account.address }, VALID_PASSKEY);
 
   const res = await app.request("/bootstrap-connection", {
     method: "POST",
@@ -158,7 +166,7 @@ test("POST /bootstrap-connection with capability:'provision' mints a key that pa
 
   // verify() returns the capability as "provision"...
   expect(apiKeys.verify(body.apiKey)).toMatchObject({
-    tenantId: account.address,
+    tenantId: accountId,
     entityId: null,
     capability: "provision",
   });

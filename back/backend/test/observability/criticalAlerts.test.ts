@@ -203,6 +203,23 @@ describe("alertOf: which lines, and which fields leave", () => {
     expect(alertOf("legal_body_pot_off", { level: "warn", code: "setting" })).toBeUndefined();
     expect(alertOf("legal_body_pot_on", { level: "info", afterFailures: 1 })).toBeUndefined();
   });
+
+  test("the notice reader's stall line (changeNotices.ts): the lag in blocks leaves and never shapes the key, so a lag that grows is one alert; the blocks stay in the journal", () => {
+    const behind = (lagBlocks: number) =>
+      alertOf("legal_body_change_reader_behind", {
+        level: "error",
+        severity: "CRITICAL",
+        lagBlocks,
+        nextBlock: 1_000,
+        headBlock: 1_000 + lagBlocks - 1,
+      });
+    expect(behind(1_801)).toEqual({
+      rule: "legal_body_change_reader_behind",
+      key: "legal_body_change_reader_behind",
+      detail: { lagBlocks: 1_801 },
+    });
+    expect(behind(9_000)?.key).toBe(behind(1_801)?.key);
+  });
 });
 
 describe("buildCriticalAlerts: posting", () => {
@@ -271,6 +288,23 @@ describe("buildCriticalAlerts: posting", () => {
       detail: { sessionId: "ab12", ageHours: 7, repeats: 5 },
     });
     expect(REPEAT_AFTER_MS).toBe(60 * MINUTE);
+  });
+
+  test("the notice reader's stall, written every run of a sweep every 30 seconds for 90 minutes: two posts, the second saying how many runs were held back", async () => {
+    const alerts = build();
+    for (let run = 0; run < 180; run += 1) {
+      alerts.tap("legal_body_change_reader_behind", {
+        level: "error",
+        severity: "CRITICAL",
+        lagBlocks: 1_801 + 60 * run,
+      });
+      await alerts.idle();
+      clock.now += MINUTE / 2;
+    }
+    expect(posts.map((p) => p.body.detail)).toEqual([
+      { lagBlocks: 1_801 },
+      { lagBlocks: 1_801 + 60 * 120, repeats: 119 },
+    ]);
   });
 
   test("two keys are two alerts", async () => {
@@ -490,6 +524,62 @@ describe("the audit's round", () => {
       expect(p.body.detail).toEqual({});
       expect(JSON.stringify(p.body)).not.toMatch(/0x3C44CdDd|partyId|0b5e7c1a/);
     }
+  });
+
+  test("a founder's sign-in we could not stand behind: each account is its own alert inside the hour, so one never hides another, and its id stays in the journal", async () => {
+    const rule = "founder_sign_in_provider_changed";
+    const line = (subOrganizationId: string, reason: string) => ({
+      level: "error",
+      severity: "CRITICAL",
+      reasons: [reason],
+      subOrganizationId,
+    });
+    const alerts = build();
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000a", "account_closed"));
+    clock.now += 5 * MINUTE;
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000b", "login_feature_on"));
+    alerts.tap(rule, line("0b5e7c1a-0000-4000-8000-00000000000b", "login_feature_on"));
+    await alerts.idle();
+    expect(posts).toHaveLength(2);
+    for (const p of posts) {
+      expect(p.body.detail).toEqual({});
+      expect(JSON.stringify(p.body)).not.toMatch(/subOrganizationId|0b5e7c1a/);
+    }
+  });
+
+  test("a company's guardian account in trouble: each account is its own alert inside the hour, and its id stays in the journal; what stops them all is one", async () => {
+    const id = (n: string) => `ga_${n.repeat(32)}`;
+    const line = { level: "error", severity: "CRITICAL" };
+    const alerts = build();
+    for (const guardianAccountId of [id("a"), id("b"), id("b")])
+      alerts.tap("guardian_account_not_as_planned", { ...line, code: "owners", guardianAccountId });
+    for (const waitingAccountId of [id("a"), id("b"), id("c")])
+      alerts.tap("guardian_account_creates_capped", { ...line, kind: "all", waitingAccountId });
+    await alerts.idle();
+    expect(posts.map((p) => [p.body.rule, p.body.detail])).toEqual([
+      ["guardian_account_not_as_planned", { code: "owners" }],
+      ["guardian_account_not_as_planned", { code: "owners" }],
+      ["guardian_account_creates_capped", { kind: "all" }],
+    ]);
+    expect(JSON.stringify(posts)).not.toMatch(/AccountId|ga_/);
+  });
+
+  test("the organization a stranger names, and one that was just made wrong, are one alert an hour whatever their ids", async () => {
+    const alerts = build();
+    for (let i = 0; i < MAX_QUEUE + 10; i += 1) {
+      const id = `0b5e7c1a-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      const line = { level: "error", severity: "CRITICAL" };
+      alerts.tap("founder_sign_in_provider_changed", { ...line, claimedOrganizationId: id });
+      alerts.tap("founder_account_not_clean", { ...line, madeOrganizationId: id });
+    }
+    alerts.tap("unrelated", { severity: "CRITICAL" });
+    await alerts.idle();
+    expect(posts.map((p) => p.body.rule)).toEqual([
+      "founder_sign_in_provider_changed",
+      "founder_account_not_clean",
+      "unrelated",
+    ]);
+    expect(JSON.stringify(posts)).not.toContain("0b5e7c1a");
   });
 
   test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {

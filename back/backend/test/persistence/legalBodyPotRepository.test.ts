@@ -1,7 +1,8 @@
 /**
  * The pot's notes: what the guardian of a legal body noted about the company's pot, append-only.
- * A `declared` note holds the address with the birth details it was recomputed from and the
- * version of the declaration the guardian ticked; a `removed` note takes the pot off the record.
+ * A `declared` note holds the address with the birth details it was recomputed from, the version
+ * of the declaration the guardian ticked and the guardian that declared it; a `removed` note takes
+ * the pot off the record.
  * The latest note says what is on the record; earlier declared notes are former pots.
  *
  * The repository over a real in-memory database. G, A and P are the real run's public addresses,
@@ -16,6 +17,7 @@ import {
   SqliteLegalBodyPotRepository,
 } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import { CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
 import {
   type LegalBodyStores,
@@ -47,7 +49,8 @@ afterEach(() => {
 /** A draft legal body of G: the notes' foreign key needs a body, in any state. */
 function body(): LegalBodyRecord {
   return s.repo.create({
-    tenantId: G,
+    tenantId: acct(G),
+    guardian: G,
     companyId: customerCompany(s, G),
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -62,15 +65,24 @@ const declared = (legalBodyId: string, address: Address, at: number, birth = BIR
     address,
     birth,
     declarationVersion: "pot-declaration-1",
+    guardian: G,
     at,
   });
 const removed = (legalBodyId: string, address: Address, at: number) =>
-  pots.append({ legalBodyId, act: "removed", address, birth: null, declarationVersion: null, at });
+  pots.append({
+    legalBodyId,
+    act: "removed",
+    address,
+    birth: null,
+    declarationVersion: null,
+    guardian: null,
+    at,
+  });
 
 const rows = () => s.db.prepare("SELECT * FROM pot_declarations").all();
 
 describe("append, latest and list", () => {
-  test("a declared note is stored with its birth details and the declaration's version, checksummed, declared by the guardian at the time given", () => {
+  test("a declared note is stored with its birth details, the declaration's version and its guardian, checksummed, declared by the guardian at the time given", () => {
     const b = body();
     const note = pots.append({
       legalBodyId: b.legalBodyId,
@@ -78,6 +90,7 @@ describe("append, latest and list", () => {
       address: V3_ADDRESS.toLowerCase() as Address,
       birth: { ...BIRTH, agentWallet: A.toLowerCase() as Address },
       declarationVersion: "pot-declaration-1",
+      guardian: G.toLowerCase() as Address,
       at: T,
     });
     const expected = {
@@ -86,6 +99,7 @@ describe("append, latest and list", () => {
       address: V3_ADDRESS,
       birth: BIRTH,
       declarationVersion: "pot-declaration-1",
+      guardian: G,
       declaredBy: "guardian",
       declaredAt: T,
     };
@@ -95,7 +109,7 @@ describe("append, latest and list", () => {
     expect(pots.latest(body().legalBodyId)).toBeUndefined();
   });
 
-  test("a removed note holds no birth details and no version", () => {
+  test("a removed note holds no birth details, no version and no guardian", () => {
     const b = body();
     declared(b.legalBodyId, V3_ADDRESS, T);
     const off = removed(b.legalBodyId, V3_ADDRESS, T + 5);
@@ -105,6 +119,7 @@ describe("append, latest and list", () => {
       address: V3_ADDRESS,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       declaredBy: "guardian",
       declaredAt: T + 5,
     });
@@ -143,6 +158,7 @@ describe("append, latest and list", () => {
       address: V3_ADDRESS,
       birth: BIRTH,
       declarationVersion: "pot-declaration-1",
+      guardian: G,
       at: T,
     };
     for (const [label, bad] of [
@@ -161,8 +177,12 @@ describe("append, latest and list", () => {
       ["a ceiling with a leading zero", { birth: { ...BIRTH, ceilingUnits: "050000000" } }],
       ["a first key that is the zero address", { birth: { ...BIRTH, agentWallet: zeroAddress } }],
       ["a first key that is not an address", { birth: { ...BIRTH, agentWallet: "0xabc" } }],
+      ["a declared note without its guardian", { guardian: null }],
+      ["a guardian that is the zero address", { guardian: zeroAddress }],
+      ["a guardian that is not an address", { guardian: "0x1234" }],
       ["a removed note with a birth", { act: "removed" }],
       ["a removed note with a version", { act: "removed", birth: null }],
+      ["a removed note with a guardian", { act: "removed", birth: null, declarationVersion: null }],
       ["a time in milliseconds", { at: T * 1000 }],
     ] as const)
       expect(() => pots.append({ ...base, ...bad } as never), label).toThrow(LegalBodyInputError);
@@ -198,9 +218,10 @@ describe("the table holds itself", () => {
         .prepare(
           `INSERT INTO pot_declarations
              (legal_body_id, act, address, salt_nonce, birth_agent_wallet, birth_ceiling_units,
-              declaration_version, declared_by, declared_at)
+              declaration_version, guardian, declared_by, declared_at)
            VALUES (@legal_body_id, @act, @address, @salt_nonce, @birth_agent_wallet,
-                   @birth_ceiling_units, @declaration_version, @declared_by, @declared_at)`,
+                   @birth_ceiling_units, @declaration_version, @guardian, @declared_by,
+                   @declared_at)`,
         )
         .run({
           legal_body_id: b.legalBodyId,
@@ -210,6 +231,7 @@ describe("the table holds itself", () => {
           birth_agent_wallet: A,
           birth_ceiling_units: "50000000",
           declaration_version: "pot-declaration-1",
+          guardian: G,
           declared_by: "guardian",
           declared_at: T,
           ...cols,
@@ -219,22 +241,27 @@ describe("the table holds itself", () => {
       birth_agent_wallet: null,
       birth_ceiling_units: null,
       declaration_version: null,
+      guardian: null,
     };
     for (const [label, cols] of [
       ["declared without its salt", { salt_nonce: null }],
       ["declared without its first key", { birth_agent_wallet: null }],
       ["declared without its ceiling", { birth_ceiling_units: null }],
       ["declared without its version", { declaration_version: null }],
-      ["declared with none of the four", none],
-      ["removed with all four", { act: "removed" }],
+      ["declared without its guardian", { guardian: null }],
+      ["declared with none of the five", none],
+      ["removed with all five", { act: "removed" }],
       ["removed with its salt", { ...none, act: "removed", salt_nonce: "1" }],
       ["removed with its first key", { ...none, act: "removed", birth_agent_wallet: A }],
       ["removed with its ceiling", { ...none, act: "removed", birth_ceiling_units: "1" }],
       ["removed with a version", { ...none, act: "removed", declaration_version: "v" }],
+      ["removed with a guardian", { ...none, act: "removed", guardian: G }],
       ["another act", { act: "replaced" }],
       ["the zero address", { address: zeroAddress }],
       ["an address that is not one", { address: "0x1234" }],
       ["a first key that is the zero address", { birth_agent_wallet: zeroAddress }],
+      ["a guardian that is the zero address", { guardian: zeroAddress }],
+      ["a guardian that is not an address", { guardian: "0x1234" }],
       ["a salt with a leading zero", { salt_nonce: "01" }],
       ["a salt of 79 digits", { salt_nonce: "1".repeat(79) }],
       ["a salt that is a number", { salt_nonce: 1 }],
@@ -276,10 +303,10 @@ describe("an address belongs to one legal body (Ruling R29)", () => {
         .prepare(
           `INSERT INTO pot_declarations
              (legal_body_id, act, address, salt_nonce, birth_agent_wallet, birth_ceiling_units,
-              declaration_version, declared_at)
-           VALUES (?, 'declared', ?, '1', ?, '50000000', 'pot-declaration-1', ?)`,
+              declaration_version, guardian, declared_at)
+           VALUES (?, 'declared', ?, '1', ?, '50000000', 'pot-declaration-1', ?, ?)`,
         )
-        .run(two.legalBodyId, V3_ADDRESS.toLowerCase(), A, T + 20),
+        .run(two.legalBodyId, V3_ADDRESS.toLowerCase(), A, G, T + 20),
     ).toThrow(/one legal body/);
     // Taken off the first body's record, the address is still the first body's.
     removed(one.legalBodyId, V3_ADDRESS, T + 30);

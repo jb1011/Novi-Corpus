@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
+import { accountIdFromStored, accountIdLower } from "../accounts/accountId";
 import { isResidenceCountry, isResidencePlace, residenceServed } from "../identity/residence";
-import { checksummed } from "./legalBodyInput";
 
 /**
  * THE GUARDIAN'S DECLARATIONS OF WHERE THEY LIVE, THE OPERATOR'S DECISIONS ON A HELD ANSWER, AND
@@ -253,11 +253,11 @@ const OTHER_CHARACTER = /\p{C}/u;
 const MIN_UNIX_MS = 100_000_000_000;
 const MAX_UNIX_MS = 99_999_999_999_999;
 
-/** The wallet in the spelling rows store it: lower case. */
+/** The account id in the spelling rows store it: lower case. */
 function storedTenant(kind: RowKind, value: unknown): string {
-  const address = typeof value === "string" ? checksummed(value) : null;
-  if (address === null) refuse(kind, "tenantId", "must be a 0x address");
-  return address.toLowerCase();
+  const id = accountIdFromStored(value);
+  if (id === null) refuse(kind, "tenantId", "must be an account id");
+  return accountIdLower(id);
 }
 
 /** Text of 1 to `max` code points holding no character of class `\p{C}`. */

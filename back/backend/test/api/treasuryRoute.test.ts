@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Address, getAddress, zeroAddress } from "viem";
 import { type Mock, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
@@ -23,6 +24,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyTreasuryRepository } from "../../src/persistence/legalBodyTreasuryRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, ANVIL_ACCOUNT_3, CHAIN_ID } from "../helpers/customerCompanyFixtures";
 import {
   JWT_SECRET,
@@ -30,7 +32,6 @@ import {
   answerOf,
   call,
   legalBodyOrderDeps,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import {
   CLOCK_MS,
@@ -69,7 +70,14 @@ let clock: number;
 let getAgentWallet: Mock<(agentId: bigint) => Promise<Address>>;
 let printed: string[];
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) =>
+  (await signInAs(sessionDepsOf(s.db), who)).token;
+
+beforeEach(async () => {
   s = openStatementStores();
   treasuries = new SqliteLegalBodyTreasuryRepository(s.db);
   chain = new FakeStatementChain();
@@ -81,6 +89,7 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     printed.push(args.map(String).join(" "));
   });
+  guardianAccount = (await signInAs(sessionDepsOf(s.db), guardian)).accountId;
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -113,6 +122,7 @@ function makeApp(o: { orders?: Partial<LegalBodyOrderDeps>; treasury?: boolean }
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(s.db),
     chainId: CHAIN_ID,
     now: () => clock,
     repo: new SqliteEntityRepository(s.db),
@@ -154,16 +164,16 @@ type App = ReturnType<typeof makeApp>;
 /** A linked body of the tenant for agent 42, linked on chain too, the registry showing `wallet`
  *  as the agent's wallet (the attach done). */
 function linkedBody(wallet: Address = WALLET): LegalBodyRecord {
-  const companyId = readyCompany(s);
+  const companyId = readyCompany(s, { account: guardianAccount });
   s.checks.append(passedCheck(companyId));
-  const row = bodyIn("linked", s, companyId);
+  const row = bodyIn("linked", s, companyId, { account: guardianAccount });
   chain.link(row, { wallet });
   return row;
 }
 
 const declareOver = async (app: App, id: string, body: unknown, token?: string) =>
   answerOf(
-    await call(app, "POST", treasuryPath(id), token ?? (await sessionOf(guardian)), body as object),
+    await call(app, "POST", treasuryPath(id), token ?? (await tokenOf(guardian)), body as object),
   );
 
 const lookup = async (app: App, path: string) => {
@@ -242,7 +252,7 @@ describe("the door, POST /legal-body-orders/:id/treasury", () => {
         app,
         row.legalBodyId,
         { address: WALLET, provider: "own_key" },
-        await sessionOf(unverified),
+        await tokenOf(unverified),
       ),
     ).toMatchObject({ status: 403, body: { error: { code: "guardian_not_verified" } } });
     expect(take).not.toHaveBeenCalled();
@@ -260,9 +270,9 @@ describe("the door, POST /legal-body-orders/:id/treasury", () => {
   });
 
   test("a body that is not linked: 409 order_closed, with no registry read", async () => {
-    const companyId = readyCompany(s);
+    const companyId = readyCompany(s, { account: guardianAccount });
     s.checks.append(passedCheck(companyId));
-    const row = bodyIn("deployed", s, companyId);
+    const row = bodyIn("deployed", s, companyId, { account: guardianAccount });
     expect(
       await declareOver(makeApp(), row.legalBodyId, { address: WALLET, provider: "own_key" }),
     ).toMatchObject(refused(409, "order_closed"));
@@ -335,9 +345,12 @@ describe("the door, POST /legal-body-orders/:id/treasury", () => {
   });
 
   test("a row of another factory is read-only here: 409 other_deployment, with no registry read", async () => {
-    const companyId = readyCompany(s);
+    const companyId = readyCompany(s, { account: guardianAccount });
     s.checks.append(passedCheck(companyId));
-    const row = bodyIn("linked", s, companyId, { factory: OTHER_FACTORY });
+    const row = bodyIn("linked", s, companyId, {
+      factory: OTHER_FACTORY,
+      account: guardianAccount,
+    });
     expect(
       await declareOver(makeApp(), row.legalBodyId, { address: WALLET, provider: "own_key" }),
     ).toMatchObject(refused(409, "other_deployment"));
@@ -350,7 +363,7 @@ describe("the door, POST /legal-body-orders/:id/treasury", () => {
     expect((await call(app, "POST", treasuryPath(row.legalBodyId), undefined, {})).status).toBe(
       401,
     );
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     expect(
       await answerOf(await call(app, "POST", treasuryPath(row.legalBodyId), token, "{not json")),
     ).toMatchObject({ status: 400, body: { error: { code: "validation_error" } } });
@@ -369,7 +382,7 @@ describe("the door, POST /legal-body-orders/:id/treasury", () => {
   test("without the treasury's deps the door is not mounted, and the lookups serve treasury null", async () => {
     const row = linkedBody();
     const app = makeApp({ treasury: false });
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const res = await call(app, "POST", treasuryPath(row.legalBodyId), token, {
       address: WALLET,
       provider: "own_key",
@@ -424,9 +437,9 @@ describe("a body Novi no longer states as in force", () => {
   });
 
   test("a body whose company is not paid for yet reads pending: the block is served", async () => {
-    const companyId = readyCompany(s, { status: "draft" });
+    const companyId = readyCompany(s, { status: "draft", account: guardianAccount });
     s.checks.append(passedCheck(companyId));
-    const row = bodyIn("linked", s, companyId);
+    const row = bodyIn("linked", s, companyId, { account: guardianAccount });
     chain.link(row, { wallet: WALLET });
     const app = makeApp();
     const declared = await declareOver(app, row.legalBodyId, {

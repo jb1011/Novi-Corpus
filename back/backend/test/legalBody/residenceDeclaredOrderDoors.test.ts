@@ -20,8 +20,9 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/errors";
 import type { IdentityDeps } from "../../src/identity/state";
@@ -46,6 +47,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { withScreening } from "../../src/screening/screen";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { acct, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   SANDBOX_TYPED,
@@ -66,12 +68,12 @@ import {
   call,
   customerCompany,
   fakeLinkChainMembers,
+  headFollowing,
   legalBodyOrderDeps,
   legalTextsWithStatus,
   linkFor,
   noChain,
   openLegalBodyStores,
-  sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
 import { potBody } from "../helpers/potFixtures";
@@ -87,6 +89,9 @@ import { clearScreening } from "../helpers/screeningFixtures";
 /** anvil's published account #2: the Guardian, a verified human. A test key, never a real wallet. */
 const guardian = ANVIL_ACCOUNT_2;
 const NULLIFIER = "3001";
+/** The nullifier of the human record of the account a case through the API signs in to: one
+ *  human, one account, so not the legacy id's. */
+const SIGNED_IN_NULLIFIER = "3011";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const TX: DeclaredPlace = { country: "USA", region: "TX" };
@@ -130,6 +135,9 @@ let residences: SqliteResidenceRepository;
 let nowMs: number;
 /** The residence clock: each declaration and decision a minute after the one before. */
 let clock: number;
+/** The Guardian's account and its human record's nullifier, which the fixtures below write under:
+ *  the legacy id and NULLIFIER, unless a case through the API signed in first (`signIn`). */
+let me: { account: AccountId; nullifier: string };
 
 beforeEach(() => {
   const db = openDatabase(":memory:");
@@ -142,8 +150,17 @@ beforeEach(() => {
   clock = nowMs - DAY_MS;
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  recordHuman(s.store, guardian.address, NULLIFIER, nowMs - DAY_MS);
+  me = { account: acct(guardian.address), nullifier: NULLIFIER };
+  recordHuman(s.store, me.account, me.nullifier, nowMs - DAY_MS);
 });
+
+/** The Guardian signs in, as a case through the API does first: the fixtures then write under
+ *  the account it got, with a human record of its own. */
+async function signIn(): Promise<void> {
+  const { accountId } = await signInAs(sessionDepsOf(s.db), guardian);
+  me = { account: accountId, nullifier: SIGNED_IN_NULLIFIER };
+  recordHuman(s.store, me.account, me.nullifier, nowMs - DAY_MS);
+}
 afterEach(() => {
   vi.restoreAllMocks();
   s.db.close();
@@ -151,18 +168,18 @@ afterEach(() => {
 
 /** A verified Guardian: a passed identity record due for renewal in three years. */
 const verified = (): void => {
-  recordIdentity(identityRepo, guardian.address, {
+  recordIdentity(identityRepo, me.account, {
     at: nowMs - 30 * DAY_MS,
     expiresAt: nowMs + 3 * 365 * DAY_MS,
-    nullifier: NULLIFIER,
+    nullifier: me.nullifier,
   });
 };
 
 /** The Guardian declares `place`, on production unless told otherwise. */
 function declare(place: DeclaredPlace, environment: "sandbox" | "production" = "production") {
   clock += 60_000;
-  return declareResidence(residences, guardian.address, place, {
-    nullifier: NULLIFIER,
+  return declareResidence(residences, me.account, place, {
+    nullifier: me.nullifier,
     at: clock,
     environment,
   });
@@ -171,7 +188,7 @@ function declare(place: DeclaredPlace, environment: "sandbox" | "production" = "
 /** An operator's decision on the Guardian's latest declaration. */
 function decide(decision: "accepted" | "refused") {
   clock += 60_000;
-  return decideResidence(residences, guardian.address, decision, clock);
+  return decideResidence(residences, me.account, decision, clock);
 }
 
 /** The declared doors of a production deployment that serves the Charter pair (its declaration a
@@ -204,9 +221,9 @@ function orderDoors(over: Partial<LegalBodyOrderDeps> = {}): LegalBodyOrderDeps 
 let filings = 0;
 /** A checked company of the Guardian's own, declared under the Charter pair's declaration. */
 const company = (): string =>
-  customerCompany(s, guardian.address, {
+  customerCompany(s, me.account, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
-    humanNullifier: NULLIFIER,
+    humanNullifier: me.nullifier,
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
 
@@ -290,17 +307,17 @@ async function atTheThreeEntries(
   return {
     statement: await outcomeOf(() =>
       withScreening(declared.screening, tenant, () =>
-        prepareCustomerStatement(declared, tenant, DECLARED),
+        prepareCustomerStatement(declared, legacyCaller(tenant), DECLARED),
       ),
     ),
     create: await outcomeOf(() =>
       withScreening(declared.screening, tenant, () =>
-        createCustomerCompany(declared, tenant, SIGNED),
+        createCustomerCompany(declared, legacyCaller(tenant), SIGNED),
       ),
     ),
     order: await outcomeOf(() =>
       withScreening(orders.screening, tenant, () =>
-        createOrder(orders, tenant, orderOn(companyId)),
+        createOrder(orders, legacyCaller(tenant), orderOn(companyId)),
       ),
     ),
   };
@@ -377,7 +394,7 @@ describe("the declared door's two entries and the order door on production, on t
     const statement = await withScreening(screening, guardian.address, () =>
       prepareCustomerStatement(
         declaredDoors({ text: APPROVED_CHARTER_DECLARATION, screening }),
-        guardian.address,
+        legacyCaller(guardian.address),
         DECLARED,
       ),
     );
@@ -385,7 +402,7 @@ describe("the declared door's two entries and the order door on production, on t
     const view = await withScreening(screening, guardian.address, () =>
       createOrder(
         orderDoors({ texts: approvedCharterTexts(), screening }),
-        guardian.address,
+        legacyCaller(guardian.address),
         orderOn(companyId),
       ),
     );
@@ -475,14 +492,18 @@ describe("where the door asks nothing, the record of declarations is never read"
       guardianScope: unread,
     });
     expect(
-      outcome(() => prepareCustomerStatement(declared, guardian.address, SANDBOX_DECLARED)),
+      outcome(() =>
+        prepareCustomerStatement(declared, legacyCaller(guardian.address), SANDBOX_DECLARED),
+      ),
     ).toBe("passed");
     const orders = legalBodyOrderDeps(s, {
       texts: CHARTER_LEGAL_TEXTS,
       guardianScope: unread,
       now: () => nowMs,
     });
-    expect(outcome(() => createOrder(orders, guardian.address, orderOn(company())))).toBe("passed");
+    expect(
+      outcome(() => createOrder(orders, legacyCaller(guardian.address), orderOn(company()))),
+    ).toBe("passed");
   });
 });
 
@@ -502,9 +523,9 @@ describe("a test deployment with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX", () => {
     const companyId = company();
     const both = () => ({
       statement: outcome(() =>
-        prepareCustomerStatement(declared, guardian.address, SANDBOX_DECLARED),
+        prepareCustomerStatement(declared, legacyCaller(guardian.address), SANDBOX_DECLARED),
       ),
-      order: outcome(() => createOrder(orders, guardian.address, orderOn(companyId))),
+      order: outcome(() => createOrder(orders, legacyCaller(guardian.address), orderOn(companyId))),
     });
     // No identity record anywhere: a sandbox never reads one.
     expect(both()).toEqual({ statement: NOT_DECLARED, order: NOT_DECLARED });
@@ -525,9 +546,15 @@ describe("a door that asks and holds no record of declarations", () => {
     const declared = declaredDoors({ guardianScope: undefined });
     const orders = orderDoors({ guardianScope: undefined });
     const fault = /holds no record of the declarations/;
-    expect(() => prepareCustomerStatement(declared, guardian.address, DECLARED)).toThrow(fault);
-    await expect(createCustomerCompany(declared, guardian.address, SIGNED)).rejects.toThrow(fault);
-    expect(() => createOrder(orders, guardian.address, orderOn(companyId))).toThrow(fault);
+    expect(() =>
+      prepareCustomerStatement(declared, legacyCaller(guardian.address), DECLARED),
+    ).toThrow(fault);
+    await expect(
+      createCustomerCompany(declared, legacyCaller(guardian.address), SIGNED),
+    ).rejects.toThrow(fault);
+    expect(() => createOrder(orders, legacyCaller(guardian.address), orderOn(companyId))).toThrow(
+      fault,
+    );
     nothingWritten(1);
   });
 });
@@ -535,14 +562,21 @@ describe("a door that asks and holds no record of declarations", () => {
 // ── what stays when the Guardian moves ───────────────────────────────────────────────────────
 
 describe("a Guardian with a company, an order and a legal body who then declares ESP", () => {
+  beforeEach(async () => {
+    await signIn();
+  });
   /** The API over this test's database, its order doors those of a test deployment on the Charter
    *  pair with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX, on this test's clock, with a fake chain on
-   *  which a link is valid. */
+   *  which a link is valid, its head five seconds after the clock, so the adoption it dates comes
+   *  after the order placed in the test and within what the adoption door takes. */
   function makeApp() {
+    const chain = fakeLinkChainMembers();
+    chain.head.mockImplementation(headFollowing(() => nowMs, 5));
     const requests = new SqliteFormationRepository(s.db);
     const deps: Partial<ApiDeps> = {
       webOrigin: "*",
       jwtSecret: JWT_SECRET,
+      ...sessionDepsOf(s.db),
       chainId: legalBodyOrderDeps(s).deployment.chainId,
       repo: new SqliteEntityRepository(s.db),
       companies: s.companies,
@@ -556,7 +590,7 @@ describe("a Guardian with a company, an order and a legal body who then declares
       legalBodyOrders: legalBodyOrderDeps(s, {
         texts: CHARTER_LEGAL_TEXTS,
         guardianScope: { residences, onSandbox: true },
-        chain: asChainPort(fakeLinkChainMembers()),
+        chain: asChainPort(chain),
         world: worldFor(s.store),
         now: () => nowMs,
       }),
@@ -574,8 +608,11 @@ describe("a Guardian with a company, an order and a legal body who then declares
   }
 
   const ORDERS = "/legal-body-orders";
+  /** A session of `who`, signed in as the API signs a wallet in. */
+  const tokenOf = async (who: { address: Address }) =>
+    (await signInAs(sessionDepsOf(s.db), who)).token;
   const post = async (app: ReturnType<typeof makeApp>, path: string, body?: object) =>
-    answerOf(await call(app, "POST", path, await sessionOf(guardian), body));
+    answerOf(await call(app, "POST", path, await tokenOf(guardian), body));
   const signed = async (typedData: unknown): Promise<Hex> =>
     (await guardian.signTypedData(
       typedData as Parameters<typeof guardian.signTypedData>[0],
@@ -589,7 +626,12 @@ describe("a Guardian with a company, an order and a legal body who then declares
     const placed = await post(app, ORDERS, orderOn(company()));
     expect(placed.status, JSON.stringify(placed.body)).toBe(201);
     const open = placed.body.id as string;
-    const body = potBody(s, { tenant: guardian.address, grant: structuredClone(A), nowMs });
+    const body = potBody(s, {
+      tenant: guardian.address,
+      account: me.account,
+      grant: structuredClone(A),
+      nowMs,
+    });
     const another = company();
 
     declare(ESP, "sandbox");
@@ -622,13 +664,14 @@ describe("a Guardian with a company, an order and a legal body who then declares
     });
     expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
 
-    // The adoption of the open order, the screen posting back the version of the Guardian's notice
-    // the agreement's answer carried: with the switch, this test deployment shows the notice.
+    // The adoption of the open order for agent 42, the screen posting back the version of the
+    // Guardian's notice the agreement's answer carried: with the switch, this test deployment shows
+    // the notice.
     const agreement = await answerOf(
-      await call(app, "GET", `${ORDERS}/${open}/agreement`, await sessionOf(guardian)),
+      await call(app, "GET", `${ORDERS}/${open}/agreement`, await tokenOf(guardian)),
     );
     expect(agreement.status, JSON.stringify(agreement.body)).toBe(200);
-    const shown = { guardianNoticeVersion: agreement.body.guardianNotice.version };
+    const shown = { agentId: "42", guardianNoticeVersion: agreement.body.guardianNotice.version };
     const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, shown);
     expect(adoption.status, JSON.stringify(adoption.body)).toBe(200);
     const adopted = await post(app, `${ORDERS}/${open}/adoption`, {
@@ -649,22 +692,27 @@ describe("a Guardian with a company, an order and a legal body who then declares
     expect(s.repo.findById(open)?.bindingState).toBe("reserved");
 
     // And the declaration stands as written: nothing above wrote a row of it.
-    expect(residences.declarations(guardian.address).map((d) => d.country)).toEqual(["USA", "ESP"]);
+    expect(residences.declarations(me.account).map((d) => d.country)).toEqual(["USA", "ESP"]);
   });
 
   test("let through for ESP by an operator's exception, then withdrawn: a new order is refused, and the narrowing, the adoption of the open order and its link still pass", async () => {
     const app = makeApp();
     // A test deployment with the switch: the declaration and the exception are its environment's.
     declare(ESP, "sandbox");
-    recordException(residences, guardian.address, ESP, "granted", { environment: "sandbox" });
+    recordException(residences, me.account, ESP, "granted", { environment: "sandbox" });
     // The order placed under the exception, and a legal body created on the Charter with grant A.
     const placed = await post(app, ORDERS, orderOn(company()));
     expect(placed.status, JSON.stringify(placed.body)).toBe(201);
     const open = placed.body.id as string;
-    const body = potBody(s, { tenant: guardian.address, grant: structuredClone(A), nowMs });
+    const body = potBody(s, {
+      tenant: guardian.address,
+      account: me.account,
+      grant: structuredClone(A),
+      nowMs,
+    });
     const another = company();
 
-    recordException(residences, guardian.address, ESP, "withdrawn", { environment: "sandbox" });
+    recordException(residences, me.account, ESP, "withdrawn", { environment: "sandbox" });
     const before = countRows("legal_bodies");
     const refused = await post(app, ORDERS, orderOn(another));
     expect(refused.status).toBe(403);
@@ -685,13 +733,13 @@ describe("a Guardian with a company, an order and a legal body who then declares
     });
     expect(narrowed.status, JSON.stringify(narrowed.body)).toBe(200);
 
-    // The adoption of the open order, the screen posting back the version of the Guardian's notice
-    // the agreement's answer carried.
+    // The adoption of the open order for agent 42, the screen posting back the version of the
+    // Guardian's notice the agreement's answer carried.
     const agreement = await answerOf(
-      await call(app, "GET", `${ORDERS}/${open}/agreement`, await sessionOf(guardian)),
+      await call(app, "GET", `${ORDERS}/${open}/agreement`, await tokenOf(guardian)),
     );
     expect(agreement.status, JSON.stringify(agreement.body)).toBe(200);
-    const shown = { guardianNoticeVersion: agreement.body.guardianNotice.version };
+    const shown = { agentId: "42", guardianNoticeVersion: agreement.body.guardianNotice.version };
     const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, shown);
     expect(adoption.status, JSON.stringify(adoption.body)).toBe(200);
     const adopted = await post(app, `${ORDERS}/${open}/adoption`, {
@@ -712,11 +760,8 @@ describe("a Guardian with a company, an order and a legal body who then declares
     expect(s.repo.findById(open)?.bindingState).toBe("reserved");
 
     // The record stands as written: the declaration, the grant and its withdrawal.
-    expect(residences.declarations(guardian.address).map((d) => d.country)).toEqual(["ESP"]);
-    expect(residences.exceptions(guardian.address).map((e) => e.act)).toEqual([
-      "granted",
-      "withdrawn",
-    ]);
+    expect(residences.declarations(me.account).map((d) => d.country)).toEqual(["ESP"]);
+    expect(residences.exceptions(me.account).map((e) => e.act)).toEqual(["granted", "withdrawn"]);
   });
 });
 

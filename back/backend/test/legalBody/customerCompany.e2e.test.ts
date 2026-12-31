@@ -24,10 +24,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { buildCli } from "../../src/cli/index";
 import { companyUnavailableMessage } from "../../src/formation";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { attestationFactsFor, deriveAttestationState } from "../../src/legalBody/attestation";
 import {
@@ -57,6 +58,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { Hex } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { JWT_SECRET, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   DECLARANT_OF_RECORD,
@@ -77,7 +79,6 @@ import { clearScreening } from "../helpers/screeningFixtures";
 /** The guardian: anvil's published account #2, a test key, never a real wallet. */
 const guardian = ANVIL_ACCOUNT_2;
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 /** An invented fee for a customer's company, in atomic USDC (6 decimals). */
 const CUSTOMER_FEE = 7_000_000n;
 
@@ -137,9 +138,12 @@ let answers: { method: string; path: string; status: number; text: string }[];
 let printed: string[];
 /** The positions in `printed` of the output of `company:show`. */
 let shownAt: Set<number>;
+/** The account the guardian signed in to, and its session. */
+let accountId: AccountId;
+let session: string;
 const savedEnv = { ...process.env };
 
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "customer-company-e2e-"));
   // The commands find the database and the document store through the configuration.
   process.env.DATA_DIR = dir;
@@ -147,6 +151,8 @@ beforeEach(() => {
   process.env.PLATFORM_PRIVATE_KEY = `0x${"a".repeat(64)}`;
   db = openDatabase(join(dir, "legalbody.db"));
   migrate(db);
+  // The guardian signs in first: its rows are under the account it opens.
+  ({ accountId, token: session } = await signInAs(sessionDepsOf(db), guardian));
   answers = [];
   printed = [];
   shownAt = new Set();
@@ -216,6 +222,7 @@ function deploy(charging: boolean) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo,
     companies,
@@ -242,6 +249,7 @@ function deploy(charging: boolean) {
         parties,
         requests,
         pin,
+        guardianFacts: guardianFactsOf(db),
         ...formationLimits,
         payment,
         // Production's door checks, always clear: the settle of a legal-body company reads them.
@@ -288,7 +296,8 @@ type Deployment = ReturnType<typeof deploy>;
 function linkBody(d: Deployment, companyId: string): void {
   const H = (c: string) => `0x${c.repeat(64)}` as Hex;
   const id = d.legalBodies.create({
-    tenantId: guardian.address,
+    tenantId: accountId,
+    guardian: guardian.address,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -315,16 +324,6 @@ function linkBody(d: Deployment, companyId: string): void {
 
 // biome-ignore lint/suspicious/noExplicitAny: a JSON answer, read field by field
 type Json = any;
-
-async function sessionOf(): Promise<string> {
-  const { token } = await signSession(
-    guardian.address,
-    JWT_SECRET,
-    3600,
-    Math.floor(Date.now() / 1000),
-  );
-  return token;
-}
 
 /** One request to the app, recorded with its answer. A JSON body is sent as JSON, bytes as a PDF. */
 async function call(
@@ -429,7 +428,7 @@ async function attachRefused(d: Deployment, token: string, companyId: string): P
   });
   expect(res.status).toBe(400);
   expect(res.body.error.message).toBe(companyUnavailableMessage());
-  expect(d.repo.listByTenant(guardian.address)).toEqual([]);
+  expect(d.repo.listByTenant(accountId)).toEqual([]);
   expect(d.repo.listByCompany(companyId)).toEqual([]);
   expect(d.sagas).toEqual([]);
 }
@@ -549,15 +548,15 @@ function tablesHolding(text: string): string[] {
 test("production, charging: a declared company is uploaded, checked, paid, revoked and reinstated; no agent attaches to it; the declarant's name stays in the declaration", async () => {
   const d = deploy(true);
   // The guardian is a verified human: its World ID verification, as the verify route records it.
-  recordHuman(d.store, guardian.address, "1001", Date.now());
+  recordHuman(d.store, accountId, "1001", Date.now());
   // And its identity is verified: a passed record, as the operator's command writes one.
-  recordIdentity(d.identityRepo, guardian.address, {
+  recordIdentity(d.identityRepo, accountId, {
     at: Date.now() - DAY_SECONDS * 1000,
     expiresAt: Date.now() + 3 * 365 * DAY_SECONDS * 1000,
     names: NAMES_OF_RECORD,
     nullifier: "1001",
   });
-  const token = await sessionOf();
+  const token = session;
 
   // It asks for the statement, signs it and creates the company. The declarant's name in the
   // typed data is the record's, written by the door.
@@ -572,7 +571,7 @@ test("production, charging: a declared company is uploaded, checked, paid, revok
   // The same signed body, posted again, answers the same company and creates no other.
   const again = await call(d, "POST", CREATE, token, { json: signed.body });
   expect(again).toEqual({ status: 200, body: { companyId } });
-  expect(d.companies.listByTenant(guardian.address).map((c) => c.companyId)).toEqual([companyId]);
+  expect(d.companies.listByTenant(accountId).map((c) => c.companyId)).toEqual([companyId]);
   expect(
     d.declarations.listByFilingKey(filingKeyOf(FILING_NUMBER)).map((x) => x.companyId),
   ).toEqual([companyId]);
@@ -771,8 +770,8 @@ test("production, charging: a declared company is uploaded, checked, paid, revok
 
 test("sandbox, not charging: a declared company is ready and checked automatically from its creation, so it is active at once; no agent attaches to it", async () => {
   const d = deploy(false);
-  recordHuman(d.store, guardian.address, "1001", Date.now());
-  const token = await sessionOf();
+  recordHuman(d.store, accountId, "1001", Date.now());
+  const token = session;
 
   // The sandbox declaration names its fixture declarant, never a typed name.
   const signed = await signedStatement(d, token, SANDBOX_TYPED);

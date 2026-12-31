@@ -28,6 +28,7 @@ import {
   updateCompanyParty,
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentitySessionDeps } from "../../src/identity/sessions";
 import type { IdentityDeps } from "../../src/identity/state";
 import {
@@ -54,6 +55,7 @@ import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
 import { TaskTracker } from "../../src/util/taskTracker";
 import { listedOnly } from "../helpers/accessFixtures";
+import { legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -80,7 +82,6 @@ import {
   legalBodyOrderDeps,
   legalTextsWithStatus,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { clearScreening, runWithClearChecks } from "../helpers/screeningFixtures";
 
@@ -151,13 +152,14 @@ afterEach(() => {
   s.db.close();
 });
 
-/** The account is a real human with a passed identity record. */
-function verified(account: Address): void {
-  recordHuman(s.store, account, NULLIFIER[account]!, clock.now - DAY);
+/** The account of `wallet` (its legacy id unless `account` is given) is a real human with a
+ *  passed identity record. */
+function verified(wallet: Address, account: string = wallet): void {
+  recordHuman(s.store, account, NULLIFIER[wallet]!, clock.now - DAY);
   recordIdentity(identityRepo, account, {
     at: clock.now - 30 * DAY,
     expiresAt: clock.now + 3 * 365 * DAY,
-    nullifier: NULLIFIER[account]!,
+    nullifier: NULLIFIER[wallet]!,
   });
 }
 
@@ -194,6 +196,7 @@ function formedDeps(
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(s.db),
     legalBodyEnvironment: "production",
     legalTexts: legalTextsWithStatus({ agreement: "approved" }),
     sandboxSyntheticPii: false,
@@ -237,7 +240,7 @@ async function productionBody(signer: Signer): Promise<CustomerCompanyInput> {
 }
 
 /** A party of the account, written straight to its table. */
-function newParty(tenantId: Address): string {
+function newParty(tenantId: string): string {
   return parties.create({
     tenantId,
     legalFirstName: "Ada",
@@ -340,10 +343,14 @@ describe("the declared company", () => {
   test("an unlisted account is answered access_by_invitation at the statement message and at the creation, and no company row is written", async () => {
     verified(UNLISTED);
     const deps = declaredDeps(listedOnly([LISTED]));
-    expect(thrown(() => prepareCustomerStatement(deps, UNLISTED, TYPED))).toMatchObject(REFUSED);
+    expect(
+      thrown(() => prepareCustomerStatement(deps, legacyCaller(UNLISTED), TYPED)),
+    ).toMatchObject(REFUSED);
     const body = await productionBody(UNLISTED_SIGNER);
     await expect(
-      withScreening(deps.screening, UNLISTED, () => createCustomerCompany(deps, UNLISTED, body)),
+      withScreening(deps.screening, UNLISTED, () =>
+        createCustomerCompany(deps, legacyCaller(UNLISTED), body),
+      ),
     ).rejects.toMatchObject(REFUSED);
     expect(count("companies")).toBe(0);
     expect(count("company_declarations")).toBe(0);
@@ -353,12 +360,12 @@ describe("the declared company", () => {
     verified(LISTED);
     const deps = declaredDeps(listedOnly([LISTED]));
     const { fields } = runWithClearChecks(deps.screening, LISTED, () =>
-      prepareCustomerStatement(deps, LISTED, TYPED),
+      prepareCustomerStatement(deps, legacyCaller(LISTED), TYPED),
     );
     expect(fields).toMatchObject({ companyName: TYPED.companyName, guardian: LISTED });
     const body = await productionBody(LISTED_SIGNER);
     const out = await withScreening(deps.screening, LISTED, () =>
-      createCustomerCompany(deps, LISTED, body),
+      createCustomerCompany(deps, legacyCaller(LISTED), body),
     );
     expect(out.created).toBe(true);
     expect(count("companies")).toBe(1);
@@ -373,7 +380,9 @@ describe("the order", () => {
     const companyId = customerCompany(s, UNLISTED, { humanNullifier: NULLIFIER[UNLISTED] });
     const deps = orderDeps(listedOnly([LISTED]));
     await expect(
-      withScreening(deps.screening, UNLISTED, () => createOrder(deps, UNLISTED, { companyId })),
+      withScreening(deps.screening, UNLISTED, () =>
+        createOrder(deps, legacyCaller(UNLISTED), { companyId }),
+      ),
     ).rejects.toMatchObject(REFUSED);
     expect(count("legal_bodies")).toBe(0);
     expect(s.docStore.files.size).toBe(0);
@@ -384,7 +393,7 @@ describe("the order", () => {
     const companyId = customerCompany(s, LISTED, { humanNullifier: NULLIFIER[LISTED] });
     const deps = orderDeps(listedOnly([LISTED]));
     const view = await withScreening(deps.screening, LISTED, () =>
-      createOrder(deps, LISTED, { companyId }),
+      createOrder(deps, legacyCaller(LISTED), { companyId }),
     );
     expect(view.state).toBe("draft");
     expect(s.repo.listByTenant(LISTED)).toHaveLength(1);
@@ -398,11 +407,17 @@ describe("the formed company", () => {
     // No World row: without the list, the door's first gate answers guardian_not_verified.
     const partyId = newParty(UNLISTED);
     expect(
-      thrown(() => createCompany(formedDeps(undefined), UNLISTED, formedIntake(partyId))),
+      thrown(() =>
+        createCompany(formedDeps(undefined), legacyCaller(UNLISTED), formedIntake(partyId)),
+      ),
     ).toMatchObject({ code: "guardian_not_verified", status: 403 });
     expect(
       thrown(() =>
-        createCompany(formedDeps(listedOnly([LISTED])), UNLISTED, formedIntake(partyId)),
+        createCompany(
+          formedDeps(listedOnly([LISTED])),
+          legacyCaller(UNLISTED),
+          formedIntake(partyId),
+        ),
       ),
     ).toMatchObject(REFUSED);
     expect(count("companies")).toBe(0);
@@ -413,7 +428,7 @@ describe("the formed company", () => {
     verified(LISTED);
     const deps = formedDeps(listedOnly([LISTED]));
     const result = await withScreening(deps.screening, LISTED, () =>
-      createCompany(deps, LISTED, formedIntake(newParty(LISTED))),
+      createCompany(deps, legacyCaller(LISTED), formedIntake(newParty(LISTED))),
     );
     if (!("companyId" in result)) throw new Error(result.error);
     expect(s.companies.find(result.companyId)).toMatchObject({
@@ -428,7 +443,9 @@ describe("the formed company", () => {
     const partyId = newParty(LISTED);
     for (const access of [off, undefined])
       expect(
-        thrown(() => createCompany(formedDeps(access), LISTED, formedIntake(partyId))),
+        thrown(() =>
+          createCompany(formedDeps(access), legacyCaller(LISTED), formedIntake(partyId)),
+        ),
       ).toMatchObject({
         code: "formed_door_not_offered",
         status: 403,
@@ -487,18 +504,22 @@ test("the list is first at every door", async () => {
   const companyId = customerCompany(s, UNLISTED, { humanNullifier: NULLIFIER[UNLISTED] });
   const body = await productionBody(UNLISTED_SIGNER);
 
-  expect(thrown(() => prepareCustomerStatement(declared, UNLISTED, TYPED))).toMatchObject(REFUSED);
-  await expect(
-    withScreening(screening, UNLISTED, () => createCustomerCompany(declared, UNLISTED, body)),
-  ).rejects.toMatchObject(REFUSED);
+  expect(
+    thrown(() => prepareCustomerStatement(declared, legacyCaller(UNLISTED), TYPED)),
+  ).toMatchObject(REFUSED);
   await expect(
     withScreening(screening, UNLISTED, () =>
-      createOrder(orderDeps(list, { screening }), UNLISTED, { companyId }),
+      createCustomerCompany(declared, legacyCaller(UNLISTED), body),
     ),
   ).rejects.toMatchObject(REFUSED);
   await expect(
     withScreening(screening, UNLISTED, () =>
-      createCompany(formed, UNLISTED, formedIntake(newParty(UNLISTED))),
+      createOrder(orderDeps(list, { screening }), legacyCaller(UNLISTED), { companyId }),
+    ),
+  ).rejects.toMatchObject(REFUSED);
+  await expect(
+    withScreening(screening, UNLISTED, () =>
+      createCompany(formed, legacyCaller(UNLISTED), formedIntake(newParty(UNLISTED))),
     ),
   ).rejects.toMatchObject(REFUSED);
   expect(
@@ -522,11 +543,11 @@ test("not required: none of the four doors reads the list", async () => {
 
   const declared = declaredDeps(off);
   const { fields } = runWithClearChecks(declared.screening, LISTED, () =>
-    prepareCustomerStatement(declared, LISTED, TYPED),
+    prepareCustomerStatement(declared, legacyCaller(LISTED), TYPED),
   );
   expect(fields.companyName).toBe(TYPED.companyName);
   const created = await withScreening(declared.screening, LISTED, async () =>
-    createCustomerCompany(declared, LISTED, await productionBody(LISTED_SIGNER)),
+    createCustomerCompany(declared, legacyCaller(LISTED), await productionBody(LISTED_SIGNER)),
   );
   expect(created.created).toBe(true);
 
@@ -536,15 +557,21 @@ test("not required: none of the four doors reads the list", async () => {
     humanNullifier: NULLIFIER[LISTED],
   });
   const view = await withScreening(orders.screening, LISTED, () =>
-    createOrder(orders, LISTED, { companyId }),
+    createOrder(orders, legacyCaller(LISTED), { companyId }),
   );
   expect(view.state).toBe("draft");
 
   // The formed door: on production its placeholder answers, on a sandbox it creates.
   expect(
-    thrown(() => createCompany(formedDeps(off), LISTED, formedIntake(newParty(LISTED)))),
+    thrown(() =>
+      createCompany(formedDeps(off), legacyCaller(LISTED), formedIntake(newParty(LISTED))),
+    ),
   ).toMatchObject({ code: "formed_door_not_offered" });
-  const sandbox = createCompany(sandboxFormedDeps(off), LISTED, formedIntake(newParty(LISTED)));
+  const sandbox = createCompany(
+    sandboxFormedDeps(off),
+    legacyCaller(LISTED),
+    formedIntake(newParty(LISTED)),
+  );
   expect("companyId" in sandbox).toBe(true);
 
   const party = createFormationParty(formedDeps(off), LISTED, {
@@ -609,6 +636,7 @@ function appOf(access: AccessDeps | undefined, doors: Partial<ApiDeps>) {
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(s.db),
     repo: new SqliteEntityRepository(s.db),
     companies: s.companies,
     apiKeys: new SqliteApiKeyStore(s.db),
@@ -619,26 +647,29 @@ function appOf(access: AccessDeps | undefined, doors: Partial<ApiDeps>) {
 
 describe("a removed account", () => {
   test("a removed account: its next new request is refused at the four doors, while its company's party is edited and its order read without the list", async () => {
-    verified(LISTED);
-    const listed = listedOnly([LISTED]);
+    // The account signs in first, and everything of it is made under the account it gets.
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), LISTED_SIGNER);
+    const caller = { accountId, wallet: LISTED };
+    verified(LISTED, accountId);
+    const listed = listedOnly([accountId]);
 
     // While listed: a declared company, checked, and an order for it; a formed company.
     const declared = declaredDeps(listed);
-    const { companyId: declaredId } = await withScreening(declared.screening, LISTED, async () =>
-      createCustomerCompany(declared, LISTED, await productionBody(LISTED_SIGNER)),
+    const { companyId: declaredId } = await withScreening(declared.screening, accountId, async () =>
+      createCustomerCompany(declared, caller, await productionBody(LISTED_SIGNER)),
     );
     appendCheck(s.checks, declaredId, "passed");
     const ordered = orderDeps(listed);
-    const order = await withScreening(ordered.screening, LISTED, () =>
-      createOrder(ordered, LISTED, { companyId: declaredId }),
+    const order = await withScreening(ordered.screening, accountId, () =>
+      createOrder(ordered, caller, { companyId: declaredId }),
     );
     const formedWhileListed = formedDeps(listed);
-    const party = createFormationParty(formedWhileListed, LISTED, {
+    const party = createFormationParty(formedWhileListed, accountId, {
       parsed: FormationPartySchema.parse(PARTY),
     });
     if (!("partyId" in party)) throw new Error(party.error);
-    const formed = await withScreening(formedWhileListed.screening, LISTED, () =>
-      createCompany(formedWhileListed, LISTED, formedIntake(party.partyId)),
+    const formed = await withScreening(formedWhileListed.screening, accountId, () =>
+      createCompany(formedWhileListed, caller, formedIntake(party.partyId)),
     );
     if (!("companyId" in formed)) throw new Error(formed.error);
 
@@ -647,29 +678,29 @@ describe("a removed account", () => {
     const removed: AccessDeps = { required: true, isListed };
 
     expect(
-      thrown(() => prepareCustomerStatement(declaredDeps(removed), LISTED, TYPED)),
+      thrown(() => prepareCustomerStatement(declaredDeps(removed), caller, TYPED)),
     ).toMatchObject(REFUSED);
     await expect(
-      createCustomerCompany(declaredDeps(removed), LISTED, await productionBody(LISTED_SIGNER)),
+      createCustomerCompany(declaredDeps(removed), caller, await productionBody(LISTED_SIGNER)),
     ).rejects.toMatchObject(REFUSED);
     expect(
-      thrown(() => createOrder(orderDeps(removed), LISTED, { companyId: declaredId })),
+      thrown(() => createOrder(orderDeps(removed), caller, { companyId: declaredId })),
     ).toMatchObject(REFUSED);
     expect(
-      thrown(() => createCompany(formedDeps(removed), LISTED, formedIntake(newParty(LISTED)))),
+      thrown(() => createCompany(formedDeps(removed), caller, formedIntake(newParty(accountId)))),
     ).toMatchObject(REFUSED);
     expect(
       thrown(() =>
-        createFormationParty(formedDeps(removed), LISTED, {
+        createFormationParty(formedDeps(removed), accountId, {
           parsed: FormationPartySchema.parse(PARTY),
         }),
       ),
     ).toMatchObject(REFUSED);
-    expect(s.repo.listByTenant(LISTED)).toHaveLength(1);
+    expect(s.repo.listByTenant(accountId)).toHaveLength(1);
 
     // What exists goes on as before, and reads nothing of the list.
     isListed.mockClear();
-    const edited = updateCompanyParty(formedDeps(removed), LISTED, formed.companyId, {
+    const edited = updateCompanyParty(formedDeps(removed), accountId, formed.companyId, {
       email: "other@example.com",
       phone: PARTY.phone,
       line1: PARTY.address.line1,
@@ -686,9 +717,7 @@ describe("a removed account", () => {
       legalBodyOrders: orderDeps(removed),
       formation: formationOf(formedDeps(removed)),
     });
-    const read = await answerOf(
-      await call(app, "GET", `/legal-body-orders/${order.id}`, await sessionOf(LISTED_SIGNER)),
-    );
+    const read = await answerOf(await call(app, "GET", `/legal-body-orders/${order.id}`, token));
     expect(read.status).toBe(200);
     expect(read.body.id).toBe(order.id);
     expect(isListed).not.toHaveBeenCalled();

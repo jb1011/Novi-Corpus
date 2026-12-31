@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Config, loadConfig } from "../../src/config/env";
 import { toSecret } from "../../src/formation/pii";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import type { CompanyStatus } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
@@ -46,6 +47,7 @@ import {
 import { sealCheckedName } from "../../src/screening/sealedName";
 import { type Subject, subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { seedLegacyAccount } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -165,6 +167,8 @@ beforeEach(() => {
   pots = new SqliteLegalBodyPotRepository(db);
   fake = { names: fakeNames(), wallets: fakeWallets() };
   registry = { wallet: AGENT, byAgent: new Map(), fail: false, reads: [] };
+  seedLegacyAccount(db, T);
+  seedLegacyAccount(db, T2);
   deps = {
     screening: {
       repo: new SqliteScreeningRepository(db),
@@ -180,6 +184,7 @@ beforeEach(() => {
     bodies: s.repo,
     pots,
     deployment: { chainId: CHAIN_ID, factory: FACTORY },
+    accounts: new SqliteAccountRepository(db),
     agentWallet: async (agentId: bigint) => {
       registry.reads.push(agentId);
       if (registry.fail) throw new Error("the node did not answer");
@@ -320,6 +325,46 @@ describe("the subjects in use", () => {
     expect(registry.reads).toEqual([42n]);
   });
 
+  test("a founder's guardian accounts in use: the wallet that owns each, and the account's own address once it is created", async () => {
+    const subjects = accountInUse();
+    const account = (
+      n: number,
+      state: "planned" | "created",
+      outOfUseAt: number | null = null,
+    ) => ({
+      owner: getAddress(`0x${`b${n}`.repeat(20)}`),
+      address: getAddress(`0x${`c${n}`.repeat(20)}`),
+      kitAddress: getAddress(`0x${`d${n}`.repeat(20)}`),
+      state,
+      outOfUseAt,
+    });
+    const [planned, created, away, gone] = [
+      account(1, "planned"),
+      account(2, "created"),
+      account(3, "planned", NOW),
+      account(4, "created", NOW),
+    ] as const;
+    const list = vi.fn(() => [planned, created, away, gone]);
+    const guardianAccounts = { list } as unknown as RecheckDeps["guardianAccounts"];
+
+    const read = await subjectsInUse({ ...deps, guardianAccounts }, T.toLowerCase(), NOW);
+    expect(list).toHaveBeenCalledWith(T);
+    expect(keysOf(read.subjects)).toEqual(
+      keysOf([...subjects, wallet(planned.owner), wallet(created.owner), wallet(created.address)]),
+    );
+    // Without the setting: today's subjects.
+    expect(keysOf((await subjectsInUse(deps, T, NOW)).subjects)).toEqual(keysOf(subjects));
+  });
+
+  test("an account planned before any company adds the wallet that will own it, and nothing else", async () => {
+    const owner = getAddress(`0x${"b1".repeat(20)}`);
+    const list = () => [{ owner, address: NEW_WALLET, state: "planned", outOfUseAt: null }];
+    const guardianAccounts = { list } as unknown as RecheckDeps["guardianAccounts"];
+    const read = await subjectsInUse({ ...deps, guardianAccounts }, T, NOW);
+    expect(keysOf(read.subjects)).toEqual(keysOf([wallet(owner)]));
+    expect(read.withoutWallets).toBe(false);
+  });
+
   test("an account with nothing alive is not checked at all", async () => {
     company(T, COMPANY_NAME, { status: "abandoned" });
     // The account's wallet was checked long ago at a door: it has a row, so it is read.
@@ -334,6 +379,7 @@ describe("the subjects in use", () => {
       stale: 0,
       staleNames: 0,
       staleWallets: 0,
+      accountsWithoutWallets: 0,
     });
     expect([fake.wallets.calls, fake.names.calls]).toEqual([0, 0]);
     expect(opsLines("screening_stale")).toEqual([]);

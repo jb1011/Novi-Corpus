@@ -18,7 +18,6 @@ import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { ApiError } from "../../src/errors";
 import { IDENTITY_NOT_VERIFIED_MESSAGE, type IdentityDeps } from "../../src/identity/state";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
@@ -28,6 +27,7 @@ import {
   type IdentityRepository,
   SqliteIdentityRepository,
 } from "../../src/persistence/identityRepository";
+import { JWT_SECRET, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_4,
@@ -47,7 +47,6 @@ import {
 const guardian = ANVIL_ACCOUNT_2.address;
 const unverified = ANVIL_ACCOUNT_4.address;
 
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let s: LegalBodyStores;
@@ -123,7 +122,7 @@ describe("on production the order requires a verified guardian identity record",
   test("a guardian with a World row and no identity record: 403 guardian_identity_not_verified, before any row is written", () => {
     const companyId = company();
     const err = refused(
-      () => createOrder(production(), guardian, { companyId }),
+      () => createOrder(production(), legacyCaller(guardian), { companyId }),
       "guardian_identity_not_verified",
       403,
     );
@@ -134,7 +133,7 @@ describe("on production the order requires a verified guardian identity record",
   test("an expired record: 403 guardian_identity_not_verified, nothing written", () => {
     passedRecord(nowMs - DAY_MS);
     refused(
-      () => createOrder(production(), guardian, { companyId: company() }),
+      () => createOrder(production(), legacyCaller(guardian), { companyId: company() }),
       "guardian_identity_not_verified",
       403,
     );
@@ -144,7 +143,10 @@ describe("on production the order requires a verified guardian identity record",
   test("the identity record not wired on production: 503 identity_unavailable, nothing written", () => {
     verified();
     refused(
-      () => createOrder(production({ identity: undefined }), guardian, { companyId: company() }),
+      () =>
+        createOrder(production({ identity: undefined }), legacyCaller(guardian), {
+          companyId: company(),
+        }),
       "identity_unavailable",
       503,
     );
@@ -154,7 +156,7 @@ describe("on production the order requires a verified guardian identity record",
   test("the World row comes first: a tenant that never verified is answered guardian_not_verified, whatever its identity record", () => {
     verified(unverified);
     refused(
-      () => createOrder(production(), unverified, { companyId: company(unverified) }),
+      () => createOrder(production(), legacyCaller(unverified), { companyId: company(unverified) }),
       "guardian_not_verified",
       403,
     );
@@ -164,7 +166,7 @@ describe("on production the order requires a verified guardian identity record",
   test("a verified record: the order goes on as today, to the wording's check (a draft agreement is not served on production)", () => {
     verified();
     const err = refused(
-      () => createOrder(production(), guardian, { companyId: company() }),
+      () => createOrder(production(), legacyCaller(guardian), { companyId: company() }),
       "legal_text_not_approved",
       503,
     );
@@ -178,12 +180,16 @@ describe("on production the order requires a verified guardian identity record",
       webOrigin: "*",
       jwtSecret: JWT_SECRET,
       legalBodyOrders: production(),
+      ...sessionDepsOf(s.db),
     } as never);
-    const { token } = await signSession(guardian, JWT_SECRET, 3600, Math.floor(nowMs / 1000));
+    // The guardian signs in first: its World row and its company are under the account it opens.
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), { address: guardian });
+    recordHuman(s.store, accountId, "3002", nowMs);
+    const companyId = customerCompany(s, accountId, { humanNullifier: "3002" });
     const res = await app.request("/legal-body-orders", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ companyId: company() }),
+      body: JSON.stringify({ companyId }),
     });
     expect(res.status).toBe(403);
     const body = await res.json();
@@ -223,7 +229,7 @@ describe("on a sandbox nothing changes, and the identity record is never read", 
     };
     const view = createOrder(
       production({ environment: "sandbox", identity: untouchable }),
-      guardian,
+      legacyCaller(guardian),
       { companyId: company() },
     );
     expect(view.state).toBe("draft");

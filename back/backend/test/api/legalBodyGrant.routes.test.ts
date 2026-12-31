@@ -16,6 +16,7 @@ import type Database from "better-sqlite3";
 import type { Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { agreementDocNames } from "../../src/legalBody/agreement";
@@ -31,6 +32,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -51,7 +53,6 @@ import {
   customerCompany,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import { potBody } from "../helpers/potFixtures";
 
@@ -138,8 +139,15 @@ let s: LegalBodyStores;
 /** Every console line written in the test: the ops lines among them. */
 let lines: string[];
 let filings = 0;
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+let strangerAccount: AccountId;
+let waivedAccount: AccountId;
 
-beforeEach(() => {
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: Signer) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
@@ -147,9 +155,12 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  recordHuman(s.store, guardian.address, "3001", Date.now());
-  recordHuman(s.store, stranger.address, "3002", Date.now());
-  recordHuman(s.store, waived.address, "3003", Date.now(), "waiver");
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  waivedAccount = (await signInAs(sessionDepsOf(db), waived)).accountId;
+  recordHuman(s.store, guardianAccount, "3001", Date.now());
+  recordHuman(s.store, strangerAccount, "3002", Date.now());
+  recordHuman(s.store, waivedAccount, "3003", Date.now(), "waiver");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -163,6 +174,7 @@ function makeApp(over: Partial<LegalBodyOrderDeps> = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
@@ -194,9 +206,10 @@ const charterApp = (over: Partial<LegalBodyOrderDeps> = {}) =>
 /** The app whose order doors serve the October pair. */
 const octoberApp = (over: Partial<LegalBodyOrderDeps> = {}) => makeApp(over);
 
-/** A checked company of `who`, with a filing number no other company of the test holds. */
-const company = (who: Signer, opts: Parameters<typeof customerCompany>[2] = {}) =>
-  customerCompany(s, who.address, {
+/** A checked company of the account `owner`, with a filing number no other company of the test
+ *  holds. */
+const company = (owner: AccountId, opts: Parameters<typeof customerCompany>[2] = {}) =>
+  customerCompany(s, owner, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     ...opts,
   });
@@ -225,7 +238,7 @@ const refused = (code: string, details?: { field: string; problem: string }[]) =
 
 describe("the form of a grant", () => {
   test("the form's rules are served, and they propose no value", async () => {
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     const charter = await answerOf(await call(charterApp(), "GET", FORM, token));
     expect(charter.status).toBe(200);
@@ -251,8 +264,8 @@ describe("the form of a grant", () => {
 
   test("grant-form is never read as an order's id", async () => {
     // A tenant with no order at all: the read door would answer its uniform 404.
-    const token = await sessionOf(stranger);
-    expect(s.repo.listByTenant(stranger.address)).toEqual([]);
+    const token = await tokenOf(stranger);
+    expect(s.repo.listByTenant(strangerAccount)).toEqual([]);
     for (const app of [charterApp(), octoberApp()]) {
       const res = await answerOf(await call(app, "GET", FORM, token));
       expect(res.status).not.toBe(404);
@@ -266,7 +279,7 @@ describe("the form of a grant", () => {
 
 describe("the preview of a grant", () => {
   test("the preview answers the grant as the order would state it, and writes nothing", async () => {
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const res = await answerOf(await call(charterApp(), "POST", PREVIEW, token, { grant: A }));
     expect(res.status).toBe(200);
     expect(Object.keys(res.body)).toEqual(["grant"]);
@@ -288,7 +301,7 @@ describe("the preview of a grant", () => {
 
   test("a preview that is not valid is the order's own refusal", async () => {
     const app = charterApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     const nothingAllowed = await answerOf(await call(app, "POST", PREVIEW, token, { grant: none }));
     expect(nothingAllowed.status).toBe(400);
@@ -311,7 +324,7 @@ describe("the preview of a grant", () => {
 
   test("the preview is refused where the agreement takes no grant", async () => {
     const app = octoberApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     for (const body of [{ grant: A }, {}]) {
       const res = await answerOf(await call(app, "POST", PREVIEW, token, body));
       expect(res.status).toBe(400);
@@ -325,10 +338,10 @@ describe("the preview of a grant", () => {
 describe("an order's grant", () => {
   test("an order is placed with its grant, and its grant is read back", async () => {
     const app = charterApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const placed = await answerOf(
       await call(app, "POST", ORDERS, token, {
-        companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
+        companyId: company(guardianAccount, { wordingVersion: "2026-11-draft-3" }),
         grant: A,
       }),
     );
@@ -355,17 +368,17 @@ describe("an order's grant", () => {
 
     // The order's view is the one an October order has: no new key.
     const october = await answerOf(
-      await call(octoberApp(), "POST", ORDERS, token, { companyId: company(guardian) }),
+      await call(octoberApp(), "POST", ORDERS, token, { companyId: company(guardianAccount) }),
     );
     expect(october.status).toBe(201);
     expect(Object.keys(placed.body)).toEqual(Object.keys(october.body));
   });
 
   test("an order with a grant that is not valid is refused with its problems", async () => {
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const res = await answerOf(
       await call(charterApp(), "POST", ORDERS, token, {
-        companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
+        companyId: company(guardianAccount, { wordingVersion: "2026-11-draft-3" }),
         grant: { ...A, endsOn: "1999-01-01" },
       }),
     );
@@ -379,8 +392,8 @@ describe("an order's grant", () => {
 
   test("an order on the October pair has no grant", async () => {
     const app = octoberApp();
-    const token = await sessionOf(guardian);
-    const id = await ordered(app, token, { companyId: company(guardian) });
+    const token = await tokenOf(guardian);
+    const id = await ordered(app, token, { companyId: company(guardianAccount) });
 
     const read = await answerOf(await call(app, "GET", grantPath(id), token));
     expect(read.status).toBe(200);
@@ -394,7 +407,7 @@ describe("an order's grant", () => {
     });
 
     const res = await answerOf(
-      await call(app, "POST", ORDERS, token, { companyId: company(guardian), grant: A }),
+      await call(app, "POST", ORDERS, token, { companyId: company(guardianAccount), grant: A }),
     );
     expect(res.status).toBe(400);
     expect(res.body).toEqual(refused("grant_not_taken"));
@@ -404,11 +417,11 @@ describe("an order's grant", () => {
 
   test("another tenant's order has no grant to show", async () => {
     const app = charterApp();
-    const id = await ordered(app, await sessionOf(guardian), {
-      companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
+    const id = await ordered(app, await tokenOf(guardian), {
+      companyId: company(guardianAccount, { wordingVersion: "2026-11-draft-3" }),
       grant: A,
     });
-    const theirs = await sessionOf(stranger);
+    const theirs = await tokenOf(stranger);
 
     const res = await answerOf(await call(app, "GET", grantPath(id), theirs));
     expect(res.status).toBe(404);
@@ -421,8 +434,9 @@ describe("an order's grant", () => {
   test("an order with no frozen agreement has no grant to show", async () => {
     // Written through the repository: no door would make it, and its agreement is never frozen.
     const own = s.repo.create({
-      tenantId: guardian.address,
-      companyId: company(guardian),
+      tenantId: guardianAccount,
+      guardian: guardian.address,
+      companyId: company(guardianAccount),
       chainId: CHAIN_ID,
       factory: FACTORY,
       amendmentDelay: 172_800,
@@ -430,7 +444,7 @@ describe("an order's grant", () => {
     expect(own.oaManifestHash).toBeNull();
 
     const res = await answerOf(
-      await call(charterApp(), "GET", grantPath(own.legalBodyId), await sessionOf(guardian)),
+      await call(charterApp(), "GET", grantPath(own.legalBodyId), await tokenOf(guardian)),
     );
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ grant: null, revokedAt: null, ended: false });
@@ -438,9 +452,9 @@ describe("an order's grant", () => {
 
   test("an order whose stored agreement does not read back shows no grant", async () => {
     const app = charterApp();
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const id = await ordered(app, token, {
-      companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
+      companyId: company(guardianAccount, { wordingVersion: "2026-11-draft-3" }),
       grant: A,
     });
     s.docStore.put(agreementDocNames(id).terms, "Terms that were never frozen.\n");
@@ -467,12 +481,14 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
   /** A legal body of `keyed`, created under the Charter with `grant` (grant A unless told
    *  otherwise), and the Guardian's session. */
   async function created(grant: GrantChoices = A) {
+    const { token, accountId } = await signInAs(sessionDepsOf(db), keyed);
     const row = potBody(s, {
       tenant: keyed.address,
+      account: accountId,
       grant: structuredClone(grant),
       nowMs: PLACED_MS,
     });
-    return { row, token: await sessionOf(keyed) };
+    return { row, token };
   }
 
   /** The order's grant as the door answers it when the server's clock reads `iso`. */
@@ -573,6 +589,7 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
       fromVersion: 1,
       fromDigest: v1.digest,
       guardian: keyed.address,
+      signer: { kind: "key", key: keyed.address },
       issuedAt: AT,
       signature: `0x${"ab".repeat(65)}` as Hex,
       signedDigest: H("5"),
@@ -605,7 +622,7 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
 
 describe("a draft text", () => {
   test("a draft Charter is not served by the form or the preview of a production deployment", async () => {
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const production = charterApp({ environment: "production" });
 
     const form = await answerOf(await call(production, "GET", FORM, token));
@@ -635,8 +652,8 @@ describe("a draft text", () => {
 describe("each JSON door takes a body of at most 8 KiB", () => {
   test("a body over 8 KiB is refused before it is read", async () => {
     const app = charterApp();
-    const token = await sessionOf(guardian);
-    const companyId = company(guardian);
+    const token = await tokenOf(guardian);
+    const companyId = company(guardianAccount);
     /** A grant holding one key of 9,000 characters. */
     const long = { ["k".repeat(9_000)]: true };
     const bodies = [
@@ -680,15 +697,16 @@ describe("who may use the grant doors", () => {
       }
 
       for (const who of [waived, unverified]) {
+        const { token, accountId } = await signInAs(sessionDepsOf(db), who);
         // Its order is written through the repository: no door would make it.
         const own = s.repo.create({
-          tenantId: who.address,
-          companyId: company(who),
+          tenantId: accountId,
+          guardian: who.address,
+          companyId: company(accountId),
           chainId: CHAIN_ID,
           factory: FACTORY,
           amendmentDelay: 172_800,
         });
-        const token = await sessionOf(who);
         const list = await answerOf(await call(app, "GET", ORDERS, token));
         expect(list.status).toBe(403);
         for (const door of doors(own.legalBodyId)) {
@@ -711,10 +729,10 @@ describe("who may use the grant doors", () => {
       tenantBucket: () => empty,
       identityBucket: () => empty,
     });
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     // Placed on an app with room in every throttle, then read on the one with none.
     const id = await ordered(charterApp(), token, {
-      companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
+      companyId: company(guardianAccount, { wordingVersion: "2026-11-draft-3" }),
       grant: A,
     });
 

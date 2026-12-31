@@ -64,7 +64,7 @@ export function escapeHtml(value: string): string {
 /**
  * The identity link's idempotency key: one link per guardian per UTC day. The tenant is a digest's
  * first 16 hex characters, never the tenant id: the console sender prints keys, and a line names
- * a tenant by at most its first ten characters. The day's `n`th link (`email:send-link --again`,
+ * an account by its short tag at most (`accountTag`). The day's `n`th link (`email:send-link --again`,
  * n = 2, 3, ...) adds `:<n>`; the first has none.
  */
 export function identityLinkIdempotencyKey(tenantId: string, nowMs: number, n = 1): string {

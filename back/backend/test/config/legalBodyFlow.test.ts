@@ -1,9 +1,10 @@
 /**
  * The legal-body flow's settings: the amendment delay every new body is created with, the caps on
  * a tenant's open orders, its orders per day, its creates per day and the deployment's creates per
- * day, and the greatest age of a signed adoption of an order's agreement. Each is checked at every
- * load, the feature on or off: blank is unset, and any other value outside its range refuses boot,
- * naming the setting. The pot's switch (`LEGAL_BODY_POT`) follows the same rule.
+ * day, the greatest age of a signed adoption of an order's agreement, and the version of the legal
+ * body's code new legal bodies are offered (`legalBodyStartVersion.test.ts`). Each is checked at
+ * every load, the feature on or off: blank is unset, and any other value outside its range refuses
+ * boot, naming the setting. The pot's switch (`LEGAL_BODY_POT`) follows the same rule.
  */
 import { expect, test } from "vitest";
 import { LEGAL_BODY_FLOW_DEFAULTS, loadConfig } from "../../src/config/env";
@@ -38,6 +39,7 @@ test("unset, each setting takes its default, the feature on or off", () => {
     maxCreatesPerTenantPerDay: 5,
     maxCreatesPerDay: 100,
     adoptionMaxAgeSeconds: 600,
+    startVersion: 1,
   });
   for (const env of [BASE, FEATURE_ON])
     expect(loadConfig(env).legalBodyFlow).toEqual(LEGAL_BODY_FLOW_DEFAULTS);
@@ -52,6 +54,7 @@ test("each setting takes a value in its range", () => {
     LEGAL_BODY_MAX_CREATES_PER_TENANT_PER_DAY: "6",
     LEGAL_BODY_MAX_CREATES_PER_DAY: "250",
     LEGAL_BODY_ADOPTION_MAX_AGE_SECONDS: "900",
+    LEGAL_BODY_START_VERSION: "2",
   });
   expect(cfg.legalBodyFlow).toEqual({
     amendmentDelaySeconds: 604_800,
@@ -60,6 +63,7 @@ test("each setting takes a value in its range", () => {
     maxCreatesPerTenantPerDay: 6,
     maxCreatesPerDay: 250,
     adoptionMaxAgeSeconds: 900,
+    startVersion: 2,
   });
 });
 

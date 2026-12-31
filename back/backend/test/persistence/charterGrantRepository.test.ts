@@ -13,6 +13,7 @@ import { type Grant, buildGrant, grantFromCanonical } from "../../src/legalBody/
 import { createOrder } from "../../src/legalBody/orders";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
+import { legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A, B } from "../helpers/grantFixtures";
 import {
@@ -41,7 +42,7 @@ beforeEach(() => {
   s = openLegalBodyStores(db);
   recordHuman(s.store, guardian.address, "3001", Date.now());
   const companyId = customerCompany(s, guardian.address);
-  id = createOrder(legalBodyOrderDeps(s), guardian.address, { companyId }).id;
+  id = createOrder(legalBodyOrderDeps(s), legacyCaller(guardian.address), { companyId }).id;
 });
 afterEach(() => db.close());
 

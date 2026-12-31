@@ -15,12 +15,14 @@ import type { DoolaApi } from "../../src/adapters/doola/doolaClient";
 import { type CreateCompanyDeps, createCompany } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { parsePiiKey, redactPii } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
+import { legacyCaller } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const SSN = "123-45-6789";
@@ -69,6 +71,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 10,
     dailyCeiling: 100,
@@ -96,7 +99,7 @@ function newParty(): string {
 }
 
 function mintWithSsn(): string {
-  const result = createCompany(deps(), TENANT, {
+  const result = createCompany(deps(), legacyCaller(TENANT), {
     partyId: newParty(),
     names: ["Acme Robotics", "Acme Automata", "Acme Mechanicals"],
     businessPurpose: "Operating autonomous software agents.",

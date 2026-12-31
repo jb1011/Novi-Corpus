@@ -40,6 +40,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   APPROVED,
@@ -425,7 +426,7 @@ describe("kept, with its declaration as it was", () => {
   test("a formation company, and a customer company already abandoned, are never candidates", async () => {
     const formation = companyRow({ provider: FORMATION_PROVIDER });
     const abandoned = await declare();
-    abandonCustomerCompany(doorDeps(), owner.address, abandoned);
+    abandonCustomerCompany(doorDeps(), acct(owner.address), abandoned);
     passDays(31);
 
     expect(companies.listStaleCustomerCandidates(cutoff(), 50)).toEqual([]);
@@ -507,7 +508,7 @@ describe("the sweep", () => {
     { name: "a payment is quoted", change: (id) => paymentRow(id, "quoted") },
     {
       name: "its tenant abandons it",
-      change: (id) => abandonCustomerCompany(doorDeps(), owner.address, id),
+      change: (id) => abandonCustomerCompany(doorDeps(), acct(owner.address), id),
     },
   ];
 

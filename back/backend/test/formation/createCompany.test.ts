@@ -10,7 +10,7 @@
  * Everything refuses BEFORE a row is minted, and the mint itself is one transaction.
  */
 import type DatabaseType from "better-sqlite3";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DOOLA_DESCRIPTION_MAX_LENGTH } from "../../src/adapters/doola/types";
 import { ApiError } from "../../src/api/errors";
 import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId";
@@ -42,21 +42,31 @@ import { type CreateCompanyDeps, createCompany } from "../../src/formation/compa
 import { DEFAULT_INDUSTRY, NAME_MAX_LENGTH, PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
 import { decryptSsn, parsePiiKey } from "../../src/formation/pii";
 import { hasLivePayment } from "../../src/formation/status";
+import { planGuardianAccount } from "../../src/founder/guardianAccounts";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { ScreeningPending } from "../../src/screening/screen";
+import { listedOnly } from "../helpers/accessFixtures";
+import { callerOfTenant, legacyCaller } from "../helpers/accounts";
 import {
   identityOver,
   recordHuman,
   recordIdentity,
   worldFor,
 } from "../helpers/customerCompanyFixtures";
+import { paymentCfg } from "../helpers/formationPayment";
+import { type FounderHarness, founderHarness } from "../helpers/founderFakes";
+import { type TestFounder, founderKits, kit } from "../helpers/founderKits";
 import { legalTextsWithStatus } from "../helpers/legalBodyFixtures";
+import { runWithClearChecks } from "../helpers/screeningFixtures";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const OTHER = "0x000000000000000000000000000000000000000B";
@@ -88,6 +98,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     maxPerTenant: 3,
     dailyCeiling: 10,
     transaction: (fn) => db.transaction(fn)(),
+    guardianFacts: guardianFactsOf(db),
     now: () => NOW,
     ...over,
   };
@@ -141,7 +152,7 @@ const SECOND_NAMES = ["Beta Works", "Beta Systems", "Beta Foundry"];
 
 test("A2 mints a READY company from the REAL intake, in the canonical shape", () => {
   const partyId = newParty();
-  const result = createCompany(deps(), TENANT, intake(partyId));
+  const result = createCompany(deps(), legacyCaller(TENANT), intake(partyId));
   expect("companyId" in result).toBe(true);
   const company = companies.find((result as { companyId: string }).companyId)!;
 
@@ -171,7 +182,7 @@ test("A3: there is NO derived-name path left — the shim's field does not exist
   // into the derived path by leaving a field out. A3 removed the shim, so the safest version of
   // that rule is that the field is not a field: an object carrying it is an object with three
   // name candidates missing, and the door says exactly that.
-  const result = createCompany(deps(), TENANT, {
+  const result = createCompany(deps(), legacyCaller(TENANT), {
     partyId: newParty(),
     ...({ synthesizedName: "Acme Robotics LLC" } as unknown as Record<string, never>),
   });
@@ -182,7 +193,7 @@ test("A3: there is NO derived-name path left — the shim's field does not exist
 test("A3: an intake a HUMAN typed is never marked synthesized", () => {
   // `intake_synthesized = 1` now means exactly one thing: the MIGRATION derived this row. With
   // the shim gone nothing else can write it, which is what makes the column readable.
-  const result = createCompany(deps(), TENANT, intake(newParty()));
+  const result = createCompany(deps(), legacyCaller(TENANT), intake(newParty()));
   expect(companies.find((result as { companyId: string }).companyId)!.intakeSynthesized).toBe(
     false,
   );
@@ -204,12 +215,16 @@ function realHuman(): WorldIdDeps {
 test("`for: legal_body` mints a legal-body company; without `for`, a company for agents", () => {
   const lb = createCompany(
     deps({ world: realHuman(), legalTexts: octoberLegalTexts() }),
-    TENANT,
+    legacyCaller(TENANT),
     intake(newParty(), { for: "legal_body", names: BARE_NAMES }),
   );
   expect(companies.find((lb as { companyId: string }).companyId)!.purposeKind).toBe("legal_body");
 
-  const agent = createCompany(deps(), TENANT, intake(newParty(), { names: SECOND_NAMES }));
+  const agent = createCompany(
+    deps(),
+    legacyCaller(TENANT),
+    intake(newParty(), { names: SECOND_NAMES }),
+  );
   expect(companies.find((agent as { companyId: string }).companyId)!.purposeKind).toBe("agent");
 });
 
@@ -231,7 +246,7 @@ test("PRODUCTION refuses `for: legal_body` at the formed door's last gate where 
   try {
     createCompany(
       prodDeps(gates),
-      TENANT,
+      legacyCaller(TENANT),
       intake(partyId, { for: "legal_body", names: BARE_NAMES }),
     );
   } catch (err) {
@@ -247,9 +262,9 @@ test("PRODUCTION refuses `for: legal_body` at the formed door's last gate where 
   expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
 
   // The same deployment still creates a company for agents, and a sandbox one a legal-body one.
-  const agent = createCompany(prodDeps(gates), TENANT, intake(partyId));
+  const agent = createCompany(prodDeps(gates), legacyCaller(TENANT), intake(partyId));
   expect(companies.find((agent as { companyId: string }).companyId)!.purposeKind).toBe("agent");
-  const sandbox = createCompany(deps({ world, legalTexts }), TENANT, {
+  const sandbox = createCompany(deps({ world, legalTexts }), legacyCaller(TENANT), {
     ...intake(newParty(), { for: "legal_body" }),
     names: SECOND_NAMES,
   });
@@ -262,20 +277,28 @@ test("the door names the POSITION — three candidates, three places to be wrong
   // "names[1]" is exactly what a caller filling in three fields needs to hear. (The shim had its
   // own softer sentences for a caller who had never seen a `names` array; those went with it.)
   expect(
-    createCompany(deps(), TENANT, intake(newParty(), { names: ["Acme One", "  ", "Acme Three"] })),
+    createCompany(
+      deps(),
+      legacyCaller(TENANT),
+      intake(newParty(), { names: ["Acme One", "  ", "Acme Three"] }),
+    ),
   ).toEqual({ error: companyNameBlankMessage(2) });
 });
 
 test("the doors REQUIRE the full shape — no defaults, no single name", () => {
   // A door that could fall back to a derived name is a door that files a company nobody
   // described, under a purpose nobody wrote.
-  expect(createCompany(deps(), TENANT, intake(newParty(), { names: undefined }))).toEqual({
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { names: undefined })),
+  ).toEqual({
     error: companyNamesRequiredMessage(),
   });
-  expect(createCompany(deps(), TENANT, intake(newParty(), { businessPurpose: undefined }))).toEqual(
-    { error: businessPurposeRequiredMessage() },
-  );
-  expect(createCompany(deps(), TENANT, intake(newParty(), { industryLabel: undefined }))).toEqual({
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { businessPurpose: undefined })),
+  ).toEqual({ error: businessPurposeRequiredMessage() });
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { industryLabel: undefined })),
+  ).toEqual({
     error: industryLabelRequiredMessage(),
   });
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
@@ -291,7 +314,11 @@ test("a LOST bind CAS rolls the company INSERT back — against a real transacti
   // (the ownership check in step 3 above all) still goes to the real rows.
   const losingParties: SqliteFormationPartyRepository = Object.create(parties);
   losingParties.bindToCompany = () => false;
-  const result = createCompany(deps({ parties: losingParties }), TENANT, intake(partyId));
+  const result = createCompany(
+    deps({ parties: losingParties }),
+    legacyCaller(TENANT),
+    intake(partyId),
+  );
   expect(result).toEqual({ error: formationPartyUnavailableMessage() });
   // Zero rows. An orphan here would count against the tenant's quota forever, be attachable, and
   // sit inside `listUnopened`'s reach with no party to file with.
@@ -300,8 +327,12 @@ test("a LOST bind CAS rolls the company INSERT back — against a real transacti
 
 test("the party bind is a CAS: a second company cannot reuse one person's consent", () => {
   const partyId = newParty();
-  expect("companyId" in createCompany(deps(), TENANT, intake(partyId))).toBe(true);
-  const second = createCompany(deps(), TENANT, intake(partyId, { names: SECOND_NAMES }));
+  expect("companyId" in createCompany(deps(), legacyCaller(TENANT), intake(partyId))).toBe(true);
+  const second = createCompany(
+    deps(),
+    legacyCaller(TENANT),
+    intake(partyId, { names: SECOND_NAMES }),
+  );
   expect(second).toEqual({ error: formationPartyUnavailableMessage() });
   // And the rollback is complete: the refused create left NO company behind.
   expect(companies.listByTenant(TENANT)).toHaveLength(1);
@@ -309,10 +340,12 @@ test("the party bind is a CAS: a second company cannot reuse one person's consen
 
 test("a party belonging to another tenant is refused with the SAME message", () => {
   const theirs = newParty({ tenantId: OTHER });
-  expect(createCompany(deps(), TENANT, intake(theirs))).toEqual({
+  expect(createCompany(deps(), legacyCaller(TENANT), intake(theirs))).toEqual({
     error: formationPartyUnavailableMessage(),
   });
-  expect(createCompany(deps(), TENANT, intake("00000000-0000-4000-8000-000000000000"))).toEqual({
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake("00000000-0000-4000-8000-000000000000")),
+  ).toEqual({
     error: formationPartyUnavailableMessage(),
   });
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
@@ -322,14 +355,16 @@ test("a party belonging to another tenant is refused with the SAME message", () 
 
 test("the per-tenant quota counts CHARGEABLE companies and refuses before a row is minted", () => {
   const d = deps({ maxPerTenant: 2 });
-  expect("companyId" in createCompany(d, TENANT, intake(newParty()))).toBe(true);
-  expect("companyId" in createCompany(d, TENANT, intake(newParty()))).toBe(true);
-  expect(createCompany(d, TENANT, intake(newParty()))).toEqual({
+  expect("companyId" in createCompany(d, legacyCaller(TENANT), intake(newParty()))).toBe(true);
+  expect("companyId" in createCompany(d, legacyCaller(TENANT), intake(newParty()))).toBe(true);
+  expect(createCompany(d, legacyCaller(TENANT), intake(newParty()))).toEqual({
     error: formationQuotaExhaustedMessage(2),
   });
   expect(companies.listByTenant(TENANT)).toHaveLength(2);
   // Another tenant is unaffected — the quota is per tenant, not per deployment.
-  expect("companyId" in createCompany(d, OTHER, intake(newParty({ tenantId: OTHER })))).toBe(true);
+  expect(
+    "companyId" in createCompany(d, callerOfTenant(OTHER), intake(newParty({ tenantId: OTHER }))),
+  ).toBe(true);
 });
 
 test("a DRAFT company does not consume the quota — only spent or committed ones do", () => {
@@ -348,9 +383,10 @@ test("a DRAFT company does not consume the quota — only spent or committed one
     purposeKind: "agent",
   });
   expect(companies.countChargeableByTenant(TENANT)).toBe(0);
-  expect("companyId" in createCompany(deps({ maxPerTenant: 1 }), TENANT, intake(newParty()))).toBe(
-    true,
-  );
+  expect(
+    "companyId" in
+      createCompany(deps({ maxPerTenant: 1 }), legacyCaller(TENANT), intake(newParty())),
+  ).toBe(true);
 });
 
 test("the platform DAILY ceiling counts create_provider rows, where the fee is incurred", () => {
@@ -365,16 +401,19 @@ test("the platform DAILY ceiling counts create_provider rows, where the fee is i
       "INSERT INTO formation_requests (company_id, step, state, created_at) VALUES (?,?,?,?)",
     ).run(c, "create_provider", "confirmed", sqliteUtcTimestamp(NOW - 60_000));
   }
-  expect(createCompany(deps({ dailyCeiling: 2 }), TENANT, intake(newParty()))).toEqual({
+  expect(
+    createCompany(deps({ dailyCeiling: 2 }), legacyCaller(TENANT), intake(newParty())),
+  ).toEqual({
     error: formationCeilingReachedMessage(2),
   });
   // …and it EXPIRES: a row from before the window does not count.
   db.prepare("UPDATE formation_requests SET created_at = ?").run(
     sqliteUtcTimestamp(NOW - 25 * 60 * 60 * 1000),
   );
-  expect("companyId" in createCompany(deps({ dailyCeiling: 2 }), TENANT, intake(newParty()))).toBe(
-    true,
-  );
+  expect(
+    "companyId" in
+      createCompany(deps({ dailyCeiling: 2 }), legacyCaller(TENANT), intake(newParty())),
+  ).toBe(true);
 });
 
 /**
@@ -405,7 +444,11 @@ test("both near-limit warnings fire while there is still headroom", () => {
 
     expect(
       "companyId" in
-        createCompany(deps({ dailyCeiling: 2, maxPerTenant: 1 }), TENANT, intake(newParty())),
+        createCompany(
+          deps({ dailyCeiling: 2, maxPerTenant: 1 }),
+          legacyCaller(TENANT),
+          intake(newParty()),
+        ),
     ).toBe(true);
 
     const lines = printed.map((l) => JSON.parse(l) as Record<string, unknown>);
@@ -423,6 +466,41 @@ test("both near-limit warnings fire while there is still headroom", () => {
   }
 });
 
+test("the lines of what was made go to the caller that says when they are written, all of them together", () => {
+  const events: string[] = [];
+  const spy = vi.spyOn(console, "log").mockImplementation((line: string) => {
+    events.push((JSON.parse(line) as { opslog: string }).opslog);
+  });
+  try {
+    const waiting: (() => void)[] = [];
+    const payment = paymentCfg(new SqliteFormationPaymentRepository(db));
+    /** Room for `companies`, so the last of them is near both limits. */
+    const roomFor = (companies: number, over: Partial<CreateCompanyDeps> = {}) =>
+      deps({ dailyCeiling: 1, maxPerTenant: companies, payment, ...over });
+    const later = { afterCommit: (write: () => void) => waiting.push(write) };
+    const caller = legacyCaller(TENANT);
+    expect(createCompany(roomFor(1, later), caller, intake(newParty()))).toHaveProperty("quote");
+    expect([events, waiting.length]).toEqual([[], 1]);
+    waiting[0]?.();
+    const all = [
+      "company_created",
+      "formation_quota_warning",
+      "formation_ceiling_warning",
+      "formation_payment_quoted",
+    ];
+    expect(events).toEqual(all);
+    // With nobody to wait for, at once.
+    events.length = 0;
+    createCompany(roomFor(2), caller, intake(newParty(), { names: SECOND_NAMES }));
+    expect(events).toEqual(all);
+    // A create that is refused leaves nothing to write.
+    expect(createCompany(roomFor(3, later), caller, intake("none"))).toHaveProperty("error");
+    expect(waiting).toHaveLength(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("neither warning fires while both limits have real headroom", () => {
   const printed: string[] = [];
   const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -431,7 +509,11 @@ test("neither warning fires while both limits have real headroom", () => {
   try {
     expect(
       "companyId" in
-        createCompany(deps({ dailyCeiling: 100, maxPerTenant: 100 }), TENANT, intake(newParty())),
+        createCompany(
+          deps({ dailyCeiling: 100, maxPerTenant: 100 }),
+          legacyCaller(TENANT),
+          intake(newParty()),
+        ),
     ).toBe(true);
     expect(printed.join("\n")).not.toContain("formation_quota_warning");
     expect(printed.join("\n")).not.toContain("formation_ceiling_warning");
@@ -447,10 +529,14 @@ test("a SANDBOX deployment refuses real intake, and a production one refuses syn
   // data had been filed, and quietly accepting `synthetic` in production would file a real
   // Wyoming LLC naming a person who does not exist.
   const sandbox = deps({ sandboxSyntheticPii: true });
-  expect(createCompany(sandbox, TENANT, intake(newParty({ synthetic: true })))).toEqual({
+  expect(
+    createCompany(sandbox, legacyCaller(TENANT), intake(newParty({ synthetic: true }))),
+  ).toEqual({
     error: syntheticPiiRequiredMessage(),
   });
-  expect(createCompany(deps(), TENANT, intake(newParty(), { synthetic: true }))).toEqual({
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { synthetic: true })),
+  ).toEqual({
     error: syntheticPiiRefusedMessage(),
   });
 });
@@ -458,7 +544,7 @@ test("a SANDBOX deployment refuses real intake, and a production one refuses syn
 test("`synthetic` is written from the DEPLOYMENT, never from the caller's claim", () => {
   const result = createCompany(
     deps({ sandboxSyntheticPii: true }),
-    TENANT,
+    legacyCaller(TENANT),
     intake(newParty({ synthetic: true }), { synthetic: true }),
   );
   const company = companies.find((result as { companyId: string }).companyId)!;
@@ -471,7 +557,7 @@ test("a party whose synthetic flag disagrees with the deployment is refused", ()
   expect(
     createCompany(
       deps({ sandboxSyntheticPii: true }),
-      TENANT,
+      legacyCaller(TENANT),
       intake(newParty(), {
         synthetic: true,
       }),
@@ -489,7 +575,10 @@ test("names must be EXACTLY three — not one, not two, not four", () => {
   // Wyoming refuses a name that is already taken, and a second attempt is a second fee. The
   // alternates are what let one filing succeed.
   for (const names of [[], ["One"], ["One", "Two"], ["One", "Two", "Three", "Four"]])
-    expect(createCompany(deps(), TENANT, intake(newParty(), { names })), String(names)).toEqual({
+    expect(
+      createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { names })),
+      String(names),
+    ).toEqual({
       error: companyNamesRequiredMessage(),
     });
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
@@ -501,15 +590,15 @@ test("each candidate is checked in POSITION order, and the message names the pos
     names[i] = value as string;
     return intake(newParty(), { names });
   };
-  expect(createCompany(deps(), TENANT, at(1, "   "))).toEqual({
+  expect(createCompany(deps(), legacyCaller(TENANT), at(1, "   "))).toEqual({
     error: companyNameBlankMessage(2),
   });
-  expect(createCompany(deps(), TENANT, at(2, "x".repeat(200)))).toEqual({
+  expect(createCompany(deps(), legacyCaller(TENANT), at(2, "x".repeat(200)))).toEqual({
     error: companyNameTooLongMessage(3, NAME_MAX_LENGTH),
   });
   // The ending is a separate field on the wire; a candidate that is nothing else has no name.
   for (const ending of ["LLC", " L.L.C. ", "llc", ",llc"])
-    expect(createCompany(deps(), TENANT, at(0, ending)), ending).toEqual({
+    expect(createCompany(deps(), legacyCaller(TENANT), at(0, ending)), ending).toEqual({
       error: companyNameEndingOnlyMessage(1),
     });
 });
@@ -518,18 +607,18 @@ test("the charset refusal NAMES the character, so the caller can act on it", () 
   // "invalid characters" on a form is not something anyone can act on.
   const withChar = (ch: string) =>
     intake(newParty(), { names: [`Acme${ch}Works`, "Beta Works", "Gamma Works"] });
-  expect(createCompany(deps(), TENANT, withChar("™"))).toEqual({
+  expect(createCompany(deps(), legacyCaller(TENANT), withChar("™"))).toEqual({
     error: companyNameCharsetMessage(1, "™"),
   });
   // Accented letters are out too: the Secretary of State's standard is English letters, and a
   // canonicalized "Café" would be FILED as typed.
-  expect(createCompany(deps(), TENANT, withChar("é"))).toEqual({
+  expect(createCompany(deps(), legacyCaller(TENANT), withChar("é"))).toEqual({
     error: companyNameCharsetMessage(1, "é"),
   });
   // …while the punctuation Wyoming does accept passes.
   const ok = createCompany(
     deps(),
-    TENANT,
+    legacyCaller(TENANT),
     intake(newParty(), { names: ["Acme & Co.", "Beta-Works, Inc", "Gamma (Works) +1"] }),
   );
   expect("companyId" in ok).toBe(true);
@@ -540,7 +629,7 @@ test("a Wyoming RESTRICTED word is refused at the door, before the fee", () => {
   expect(
     createCompany(
       deps(),
-      TENANT,
+      legacyCaller(TENANT),
       intake(newParty(), { names: ["Acme Bank", "Beta Works", "Gamma Works"] }),
     ),
   ).toEqual({ error: companyNameRestrictedMessage(1, "bank") });
@@ -555,21 +644,34 @@ test("DUPLICATE candidates are refused, in the form Wyoming would compare them",
     ["Acme Works", "acme  works", "Gamma Works"], // case + whitespace
     ["Acme Works", "Acme Works LLC", "Gamma Works"], // …and the entity ending
   ])
-    expect(createCompany(deps(), TENANT, intake(newParty(), { names })), String(names)).toEqual({
+    expect(
+      createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { names })),
+      String(names),
+    ).toEqual({
       error: companyNameDuplicateMessage(2),
     });
 });
 
 test("purpose and industry are required, bounded, and the industry must be a LISTED label", () => {
-  expect(createCompany(deps(), TENANT, intake(newParty(), { businessPurpose: "  " }))).toEqual({
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { businessPurpose: "  " })),
+  ).toEqual({
     error: businessPurposeRequiredMessage(),
   });
   expect(
-    createCompany(deps(), TENANT, intake(newParty(), { businessPurpose: "x".repeat(600) })),
+    createCompany(
+      deps(),
+      legacyCaller(TENANT),
+      intake(newParty(), { businessPurpose: "x".repeat(600) }),
+    ),
   ).toEqual({ error: businessPurposeTooLongMessage(PURPOSE_MAX_LENGTH) });
   // An unlisted label reaches doola and comes back rejected on a real fee.
   expect(
-    createCompany(deps(), TENANT, intake(newParty(), { industryLabel: "Interpretive Dance" })),
+    createCompany(
+      deps(),
+      legacyCaller(TENANT),
+      intake(newParty(), { industryLabel: "Interpretive Dance" }),
+    ),
   ).toEqual({ error: industryLabelUnknownMessage("Interpretive Dance") });
 });
 
@@ -584,7 +686,9 @@ test("the purpose is held to doola's 50-character `description` limit, at the bo
 
   const over = "Operates software agents for the owner's own sales."; // 51
   expect(over).toHaveLength(51);
-  expect(createCompany(deps(), TENANT, intake(newParty(), { businessPurpose: over }))).toEqual({
+  expect(
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { businessPurpose: over })),
+  ).toEqual({
     error: businessPurposeTooLongMessage(PURPOSE_MAX_LENGTH),
   });
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
@@ -592,7 +696,11 @@ test("the purpose is held to doola's 50-character `description` limit, at the bo
   // Exactly 50 is doola's own maximum, and is accepted.
   const max = "Operates software agents for the owner's own sales"; // 50
   expect(max).toHaveLength(50);
-  const ok = createCompany(deps(), TENANT, intake(newParty(), { businessPurpose: max }));
+  const ok = createCompany(
+    deps(),
+    legacyCaller(TENANT),
+    intake(newParty(), { businessPurpose: max }),
+  );
   expect("companyId" in ok).toBe(true);
   expect(companies.find((ok as { companyId: string }).companyId)!.businessPurpose).toBe(max);
 
@@ -600,7 +708,7 @@ test("the purpose is held to doola's 50-character `description` limit, at the bo
   // what refuses it: the stored (and sent) value is the trimmed one.
   const padded = createCompany(
     deps(),
-    TENANT,
+    legacyCaller(TENANT),
     intake(newParty(), { businessPurpose: `   ${max}   `, names: SECOND_NAMES }),
   );
   expect("companyId" in padded).toBe(true);
@@ -612,7 +720,7 @@ test("values are CANONICALIZED (NFC + trim) at intake and stored canonical", () 
   const decomposed = "AcmeÅ"; // "AcmeÅ" as A + combining ring
   const result = createCompany(
     deps(),
-    TENANT,
+    legacyCaller(TENANT),
     intake(newParty(), {
       names: ["  Acme Works  ", "Beta Works", "Gamma Works"],
       businessPurpose: "  Building agents.  ",
@@ -628,7 +736,7 @@ test("values are CANONICALIZED (NFC + trim) at intake and stored canonical", () 
   expect(
     createCompany(
       deps(),
-      TENANT,
+      legacyCaller(TENANT),
       intake(newParty(), { names: [decomposed, "B Works", "C Works"] }),
     ),
   ).toEqual({ error: companyNameCharsetMessage(1, "Å") });
@@ -638,7 +746,7 @@ test("values are CANONICALIZED (NFC + trim) at intake and stored canonical", () 
 
 test("a production REST create takes an SSN, encrypts it, and stores it in the SAME transaction", () => {
   const partyId = newParty();
-  const result = createCompany(prodDeps(), TENANT, intake(partyId, { ssn: SSN }));
+  const result = createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId, { ssn: SSN }));
   const companyId = (result as { companyId: string }).companyId;
 
   const stored = parties.findSsnByCompanyId(companyId)!;
@@ -656,7 +764,7 @@ test("a production REST create takes an SSN, encrypts it, and stores it in the S
 });
 
 test("the SSN is OPTIONAL — a non-US applicant files without one", () => {
-  const result = createCompany(prodDeps(), TENANT, intake(newParty()));
+  const result = createCompany(prodDeps(), legacyCaller(TENANT), intake(newParty()));
   expect("companyId" in result).toBe(true);
   expect(parties.findSsnByCompanyId((result as { companyId: string }).companyId)).toBeUndefined();
 });
@@ -664,13 +772,13 @@ test("the SSN is OPTIONAL — a non-US applicant files without one", () => {
 test("a SANDBOX or SYNTHETIC deployment REFUSES the field outright — never ignores it", () => {
   // Quietly dropping it leaves a caller believing they supplied one; quietly accepting it puts a
   // real person's SSN in a partner's DEVELOPMENT environment.
-  expect(createCompany(deps(), TENANT, intake(newParty(), { ssn: SSN }))).toEqual({
+  expect(createCompany(deps(), legacyCaller(TENANT), intake(newParty(), { ssn: SSN }))).toEqual({
     error: ssnRefusedHereMessage(),
   });
   expect(
     createCompany(
       prodDeps({ sandboxSyntheticPii: true }),
-      TENANT,
+      legacyCaller(TENANT),
       intake(newParty({ synthetic: true }), { ssn: SSN, synthetic: true }),
     ),
   ).toEqual({ error: ssnRefusedHereMessage() });
@@ -679,7 +787,10 @@ test("a SANDBOX or SYNTHETIC deployment REFUSES the field outright — never ign
 
 test("a malformed SSN is a SPECIFIC refusal, and nothing is minted", () => {
   for (const bad of ["123456789", "123-45-678", "abc-de-fghi", ""])
-    expect(createCompany(prodDeps(), TENANT, intake(newParty(), { ssn: bad })), bad).toEqual({
+    expect(
+      createCompany(prodDeps(), legacyCaller(TENANT), intake(newParty(), { ssn: bad })),
+      bad,
+    ).toEqual({
       error: ssnFormatMessage(),
     });
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
@@ -689,7 +800,11 @@ test("no keyring means REFUSE, never a plaintext write", () => {
   // Unreachable on a correctly-booted production box (FORMATION_PII_KEY is a boot invariant); it
   // exists so a misconfiguration is a refusal rather than an SSN in the clear.
   expect(
-    createCompany(prodDeps({ pii: undefined }), TENANT, intake(newParty(), { ssn: SSN })),
+    createCompany(
+      prodDeps({ pii: undefined }),
+      legacyCaller(TENANT),
+      intake(newParty(), { ssn: SSN }),
+    ),
   ).toEqual({ error: ssnUnavailableMessage() });
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
 });
@@ -699,7 +814,11 @@ test("a LOST bind CAS takes the SSN down with the company — one transaction", 
   const losingParties: SqliteFormationPartyRepository = Object.create(parties);
   losingParties.bindToCompany = () => false;
   expect(
-    createCompany(prodDeps({ parties: losingParties }), TENANT, intake(partyId, { ssn: SSN })),
+    createCompany(
+      prodDeps({ parties: losingParties }),
+      legacyCaller(TENANT),
+      intake(partyId, { ssn: SSN }),
+    ),
   ).toEqual({ error: formationPartyUnavailableMessage() });
   expect((db.prepare("SELECT COUNT(*) AS n FROM companies").get() as { n: number }).n).toBe(0);
   // An SSN that outlived the company row it was sealed against could never be decrypted again —
@@ -727,8 +846,10 @@ function worldDeps(over: Partial<WorldIdDeps> = {}): WorldIdDeps {
 
 test("POST /companies is gated on PERSONHOOD — an unverified guardian cannot buy an LLC", () => {
   const world = worldDeps();
-  expect(() => createCompany(deps({ world }), TENANT, intake(newParty()))).toThrow(ApiError);
-  expect(() => createCompany(deps({ world }), TENANT, intake(newParty()))).toThrow(
+  expect(() => createCompany(deps({ world }), legacyCaller(TENANT), intake(newParty()))).toThrow(
+    ApiError,
+  );
+  expect(() => createCompany(deps({ world }), legacyCaller(TENANT), intake(newParty()))).toThrow(
     /World ID verification/,
   );
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
@@ -742,7 +863,11 @@ test("on a deployment without the full product, a company for agents is refused 
   const world = worldDeps();
   const partyId = newParty();
   expect(
-    createCompany(deps({ world, fullProductAvailable: false }), TENANT, intake(partyId)),
+    createCompany(
+      deps({ world, fullProductAvailable: false }),
+      legacyCaller(TENANT),
+      intake(partyId),
+    ),
   ).toEqual({ error: companyForAgentsUnavailableMessage() });
   // No company row, the party still has no company, nothing counted against the quota, and no
   // request to the provider.
@@ -759,11 +884,19 @@ test("on a deployment without the full product, a company for agents is refused 
 });
 
 test("with the full product, or with the field absent, a company for agents is created as before", () => {
-  const full = createCompany(deps({ fullProductAvailable: true }), TENANT, intake(newParty()));
+  const full = createCompany(
+    deps({ fullProductAvailable: true }),
+    legacyCaller(TENANT),
+    intake(newParty()),
+  );
   expect("companyId" in full).toBe(true);
   expect(companies.find((full as { companyId: string }).companyId)!.purposeKind).toBe("agent");
 
-  const absent = createCompany(deps(), TENANT, intake(newParty(), { names: SECOND_NAMES }));
+  const absent = createCompany(
+    deps(),
+    legacyCaller(TENANT),
+    intake(newParty(), { names: SECOND_NAMES }),
+  );
   expect("companyId" in absent).toBe(true);
   expect(companies.find((absent as { companyId: string }).companyId)!.purposeKind).toBe("agent");
 });
@@ -781,8 +914,10 @@ test("the per-human ceiling counts COMPANIES, not agents — filings are the thi
     expiresAtMin: null,
   });
   const world = worldDeps({ store, maxCompaniesPerHuman: 1 });
-  expect("companyId" in createCompany(deps({ world }), TENANT, intake(newParty()))).toBe(true);
-  expect(() => createCompany(deps({ world }), TENANT, intake(newParty()))).toThrow(
+  expect(
+    "companyId" in createCompany(deps({ world }), legacyCaller(TENANT), intake(newParty())),
+  ).toBe(true);
+  expect(() => createCompany(deps({ world }), legacyCaller(TENANT), intake(newParty()))).toThrow(
     /already controls 1 companies/,
   );
 });
@@ -825,7 +960,9 @@ test("the COMPOSITION SEAM wires the company ceiling: config → deps → the do
 
   const world = buildWorldIdDeps(cfg.world!, spy);
   expect(world.maxCompaniesPerHuman).toBe(2);
-  expect("companyId" in createCompany(deps({ world }), TENANT, intake(newParty()))).toBe(true);
+  expect(
+    "companyId" in createCompany(deps({ world }), legacyCaller(TENANT), intake(newParty())),
+  ).toBe(true);
   // The ceiling was READ. Without it the company scope returns early and this stays 0.
   expect(counted).toBe(1);
 });
@@ -833,15 +970,18 @@ test("the COMPOSITION SEAM wires the company ceiling: config → deps → the do
 test("an UNWIRED World block gates nothing — which is why production formation boot-fails", () => {
   // `assertGuardianAllowed` silently returns when `cfg.world` is undefined. That is the hole the
   // boot invariant closes; here it is, stated, so nobody mistakes it for a gate.
-  expect("companyId" in createCompany(deps({ world: undefined }), TENANT, intake(newParty()))).toBe(
-    true,
-  );
+  expect(
+    "companyId" in
+      createCompany(deps({ world: undefined }), legacyCaller(TENANT), intake(newParty())),
+  ).toBe(true);
 });
 
 // ── the derived paying predicate ───────────────────────────────────────────────────────────
 
 test("hasLivePayment is FALSE until B1 writes a row, and true for a live quote only", () => {
-  const id = (createCompany(deps(), TENANT, intake(newParty())) as { companyId: string }).companyId;
+  const id = (
+    createCompany(deps(), legacyCaller(TENANT), intake(newParty())) as { companyId: string }
+  ).companyId;
   expect(hasLivePayment(companies, id)).toBe(false);
 
   const quote = (status: string) =>
@@ -860,4 +1000,279 @@ test("hasLivePayment is FALSE until B1 writes a row, and true for a live quote o
   expect(hasLivePayment(companies, id)).toBe(false);
   // …and an absent reader answers false rather than throwing (the pre-B1 shape).
   expect(hasLivePayment(undefined, id)).toBe(false);
+});
+
+// ── the account its Guardian will be ───────────────────────────────────────────────────────
+
+describe("where a company's Guardian is an account of its own", () => {
+  let h: FounderHarness;
+  let k: ReturnType<typeof founderKits>;
+  let of: { companies: SqliteCompanyRepository; parties: SqliteFormationPartyRepository };
+
+  beforeEach(() => {
+    h = founderHarness({ invitationRequired: false });
+    k = founderKits(h);
+    of = {
+      companies: new SqliteCompanyRepository(h.db),
+      parties: new SqliteFormationPartyRepository(h.db),
+    };
+  });
+  afterEach(() => h.close());
+
+  /** The founders' database, every gate of the formed door met, the setting on. */
+  function accountDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
+    return deps({
+      ...of,
+      requests: new SqliteFormationRepository(h.db),
+      transaction: (fn) => h.db.transaction(fn)(),
+      world: worldFor(new SqliteWorldStore(h.db)),
+      legalTexts: octoberLegalTexts(),
+      screening: h.founder.screening,
+      now: () => h.clock.ms,
+      guardianFacts: guardianFactsOf(h.db),
+      guardianAccounts: { founder: h.founder, offered: () => h.gate.offered },
+      ...over,
+    });
+  }
+  let humans = 0;
+  /** A founder who is a real human, their kit kept, with no door's plan of an account. */
+  async function founder(kept = true, how: "faceId" | "ownWallet" = "faceId") {
+    const who = await k[how]();
+    humans += 1;
+    recordHuman(new SqliteWorldStore(h.db), who.accountId, `h${humans}`, h.clock.ms);
+    if (kept) {
+      const { hash, addresses } = kit(0);
+      const { accountId } = who;
+      h.founder.kits.keep({ accountId, addressesHash: hash, addresses, at: h.clock.ms });
+    }
+    return who;
+  }
+  const party = (who: TestFounder) =>
+    of.parties.create({
+      tenantId: who.accountId,
+      legalFirstName: "Ada",
+      legalLastName: "Example",
+      email: "ada@example.com",
+      phone: "+12125550100",
+      line1: "1 Example Way",
+      line2: null,
+      city: "Cheyenne",
+      region: "WY",
+      postalCode: "82001",
+      country: "USA",
+      synthetic: false,
+    });
+  const legalBody = (partyId: string) =>
+    intake(partyId, { for: "legal_body", names: BARE_NAMES }) as Parameters<
+      typeof createCompany
+    >[2];
+  const create = (who: TestFounder, d = accountDeps(), partyId = party(who)) =>
+    runWithClearChecks(d.screening, who.accountId, () =>
+      createCompany(d, who.caller, legalBody(partyId)),
+    ) as { companyId: string; guardianAccount?: string };
+  const rows = () => h.founder.guardianAccounts;
+  const refusalOf = (run: () => unknown): unknown => {
+    try {
+      run();
+    } catch (err) {
+      return err;
+    }
+    throw new Error("expected a refusal");
+  };
+  const refused = (code: string, status: number) => ({
+    code,
+    status,
+    message: LEGAL_BODY_SENTENCES[code as keyof typeof LEGAL_BODY_SENTENCES],
+  });
+
+  test("the company is born with its account bound to it, and the answer carries the account's address", async () => {
+    const who = await founder();
+    const made = create(who);
+    const row = rows().inUseOf(made.companyId);
+    expect(row).toMatchObject({
+      companyId: made.companyId,
+      accountId: who.accountId,
+      state: "planned",
+      boundAt: h.clock.ms,
+      ownerKind: "owner_wallet",
+      kitIndex: 0,
+    });
+    expect(made).toEqual({ companyId: made.companyId, guardianAccount: row?.address });
+    // The wallet that owns it was checked, though it is not the one that signed in.
+    expect(row?.owner).not.toBe(who.caller.wallet);
+    expect(
+      h.founder.screening.repo.latestScreened(
+        { tenantId: who.accountId, kind: "wallet", key: row?.owner ?? "" },
+        "production",
+      )?.result,
+    ).toBe("clear");
+  });
+
+  test("the account planned before is the one bound, and a second company has a second one with no door of the kit called", async () => {
+    const who = await founder(false);
+    const { planned } = (await k.keep(who, kit(0))).body;
+    const first = create(who);
+    expect(first.guardianAccount).toBe(planned.guardianAccount);
+    const second = create(who, accountDeps({ maxPerTenant: 9 }));
+    const [one, two] = [first, second].map((c) => rows().inUseOf(c.companyId));
+    expect(two).toMatchObject({ companyId: second.companyId, kitIndex: 1 });
+    expect(two?.address).toBe(second.guardianAccount);
+    expect(two?.owner).not.toBe(one?.owner);
+    expect(rows().list(who.accountId)).toHaveLength(2);
+  });
+
+  test("a founder with a wallet of their own: that wallet owns it", async () => {
+    const who = await founder(true, "ownWallet");
+    const made = create(who);
+    expect(rows().inUseOf(made.companyId)).toMatchObject({
+      owner: who.caller.wallet,
+      ownerKind: "sign_in_wallet",
+    });
+  });
+
+  test("no kit, no wallet left, or contracts not verified: refused before a row is written, the access list first", async () => {
+    const none = await founder(false);
+    const partyId = party(none);
+    const attempt = (who: TestFounder, d = accountDeps()) =>
+      refusalOf(() => createCompany(d, who.caller, legalBody(partyId)));
+    expect(attempt(none)).toMatchObject(refused("recovery_kit_required", 409));
+
+    h.gate.offered = false;
+    expect(attempt(none)).toMatchObject(refused("guardian_accounts_closed", 503));
+    // An account that is not on the list is told of the list and of nothing else, and World ID
+    // comes after the kit.
+    expect(attempt(none, accountDeps({ access: listedOnly([]) }))).toMatchObject(
+      refused("access_by_invitation", 403),
+    );
+    h.gate.offered = true;
+    expect(attempt(none, accountDeps({ world: undefined }))).toMatchObject(
+      refused("recovery_kit_required", 409),
+    );
+
+    const full = await founder(false);
+    const { hash, addresses } = kit(1);
+    h.founder.kits.keep({
+      accountId: full.accountId,
+      addressesHash: hash,
+      addresses,
+      at: h.clock.ms,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      const { body } = await k.plan(full);
+      k.bind(body.id, k.company(full.accountId));
+    }
+    expect(attempt(full)).toMatchObject(refused("owner_wallet_needed", 409));
+    expect(of.companies.listByTenant(none.accountId)).toEqual([]);
+    expect(of.parties.findOwned(none.accountId, partyId)?.companyId).toBeNull();
+    expect(rows().list(none.accountId)).toEqual([]);
+  });
+
+  test("the wallet that will own it is checked with the one that signed in, before a row is written", async () => {
+    const who = await founder();
+    const d = accountDeps();
+    const pending = refusalOf(() => createCompany(d, who.caller, legalBody(party(who))));
+    expect(pending).toBeInstanceOf(ScreeningPending);
+    const keys = (pending as ScreeningPending).subjects.flatMap((s) =>
+      s.kind === "wallet" ? [s.address] : [],
+    );
+    // Both the session's wallet and the one that will own the account.
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(who.caller.wallet);
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(rows().list(who.accountId)).toEqual([]);
+  });
+
+  test("a bind that is lost rolls the company back with it, and asks for the kit", async () => {
+    const who = await founder();
+    const partyId = party(who);
+    const { bind } = rows();
+    rows().bind = () => false;
+    expect(refusalOf(() => create(who, accountDeps(), partyId))).toMatchObject(
+      refused("recovery_kit_required", 409),
+    );
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
+    expect(rows().list(who.accountId)).toEqual([]);
+    rows().bind = bind;
+    expect(create(who, accountDeps(), partyId).guardianAccount).toMatch(/^0x/);
+  });
+
+  test("another wallet than the one that was checked: rolled back, and that one is to be checked", async () => {
+    const who = await founder();
+    const partyId = party(who);
+    // Between the checks and the transaction, another company of theirs takes the first wallet.
+    const taken: string[] = [];
+    const d = accountDeps({
+      transaction: (fn) =>
+        h.db.transaction(() => {
+          const other = k.company(who.accountId);
+          const row = planGuardianAccount(h.founder, who.caller, h.clock.ms);
+          rows().bind(row.guardianAccountId, other, h.clock.ms);
+          taken.push(row.owner);
+          return fn();
+        })(),
+    });
+    const err = refusalOf(() => create(who, d, partyId));
+    expect(err).toBeInstanceOf(ScreeningPending);
+    const [subject, ...more] = (err as ScreeningPending).subjects;
+    expect(more).toEqual([]);
+    expect(subject).toMatchObject({ kind: "wallet" });
+    expect(taken).not.toContain((subject as { address: string }).address);
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
+  });
+
+  test("with the setting off nothing of an account is read or written, and the answer is today's, for a founder with a wallet of their own", async () => {
+    const who = await founder(false, "ownWallet");
+    const made = create(who, accountDeps({ guardianAccounts: undefined }));
+    expect(made).toEqual({ companyId: made.companyId });
+    expect(rows().list(who.accountId)).toEqual([]);
+  });
+
+  test("with the setting off, a founder whose wallet only signs in is refused before a row is written, right after the access list: their company could never have a Guardian", async () => {
+    const who = await founder();
+    const partyId = party(who);
+    const off = { guardianAccounts: undefined, world: undefined };
+    const attempt = (over: Partial<CreateCompanyDeps> = {}, caller = who.caller) =>
+      refusalOf(() => createCompany(accountDeps({ ...off, ...over }), caller, legalBody(partyId)));
+    expect(attempt()).toMatchObject(refused("guardian_accounts_closed", 503));
+    // One of the wallets kept to own a company's account is no Guardian of an order either.
+    const [kept] = h.founder.reserved.ofSignIn(
+      h.sign_ins()[0]?.sub_organization_id as string,
+      who.accountId,
+    );
+    expect(attempt({}, { ...who.caller, wallet: kept?.wallet as `0x${string}` })).toMatchObject(
+      refused("guardian_accounts_closed", 503),
+    );
+    expect(attempt({ access: listedOnly([]) })).toMatchObject(refused("access_by_invitation", 403));
+    expect(of.companies.listByTenant(who.accountId)).toEqual([]);
+    expect(of.parties.findOwned(who.accountId, partyId)?.companyId).toBeNull();
+    // A company for agents asks nothing of the wallet.
+    const unasked = () => {
+      throw new Error("nothing is read of the wallet");
+    };
+    const d = accountDeps({
+      guardianAccounts: undefined,
+      guardianFacts: { companyHasAccount: unasked, walletOnlySignsIn: unasked },
+    });
+    expect(createCompany(d, who.caller, intake(partyId))).toEqual({
+      companyId: expect.any(String),
+    });
+  });
+
+  test("nor for a company for agents, with the setting on", async () => {
+    const who = await founder(false);
+    h.gate.offered = false;
+    const unread = new Proxy({} as FounderHarness["founder"], {
+      get: () => {
+        throw new Error("nothing of an account is read");
+      },
+    });
+    const d = accountDeps({
+      guardianAccounts: { founder: unread, offered: () => unread.kits && true },
+    });
+    const made = createCompany(d, who.caller, intake(party(who)));
+    expect(made).toEqual({ companyId: expect.any(String) });
+    expect(rows().list(who.accountId)).toEqual([]);
+  });
 });

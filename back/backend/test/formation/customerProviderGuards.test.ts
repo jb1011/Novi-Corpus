@@ -17,6 +17,7 @@ import {
 import { type CreateCompanyDeps, createCompany } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { feeAtomicFor, insertQuote } from "../../src/formation/payment";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
 import {
   type CompanyStatus,
@@ -26,6 +27,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { legacyCaller } from "../helpers/accounts";
 import { paymentCfg } from "../helpers/formationPayment";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
@@ -115,6 +117,7 @@ function createDeps(): CreateCompanyDeps {
     parties,
     requests,
     pin: FORMATION_PIN,
+    guardianFacts: guardianFactsOf(db),
     sandboxSyntheticPii: false,
     maxPerTenant: 3,
     dailyCeiling: 10,
@@ -181,8 +184,8 @@ test("feeAtomicFor: with no customer fee configured it throws for a customer's c
 
 test("insertQuote writes the formation fee unless it is given an amount", () => {
   const cfg = paymentCfg(payments, { byoFeeAtomic: CUSTOMER_FEE });
-  const byDefault = insertQuote(cfg, formationCompany("draft"), NOW);
-  const given = insertQuote(cfg, customerCompany("draft"), NOW, CUSTOMER_FEE);
+  const byDefault = insertQuote(cfg, formationCompany("draft"), TENANT, NOW);
+  const given = insertQuote(cfg, customerCompany("draft"), TENANT, NOW, CUSTOMER_FEE);
   expect(payments.find(byDefault)?.amountUsdc).toBe(FORMATION_FEE);
   expect(payments.find(given)?.amountUsdc).toBe(CUSTOMER_FEE);
 });
@@ -191,7 +194,7 @@ test("insertQuote writes the formation fee unless it is given an amount", () => 
 
 test("three ready customer companies do not block a formation company's creation", () => {
   for (let i = 0; i < 3; i++) customerCompany("ready");
-  const created = createCompany(createDeps(), TENANT, {
+  const created = createCompany(createDeps(), legacyCaller(TENANT), {
     partyId: newParty(),
     names: ["Example Robotics LLC", "Example Automata", "Example Mechanicals"],
     businessPurpose: "Operating autonomous software agents.",
@@ -203,9 +206,9 @@ test("three ready customer companies do not block a formation company's creation
 
 test("the formation quota counts a formation company owing its fee, never a customer company owing its own", () => {
   const cfg = paymentCfg(payments, { byoFeeAtomic: CUSTOMER_FEE });
-  insertQuote(cfg, customerCompany("draft"), NOW, CUSTOMER_FEE);
+  insertQuote(cfg, customerCompany("draft"), TENANT, NOW, CUSTOMER_FEE);
   expect(companies.countChargeableByTenant(TENANT)).toBe(0);
-  insertQuote(cfg, formationCompany("draft"), NOW);
+  insertQuote(cfg, formationCompany("draft"), TENANT, NOW);
   expect(companies.countChargeableByTenant(TENANT)).toBe(1);
 });
 

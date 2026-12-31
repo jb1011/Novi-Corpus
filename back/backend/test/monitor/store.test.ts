@@ -189,6 +189,64 @@ describe("legal_bodies_seen", () => {
   });
 });
 
+describe("legal_body_guardians", () => {
+  const CHANGE = {
+    address: "0xBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBb",
+    guardian: "0x6767676767676767676767676767676767676767",
+    block: 9_007_199_254_740_993n,
+    tx: `0x${"E2".repeat(32)}`,
+  };
+
+  test("keeps the last change of guardian of each body, lowercased, across a restart", () => {
+    const path = tempDbPath();
+    const store = SqliteMonitorStore.open(path);
+    store.recordLegalBodyGuardian(CHANGE);
+    store.close();
+    const reopened = SqliteMonitorStore.open(path);
+    expect(reopened.listLegalBodyGuardians()).toEqual([
+      {
+        address: CHANGE.address.toLowerCase(),
+        guardian: CHANGE.guardian,
+        block: 9_007_199_254_740_993n,
+        tx: CHANGE.tx.toLowerCase(),
+      },
+    ]);
+    reopened.close();
+  });
+
+  test("a change from a later block replaces it; one from an earlier block does not", () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.recordLegalBodyGuardian({ ...CHANGE, block: 10n });
+    store.recordLegalBodyGuardian({ ...CHANGE, guardian: ADDR.helper, block: 5n });
+    expect(store.listLegalBodyGuardians().map((g) => g.guardian)).toEqual([CHANGE.guardian]);
+    store.recordLegalBodyGuardian({
+      ...CHANGE,
+      address: CHANGE.address.toLowerCase(),
+      guardian: ADDR.guardian,
+      block: 11n,
+    });
+    expect(store.listLegalBodyGuardians()).toMatchObject([
+      { guardian: ADDR.guardian.toLowerCase(), block: 11n },
+    ]);
+    store.close();
+  });
+
+  test("leaves the sighting of the body's creation as it was", () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.recordLegalBody({
+      address: CHANGE.address,
+      factory: ADDR.legalBodyFactory,
+      agentId: "77",
+      guardian: ADDR.guardian,
+      block: 1n,
+      tx: "0x01",
+    });
+    store.recordLegalBodyGuardian(CHANGE);
+    expect(store.listLegalBodies()).toMatchObject([{ guardian: ADDR.guardian.toLowerCase() }]);
+    store.close();
+  });
+});
+
 describe("migration", () => {
   test("is idempotent", () => {
     const path = tempDbPath();

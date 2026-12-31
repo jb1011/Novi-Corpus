@@ -8,18 +8,19 @@
  * first as the second tells an owner their annual report is not due when nobody asked.
  */
 import type Database from "better-sqlite3";
-import { getAddress } from "viem";
+import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import type { DoolaComplianceEvent } from "../../src/adapters/doola/types";
 import { buildApiApp } from "../../src/api/app";
 import { COMPLIANCE_CACHE_MAX, COMPLIANCE_TTL_MS } from "../../src/api/routes/compliance";
-import { signSession } from "../../src/auth/session";
 import { COMPLIANCE_ANNUAL_REPORT } from "../../src/formation";
 import { companyNameOptions } from "../../src/formation/intake";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 const OWNER = getAddress("0x000000000000000000000000000000000000000a");
@@ -41,10 +42,13 @@ let answer: () => Promise<DoolaComplianceEvent[]>;
 let now: number;
 /** Called each time the route reads a company's formation steps; see `untilJoined`. */
 let onStepsRead: () => void;
+/** The account OWNER signed in to: its companies are under it. */
+let ownerAccount: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  ownerAccount = (await signInAs(sessionDepsOf(db), { address: OWNER }, JWT_SECRET)).accountId;
   repo = new SqliteEntityRepository(db);
   companies = new SqliteCompanyRepository(db);
   requests = new SqliteFormationRepository(db);
@@ -60,6 +64,7 @@ function app(withProvider = true) {
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     docStore: { getBytesAsync: async () => Buffer.from("") },
@@ -81,21 +86,21 @@ function app(withProvider = true) {
   } as never);
 }
 
-async function token(tenantId: string): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of `wallet`, signed in as the API signs it in. */
+async function token(wallet: Address): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET)).token;
 }
 
 /** `null` means "no session" — deliberately not `undefined`, which a default parameter swallows. */
-const get = async (a: ReturnType<typeof app>, companyId: string, tenantId: string | null = OWNER) =>
+const get = async (a: ReturnType<typeof app>, companyId: string, wallet: Address | null = OWNER) =>
   a.request(`/companies/${encodeURIComponent(companyId)}/compliance`, {
-    headers: tenantId ? { authorization: `Bearer ${await token(tenantId)}` } : {},
+    headers: wallet ? { authorization: `Bearer ${await token(wallet)}` } : {},
   });
 
 /** A company, optionally with an OPEN filing carrying doola's id. */
 function newCompany(providerRef?: string): string {
   const id = companies.create({
-    tenantId: OWNER,
+    tenantId: ownerAccount,
     status: "ready",
     provider: "doola",
     environment: "sandbox",

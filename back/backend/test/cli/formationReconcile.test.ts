@@ -70,6 +70,7 @@ function seed(status: "quoted" | "settled"): { companyId: string; paymentId: str
     nonce: `0x${"a1".repeat(32)}` as Hex,
     validBefore: 2_000_000_000,
     payTo: REVENUE,
+    quotePayer: "0x000000000000000000000000000000000000000A" as Address,
   });
   if (status === "settled") {
     payments.markSettling(paymentId, {

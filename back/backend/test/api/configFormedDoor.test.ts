@@ -30,6 +30,7 @@ import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId
 import { loadConfig } from "../../src/config/env";
 import { companyNameOptions } from "../../src/formation/intake";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
 import type { LegalTextSet } from "../../src/legalBody/texts/sets";
@@ -131,6 +132,7 @@ function formationDeps(o: FormationOptions): NonNullable<ApiDeps["formation"]> {
       parties,
       requests,
       pin,
+      guardianFacts: guardianFactsOf(db),
       sandboxSyntheticPii: o.pin === "sandbox",
       ...limits,
       payment,

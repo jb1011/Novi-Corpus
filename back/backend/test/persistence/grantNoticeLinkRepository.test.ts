@@ -18,6 +18,7 @@ import {
 } from "../../src/persistence/grantNoticeLinkRepository";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
 import {
   type LegalBodyStores,
@@ -46,7 +47,8 @@ afterEach(() => {
 /** A draft legal body of the guardian: the links' foreign key needs a body, in any state. */
 function body(): LegalBodyRecord {
   return s.repo.create({
-    tenantId: guardian,
+    tenantId: acct(guardian),
+    guardian: guardian,
     companyId: customerCompany(s, guardian),
     chainId: CHAIN_ID,
     factory: FACTORY,

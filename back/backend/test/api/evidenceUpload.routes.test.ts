@@ -17,7 +17,6 @@ import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import {
   EVIDENCE_MAX_BYTES,
@@ -40,6 +39,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -68,9 +68,12 @@ let app: ReturnType<typeof buildApiApp>;
 /** The doors' clock, in milliseconds: the real time, so the database's own clock agrees with it. */
 let nowMs: number;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // Every wallet of the test signs in first; its companies are seeded under the account it gets.
+  for (const wallet of [owner, stranger, ...others])
+    await signInAs(sessionDepsOf(db), { address: wallet });
   companies = new SqliteCompanyRepository(db);
   declarations = new SqliteCompanyDeclarationRepository(db);
   checks = new SqliteCompanyCheckRepository(db);
@@ -96,6 +99,7 @@ function makeApp(doorsOn = true) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies,
@@ -118,11 +122,11 @@ function makeApp(doorsOn = true) {
   return buildApiApp(deps as ApiDeps);
 }
 
-/** A company declared by its customer, owned by `tenantId`. */
-function customerCompany(companyId: string, tenantId: Address = owner): string {
+/** A company declared by its customer, owned by the account `who` signed in to. */
+function customerCompany(companyId: string, who: Address = owner): string {
   return companies.create({
     companyId,
-    tenantId,
+    tenantId: signedInAccountOf(db, who),
     status: "draft",
     provider: CUSTOMER_PROVIDER,
     environment: "production",
@@ -135,11 +139,11 @@ function customerCompany(companyId: string, tenantId: Address = owner): string {
   });
 }
 
-/** A company filed through formation, owned by `tenantId`. */
-function formationCompany(companyId: string, tenantId: Address = owner): string {
+/** A company filed through formation, owned by the account `who` signed in to. */
+function formationCompany(companyId: string, who: Address = owner): string {
   return companies.create({
     companyId,
-    tenantId,
+    tenantId: signedInAccountOf(db, who),
     status: "ready",
     provider: FORMATION_PROVIDER,
     environment: "production",
@@ -163,9 +167,9 @@ function pdfOfSize(size: number): Buffer {
 /** The sha256 as a client writes it on the wire: 64 hexadecimal digits. */
 const hexOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
-async function sessionOf(tenantId: Address): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of `who`, signed in as the API signs a wallet in. */
+async function tokenOf(who: Address): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), { address: who })).token;
 }
 
 interface UploadOptions {
@@ -194,7 +198,7 @@ async function upload(
       sha256: opts.sha256 ?? (body instanceof Uint8Array ? hexOf(body) : ""),
     }).toString();
   const headers: Record<string, string> = { ...opts.headers };
-  if (!opts.anonymous) headers.authorization = `Bearer ${await sessionOf(who)}`;
+  if (!opts.anonymous) headers.authorization = `Bearer ${await tokenOf(who)}`;
   if (opts.contentType !== null) headers["content-type"] = opts.contentType ?? "application/pdf";
   // `duplex` is what lets a stream be a request body; the DOM typing does not know it yet.
   const init = { method: "POST", headers, body, duplex: "half" } as RequestInit;
@@ -202,7 +206,7 @@ async function upload(
 }
 
 async function get(who: Address, path: string): Promise<Response> {
-  return app.request(path, { headers: { authorization: `Bearer ${await sessionOf(who)}` } });
+  return app.request(path, { headers: { authorization: `Bearer ${await tokenOf(who)}` } });
 }
 
 /** The refusal envelope, and the raw text, to show what it does not carry. */

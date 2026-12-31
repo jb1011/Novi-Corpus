@@ -65,6 +65,33 @@ export function requireHash(field: string, value: unknown): Hex {
  *  form a guardian's adoption is accepted and stored in. */
 export const ECDSA_SIGNATURE = /^0x[0-9a-fA-F]{130}$/;
 
+/** The longest words of adoption the legal-body factory takes, in bytes of their UTF-8 encoding
+ *  (its `MAX_STATEMENT_BYTES`). Here, with no import, so the adoption's repository and its builder
+ *  (`legalBody/factoryAdoption.ts`, which exports it under the same name) read one value. */
+export const MAX_ADOPTION_STATEMENT_BYTES = 2048;
+
+/** The length of `text` in bytes of its UTF-8 encoding, the encoding the factory and the digest
+ *  measure and hash. */
+export function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** The most characters of words of adoption an adoption's row holds: the CHECK of its column
+ *  (`AGREEMENT_ADOPTION_STATEMENT_COLUMN` in db.ts) counts them, and the factory's bytes allow more
+ *  (2,048 plain characters), so the repository and the start check refuse words over it before the
+ *  database does. */
+export const MAX_ADOPTION_STATEMENT_CHARACTERS = 2000;
+
+/** The length of `text` in characters as SQLite's `length()` counts a text: one for each code
+ *  point, so a character outside the Basic Multilingual Plane, two units of a JavaScript string,
+ *  counts once. For a text that holds a NUL, the count here is the higher one: SQLite's
+ *  `length()` stops at the first NUL, so the server's rule is the stricter. */
+export function characterLength(text: string): number {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
+
 /** The largest time the seconds columns hold. A time in milliseconds is past it for centuries. */
 export const MAX_UNIX_SECONDS = 99_999_999_999;
 

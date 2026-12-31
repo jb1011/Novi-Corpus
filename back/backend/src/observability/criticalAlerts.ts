@@ -49,6 +49,7 @@ export const FORWARDED_FIELDS = [
   "unreadCount",
   "unreadWallets",
   "unreadAccounts",
+  "lagBlocks",
 ] as const;
 /** The lines whose `name` is the job's name, and so may leave. */
 const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped"]);
@@ -62,7 +63,14 @@ const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped
  * its own alert the same way: a second Guardian's held answer or home in a blocked country inside
  * the hour is posted, not counted under the first's. A party a filing is written for (`partyId`,
  * the party doors' line of an address not served) is its own alert too: a second Guardian's
- * address in a place not served inside the hour is posted, not counted under the first's.
+ * address in a place not served inside the hour is posted, not counted under the first's. So is a
+ * founder's account at the Face ID provider (`subOrganizationId`), and only once that provider has
+ * said it is one of ours: an id somebody only typed is `claimedOrganizationId` and shapes nothing,
+ * since a stranger with a new one each time would fill the queue and hide every other alert. A
+ * company's guardian account (`guardianAccountId`) is its own alert too: a second one that is not as
+ * planned, or that does not land, inside the hour is posted, not counted under the first's. Only a
+ * line that speaks of that one account carries it by this name: where the day's cap or the fee stops
+ * every account alike, the one that met it is `waitingAccountId` and shapes nothing.
  */
 const KEY_ONLY_FIELDS = [
   "companyId",
@@ -71,6 +79,8 @@ const KEY_ONLY_FIELDS = [
   "publicId",
   "declarationId",
   "partyId",
+  "subOrganizationId",
+  "guardianAccountId",
 ] as const;
 /**
  * The forwarded ids that shape the key although they are numbers: each hit of the door checks is

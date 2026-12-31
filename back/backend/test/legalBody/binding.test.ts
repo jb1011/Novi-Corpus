@@ -29,6 +29,7 @@ import type {
   LegalBodyRecord,
 } from "../../src/persistence/legalBodyRepository";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -121,7 +122,7 @@ function draft(over: Partial<LegalBodyOrderDeps> = {}): LegalBodyRecord {
   });
   const view = createOrder(
     deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50, ...over }),
-    tenant,
+    legacyCaller(tenant),
     { companyId },
   );
   return rowOf(view.id);
@@ -774,7 +775,7 @@ function record(over: Partial<LegalBodyRecord> = {}): LegalBodyRecord {
   return {
     legalBodyId: "lb_000000000000000000000000000000000001",
     publicId: "00000000-0000-4000-8000-000000000001",
-    tenantId: tenant,
+    tenantId: acct(tenant),
     companyId: "co_example",
     chainId: CHAIN_ID,
     factory: FACTORY,

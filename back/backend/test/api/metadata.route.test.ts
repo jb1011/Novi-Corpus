@@ -19,6 +19,7 @@ import {
   newExceptionReference,
 } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
+import { seedLegacyAccount } from "../helpers/accounts";
 
 const PUBLIC_ID = "22222222-2222-2222-2222-222222222222";
 const KEY = "0xAAA:agent";
@@ -273,6 +274,9 @@ describe("the guardian's World ID block, for an owner Novi Corpus admits without
   let store: SqliteWorldStore;
 
   beforeEach(() => {
+    // The owner's account of before, as the backfill writes it: an exception record is served
+    // through the wallet table.
+    seedLegacyAccount(db, TENANT);
     store = new SqliteWorldStore(db);
     repo.upsert({ ...rec, idempotencyKey: OWNED_KEY, publicId: OWNED_ID, ownerTenantId: TENANT });
     docStore.put(`meta-${OWNED_KEY}.json`, JSON.stringify({ name: "A" }));

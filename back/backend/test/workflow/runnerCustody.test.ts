@@ -4,6 +4,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import type { AgentSpec } from "../../src/policy/agentSpec";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { callerOfTenant } from "../helpers/accounts";
 
 /** Tier-0 P1d — custody through the runner: the claim record carries the provider (so a restart
  *  resumes the RIGHT path), and the reconciler is provider-aware (pre-provision circle records
@@ -14,6 +15,9 @@ const spec = {
   roles: { manager: "0x000000000000000000000000000000000000aAaa" },
 } as unknown as AgentSpec;
 const passkey = { attestation: { credentialId: "cred-1" } } as never;
+/** The tenant as `start` takes it: that text, as it is, as the account id, and as the guardian's
+ *  wallet the runner read it as before (`callerOfTenant`). */
+const OWNER = callerOfTenant("0xT");
 
 let db: Database.Database;
 let repo: SqliteEntityRepository;
@@ -34,7 +38,8 @@ test("start claims the record WITH its custody provider, and passes custody to t
   runner.start({
     spec,
     userKey: "k1",
-    tenantId: "0xT",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     custody: "circle",
   });
@@ -53,14 +58,16 @@ test("reconcile: pre-provision circle records resume; pre-provision turnkey reco
   runner.start({
     spec,
     userKey: "c",
-    tenantId: "0xT",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     custody: "circle",
   });
   runner.start({
     spec,
     userKey: "t",
-    tenantId: "0xT",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     custody: "turnkey",
   });
@@ -96,7 +103,8 @@ test("reconcile: a circle record that crashed POST-provisioning (created) also r
   runner.start({
     spec,
     userKey: "c2",
-    tenantId: "0xT",
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
     guardianPasskey: passkey,
     custody: "circle",
   });

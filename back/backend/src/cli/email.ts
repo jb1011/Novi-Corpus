@@ -1,6 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
+import { NEW_ACCOUNT_ID, accountTag } from "../accounts/accountId";
 import { type Config, PLAIN_ADDRESS } from "../config/env";
 import { checkFilingEmail, filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
 import {
@@ -21,6 +22,7 @@ import {
 import { opsLog } from "../observability/opsLog";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   OPERATOR_NAME,
   OTHER_CHARACTER,
@@ -29,7 +31,6 @@ import {
   operatorConfig,
   osUser,
   parseOperator,
-  parseTenant,
   print,
   refuse,
   withDatabase,
@@ -65,7 +66,7 @@ import { readAnswers } from "./prompt";
  * transaction, print ONE JSON object, and throw a refusal as `refusing: ...`. The first two are
  * the only commands that take an address, and never print it back: not in their output, not in a
  * refusal, not in their ops line (`email_requeued`, `identity_link_queued`), which carries ids,
- * the tenant's first ten characters, the operator and the OS user running the command
+ * the account's short tag (`accountTag`), the operator and the OS user running the command
  * (`operatorOsUser`: the outbox row has no column for them). The address is read at a prompt with
  * `--to-prompt` (prompt.ts: never on the command line, so never in the shell history), or given
  * with `--to`; one of the two, never both. A configuration without the email system is refused
@@ -218,11 +219,12 @@ function decoded(value: string): string {
  * The identity check's link, as the operator built it, normalised (`URL.href`): https, no user
  * name or password, at most 2048 characters, no address (neither a `prefilled_email` parameter,
  * its name in any case or escaped, nor the guardian's own address anywhere in it), not the
- * guardian's account id (with or without its 0x, in any case) and no wallet-shaped value at all
- * (`0x` and 40 hex characters, anyone's): the link carries an opaque reference, since the
- * provider must not hold an account id. Each part is compared decoded: the whole
- * link, and each path segment, query name and query value on its own, so one stray `%` that stops
- * the whole link from decoding hides nothing. Never echoed: it may hold what it is refused for.
+ * guardian's account id (its hex digits, so with or without its `0x` or `acct_`, in any case) and
+ * no wallet-shaped value at all (`0x` and 40 hex characters, anyone's): the link carries an opaque
+ * reference, since the provider must not hold an account id. Each part is compared decoded: the
+ * whole link, and each path segment, query name and query value on its own, so one stray `%` that
+ * stops the whole link from decoding hides nothing. Never echoed: it may hold what it is refused
+ * for.
  */
 function parseLink(value: string, address: string, tenantId: string): string {
   let url: URL;
@@ -248,8 +250,9 @@ function parseLink(value: string, address: string, tenantId: string): string {
   ].map((form) => decoded(form).toLowerCase());
   const holds = (needle: string) => forms.some((form) => form.includes(needle.toLowerCase()));
   if (holds(address)) refuse("the link must not carry the person's email address");
-  // The 40 hex characters, so the id is found with its 0x or without it.
-  if (holds(tenantId.slice(2)))
+  // The id's hex digits, so it is found with its prefix or without it: the 40 of an account of
+  // before (after `0x`), the 32 of a new id (after `acct_`).
+  if (holds(tenantId.slice(NEW_ACCOUNT_ID.test(tenantId) ? "acct_".length : 2)))
     refuse("the link must not carry the account id (use the opaque reference)");
   if (forms.some((form) => WALLET_SHAPED.test(form)))
     refuse("the link must not carry a wallet address (use the opaque reference)");
@@ -462,9 +465,10 @@ function latestLinkToday(
 }
 
 /**
- * The operator's identity-link email to a guardian, queued: kind `identity_link`, the tenant
- * (checksummed) as its subject, the key `identityLinkIdempotencyKey` (one per guardian per UTC
- * day). A second link for the same guardian the same day writes nothing and names the first.
+ * The operator's identity-link email to a guardian, queued: kind `identity_link`, the account id
+ * (a legacy one checksummed) as its subject, the key `identityLinkIdempotencyKey` (one per
+ * guardian per UTC day). A second link for the same guardian the same day writes nothing and
+ * names the first.
  *
  * With `--again`, a new link the same day, under the day's key and the next number (`:2`, `:3`,
  * ...), so the provider never answers it with an earlier send: only when the day's latest link
@@ -478,7 +482,7 @@ export function sendIdentityLink(
   opts: SendLinkOptions,
 ): Record<string, unknown> {
   const email = requireEmail(db, cfg);
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const to = parseAddress(opts.to, opts.toSource ?? "--to");
   const link = parseLink(opts.url, to, tenantId);
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
@@ -571,7 +575,7 @@ export function sendIdentityLink(
   const emailId = done.emailId as string;
   opsLog("identity_link_queued", {
     emailId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     operator,
     operatorOsUser,
     ...(replaces === undefined ? {} : { replaces: replaces.emailId }),
@@ -685,7 +689,7 @@ export function registerEmailCommands(program: Command): void {
 
   program
     .command("email:send-link")
-    .argument("<tenantId>", "the guardian's account: its wallet address")
+    .argument("<tenantId>", ACCOUNT_ARG_HELP)
     .description(
       "queue the identity-check email to a guardian: the link, and the request for their legal name exactly as printed on their document; the address with --to-prompt (or --to). One per guardian per UTC day (--again for a new one when the day's failed or was not delivered); without --yes, say what would be queued",
     )

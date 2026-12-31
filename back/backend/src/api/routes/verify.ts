@@ -14,6 +14,7 @@ import { opsLog } from "../../observability/opsLog";
 import { isPublicOnChain } from "../../payments/legalBody";
 import type { EntityRecord } from "../../types";
 import { withDeadline } from "../../util/deadline";
+import { UUID } from "../../util/uuid";
 import type { ApiDeps } from "../app";
 import { createClientLimiter, sharedReadBudget } from "./legalBodies";
 
@@ -38,8 +39,6 @@ import { createClientLimiter, sharedReadBudget } from "./legalBodies";
  *      attestation is never served for a payment that did not land.
  *   3. the handler, which builds the body and nothing else.
  */
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The description travels ON THE WIRE, in the 402's `PAYMENT-REQUIRED` header, so it is a served
  *  string and the claims ceiling binds it: a registered legal body whose standing Novi states as

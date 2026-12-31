@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import { z } from "zod";
+import { callerOf } from "../../accounts/caller";
 import type { AuthVars } from "../../auth/middleware";
 import type { ApiDeps } from "../app";
 import { requireListed } from "../requireListed";
@@ -20,7 +21,7 @@ export function mountApiKeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiD
       raw = {};
     }
     const { label, capability } = BodySchema.parse(raw);
-    const { id, key } = deps.apiKeys.mint(c.get("tenantId"), { label, capability });
+    const { id, key } = deps.apiKeys.mint(callerOf(c), { label, capability });
     return c.json({ id, key, label: label ?? null, capability }, 201);
   });
 

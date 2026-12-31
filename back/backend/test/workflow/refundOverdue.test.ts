@@ -150,6 +150,7 @@ function payment(companyId: string, status: "quoted" | "settled" = "settled"): s
     nonce: `0x${nonce.toString(16).padStart(64, "0")}` as Hex,
     validBefore: Math.floor(ABANDONED_AT / 1000) + 1800,
     payTo: REVENUE,
+    quotePayer: TENANT,
   });
   if (status === "quoted") return paymentId;
   expect(

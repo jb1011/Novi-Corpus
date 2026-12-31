@@ -77,13 +77,25 @@ interface ScreeningPlan {
 
 type OpenSanctionsSettings = NonNullable<NonNullable<Config["screening"]>["openSanctions"]>;
 
-function planOf(cfg: ScreeningConfig): ScreeningPlan {
-  const environment = screeningEnvironmentOf(cfg);
+/** The validated re-check periods a config asks for, in whole days. */
+function periodsOf(cfg: ScreeningConfig): { nameRecheckDays: number; walletRecheckDays: number } {
   const block = cfg.doorScreening ?? SANDBOX_DEFAULTS;
-  const periods = {
+  return {
     nameRecheckDays: wholeDays(block.nameRecheckDays, "the names' re-check period"),
     walletRecheckDays: wholeDays(block.walletRecheckDays, "the wallets' re-check period"),
   };
+}
+
+/** Each kind's max age of a clear verdict, in ms: its period plus `SCREENING_GRACE_DAYS`. */
+const maxAgesOf = (periods: { nameRecheckDays: number; walletRecheckDays: number }) => ({
+  name: (periods.nameRecheckDays + SCREENING_GRACE_DAYS) * DAY_MS,
+  wallet: (periods.walletRecheckDays + SCREENING_GRACE_DAYS) * DAY_MS,
+});
+
+function planOf(cfg: ScreeningConfig): ScreeningPlan {
+  const environment = screeningEnvironmentOf(cfg);
+  const block = cfg.doorScreening ?? SANDBOX_DEFAULTS;
+  const periods = periodsOf(cfg);
   if (environment === "production") {
     // `assertScreeningConfig` refuses both at boot; said again here, since a production gate with
     // no screener would hold every door.
@@ -128,10 +140,7 @@ export function screeningWiringOf(cfg: ScreeningConfig, db: Database.Database): 
       name: plan.nameRecheckDays * DAY_MS,
       wallet: plan.walletRecheckDays * DAY_MS,
     },
-    maxAgeMs: {
-      name: (plan.nameRecheckDays + SCREENING_GRACE_DAYS) * DAY_MS,
-      wallet: (plan.walletRecheckDays + SCREENING_GRACE_DAYS) * DAY_MS,
-    },
+    maxAgeMs: maxAgesOf(plan),
     pii: cfg.pii,
   };
   if (plan.names === "sandbox") return { ...deps, ...sandboxScreeners() };
@@ -154,6 +163,19 @@ export function screeningWiringOf(cfg: ScreeningConfig, db: Database.Database): 
     names: new OpenSanctionsNameScreener(clientFor("name_screen_error")),
     wallets: new OpenSanctionsWalletScreener(clientFor("wallet_screen_error")),
   };
+}
+
+/**
+ * What a reader of the screenings needs to read a state as the doors read it, and nothing to
+ * screen with: the environment (`screeningEnvironmentOf`) and each kind's max age, from the
+ * validated periods. Builds no screener and asks for no provider's key, so it reads on any
+ * deployment, one whose provider is a paid one or not built yet included (`account:show`).
+ */
+export function screeningReadOf(cfg: ScreeningConfig): {
+  environment: "sandbox" | "production";
+  maxAgeMs: { name: number; wallet: number };
+} {
+  return { environment: screeningEnvironmentOf(cfg), maxAgeMs: maxAgesOf(periodsOf(cfg)) };
 }
 
 /**

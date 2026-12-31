@@ -12,6 +12,7 @@ import {
   SqliteIdentityRepository,
   validateIdentityCheck,
 } from "../../src/persistence/identityRepository";
+import { acct } from "../helpers/accounts";
 
 const DAY = 86_400_000;
 /** 10 November 2026, 12:00 UTC. */
@@ -344,7 +345,7 @@ describe("SqliteIdentityRepository", () => {
     const declarations = new SqliteCompanyDeclarationRepository(db);
     declarations.insert({
       companyId,
-      tenantId: owner,
+      tenantId: acct(owner),
       humanNullifier: "0xnullifier",
       declarantName: "Example Declarant",
       declarantTitle: "Manager",
@@ -383,13 +384,13 @@ describe("SqliteIdentityRepository", () => {
     expect(lower).not.toBe(tenant(1)); // the fixture's checksum cases at least one letter
     repo.append(row(tenant(1), "passed"), event("recorded"));
 
-    const checksummed = /^identity check: tenantId must be an EIP-55 checksummed address$/;
+    const checksummed = /^identity check: tenantId must be an account id in its one spelling$/;
     expect(() => repo.append(row(lower, "passed"), event("recorded"))).toThrow(checksummed);
     expect(() => repo.latest(lower)).toThrow(checksummed);
     expect(() => repo.latestPassed(lower)).toThrow(checksummed);
     expect(() => repo.list(lower)).toThrow(checksummed);
     expect(() => repo.passedElsewhere(HMAC_A, "FRA", lower, T0)).toThrow(
-      /^identity check: exceptTenantId must be an EIP-55 checksummed address$/,
+      /^identity check: exceptTenantId must be an account id in its one spelling$/,
     );
     expect(() => repo.latest("not an address")).toThrow(checksummed);
     expect(count("guardian_identity_checks")).toBe(1);
@@ -452,7 +453,7 @@ describe("SqliteIdentityRepository", () => {
       names: { ...NAMES, first: { ciphertext: Buffer.alloc(8), iv: Buffer.alloc(8) } },
     }).toThrow(/names.first.iv must be 12 bytes/);
     refused({ operator: "Ops Example" }).toThrow(/operator must match/);
-    refused({ tenantId: "" }).toThrow(/tenantId must be an EIP-55 checksummed address/);
+    refused({ tenantId: "" }).toThrow(/tenantId must be an account id in its one spelling/);
     refused({ environment: "staging" as "sandbox" }).toThrow(/environment must be one of/);
 
     // What the table allows, the validation allows: a started row with no completion or names.

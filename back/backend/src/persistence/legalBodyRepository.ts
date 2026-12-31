@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Address, Hex } from "viem";
+import { type AccountId, accountIdFromStored, requireAccountId } from "../accounts/accountId";
 import { redactPii } from "../formation/pii";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
 import {
@@ -93,11 +94,11 @@ export type LegalBodyActor = "system" | "tenant" | `operator:${string}`;
 export interface LegalBodyRecord {
   legalBodyId: string;
   publicId: string;
-  tenantId: Address;
+  tenantId: AccountId;
   companyId: string;
   chainId: number;
   factory: Address;
-  /** Always the tenant: the human's signed-in wallet guards the body (a CHECK, not a convention). */
+  /** The Guardian Wallet: the wallet the order was placed with, written once at the order. */
   guardian: Address;
   /** Seconds, within the factory's bounds (48 hours .. 30 days). */
   amendmentDelay: number;
@@ -147,7 +148,9 @@ export type ReserveOutcome =
   | "not_draft"
   | "not_frozen";
 
-/** Why a reservation was closed without a body. */
+/** Why a reservation was closed without a body. `foreign_body` is no longer written: the
+ *  resolver adopts any body the factory records at the order's address, whatever its owner. A
+ *  row an earlier build lapsed with it keeps it, and stays readable. */
 export type LapseReason =
   | "deadline_passed"
   | "foreign_body"
@@ -196,23 +199,26 @@ type MarkLinkedOutcome = { outcome: "linked"; replaced: string[] } | { outcome: 
 
 export interface LegalBodyRepository {
   /**
-   * A new `draft`, guarded by its tenant, with its `created` event, in one write. Throws a
-   * `LegalBodyInputError`, before writing, for an amendment delay that is not a whole number of
-   * seconds, a chain id that is not a positive whole number, or a tenant or factory that is not
-   * an address. Throws the database's own refusal for a delay outside the contract's bounds and
-   * for a company that is missing or belongs to another tenant.
+   * A new `draft` of the account `tenantId`, guarded by the wallet `guardian` (stored checksummed),
+   * with its `created` event, in one write. Throws a `LegalBodyInputError`, before writing, for an
+   * amendment delay that is not a whole number of seconds, a chain id that is not a positive whole
+   * number, a tenant that is not an account id, or a guardian or factory that is not an address.
+   * Throws the database's own refusal for a delay outside the contract's bounds and for a company
+   * that is missing or belongs to another tenant.
    */
   create(p: {
-    tenantId: Address;
+    tenantId: AccountId;
+    guardian: Address;
     companyId: string;
     chainId: number;
     factory: Address;
     amendmentDelay: number;
   }): LegalBodyRecord;
   findById(legalBodyId: string): LegalBodyRecord | undefined;
-  /** A body the tenant owns. Undefined for unknown AND for not-yours, deliberately: telling them
-   *  apart would make a route an existence oracle over other tenants' ids. */
-  findOwned(tenantId: string, legalBodyId: string): LegalBodyRecord | undefined;
+  /** A body the account owns. Undefined for unknown AND for not-yours, deliberately: telling them
+   *  apart would make a route an existence oracle over other tenants' ids. The account is an
+   *  account id: the compiler refuses a wallet here. */
+  findOwned(tenantId: AccountId, legalBodyId: string): LegalBodyRecord | undefined;
   findByPublicId(publicId: string): LegalBodyRecord | undefined;
   /**
    * The order on its way (`reserved` or `deployed`) for `agentId` under this deployment: at most
@@ -376,6 +382,13 @@ export interface LegalBodyRepository {
   /** Whether a `revoked` event was ever recorded for this body. */
   isRevoked(legalBodyId: string): boolean;
   /**
+   * Whether a completed change of the body's Guardian Wallet was ever noted on this order: a
+   * `note` event whose detail is the one the reader of the factory's changes writes for it,
+   * `{ act: "chain_change", kind: "guardian_changed" }` (`changeNotices.ts`). Once noted, true for
+   * good: a later note takes nothing back. A detail that is not a JSON object never counts.
+   */
+  guardianChangeNoted(legalBodyId: string): boolean;
+  /**
    * Whether the company has a body or an order for one: a draft under 24 hours old, or a
    * `reserved`, `deployed` or `linked` row. A linked body counts here, and not in
    * `countOpenByTenant`, on purpose: a company "has a body" while one is linked, and the cap on
@@ -524,7 +537,7 @@ function toRecord(r: Row): LegalBodyRecord {
   return {
     legalBodyId: r.legal_body_id,
     publicId: r.public_id,
-    tenantId: r.tenant_id as Address,
+    tenantId: requireAccountId("tenantId", r.tenant_id),
     companyId: r.company_id,
     chainId: r.chain_id,
     factory: r.factory as Address,
@@ -644,6 +657,12 @@ const DRAFT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 /** A deployed body counts as an open order for this long after its block, and no longer. */
 const DEPLOYED_OPEN_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The `act` of the note the reader of the factory's changes writes for each change it finds on
+ *  chain, and the `kind` of a completed change of guardian (`changeNotices.ts`). Spelled here too,
+ *  so this module imports nothing of the reader's; a test ties the two spellings. */
+const CHAIN_CHANGE_NOTE = "chain_change";
+const GUARDIAN_CHANGED = "guardian_changed";
 
 /** A time in unix MILLISECONDS read by a listing or a counter: zero or more, within a `Date`. */
 function requireMillis(field: string, value: unknown): number {
@@ -974,11 +993,21 @@ export class SqliteLegalBodyRepository
             AND CASE WHEN json_valid(e.detail) THEN json_extract(e.detail, '$.nonce') END = @nonce
           ORDER BY e.id DESC`,
       ),
+      // The same CASE: a detail that is not valid JSON is passed over, never read.
+      chainChangeNoted: db.prepare(
+        `SELECT 1 FROM legal_body_events
+          WHERE legal_body_id = @legal_body_id AND kind = 'note'
+            AND CASE WHEN json_valid(detail)
+                     THEN json_extract(detail, '$.act') = @act
+                      AND json_extract(detail, '$.kind') = @kind END
+          LIMIT 1`,
+      ),
     };
   }
 
   create(p: {
-    tenantId: Address;
+    tenantId: AccountId;
+    guardian: Address;
     companyId: string;
     chainId: number;
     factory: Address;
@@ -995,7 +1024,8 @@ export class SqliteLegalBodyRepository
       throw new LegalBodyInputError(
         `chainId must be a positive whole number, got ${String(p.chainId)}`,
       );
-    const tenantId = requireAddress("tenantId", p.tenantId);
+    const tenantId = requireAccountId("tenantId", p.tenantId);
+    const guardian = requireAddress("guardian", p.guardian);
     const factory = requireAddress("factory", p.factory);
     const legalBodyId = `lb_${randomUUID()}`;
     return this.db.transaction(() => {
@@ -1006,7 +1036,7 @@ export class SqliteLegalBodyRepository
         company_id: p.companyId,
         chain_id: p.chainId,
         factory,
-        guardian: tenantId,
+        guardian,
         amendment_delay: p.amendmentDelay,
       });
       this.recordEvent(legalBodyId, "created", "system", null, null);
@@ -1021,8 +1051,8 @@ export class SqliteLegalBodyRepository
     return r ? toRecord(r) : undefined;
   }
 
-  findOwned(tenantId: string, legalBodyId: string): LegalBodyRecord | undefined {
-    const tenant = checksummed(tenantId);
+  findOwned(tenantId: AccountId, legalBodyId: string): LegalBodyRecord | undefined {
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return undefined;
     const r = this.stmts.findOwned.get(legalBodyId, tenant) as Row | undefined;
     return r ? toRecord(r) : undefined;
@@ -1060,7 +1090,7 @@ export class SqliteLegalBodyRepository
   }
 
   listByTenant(tenantId: string): LegalBodyRecord[] {
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return [];
     return (this.stmts.listByTenant.all(tenant) as Row[]).map(toRecord);
   }
@@ -1434,6 +1464,16 @@ export class SqliteLegalBodyRepository
     );
   }
 
+  guardianChangeNoted(legalBodyId: string): boolean {
+    return (
+      this.stmts.chainChangeNoted.get({
+        legal_body_id: legalBodyId,
+        act: CHAIN_CHANGE_NOTE,
+        kind: GUARDIAN_CHANGED,
+      }) !== undefined
+    );
+  }
+
   lapseReason(legalBodyId: string): LapseReason | null {
     const reason = this.latestDetail(legalBodyId, "lapsed")?.reason;
     return LAPSE_REASONS.includes(reason as LapseReason) ? (reason as LapseReason) : null;
@@ -1483,7 +1523,7 @@ export class SqliteLegalBodyRepository
 
   countOpenByTenant(tenantId: string, nowMs: number): number {
     const now = requireMillis("nowMs", nowMs);
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countOpenByTenant, {
       tenant_id: tenant,
@@ -1494,14 +1534,14 @@ export class SqliteLegalBodyRepository
 
   countOrdersCreatedByTenant(tenantId: string, sinceMs: number): number {
     const since = sqliteUtcTimestamp(requireMillis("sinceMs", sinceMs));
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countOrdersCreatedByTenant, { tenant_id: tenant, since });
   }
 
   countCreatesByTenant(tenantId: string, sinceMs: number): number {
     const since = sqliteUtcTimestamp(requireMillis("sinceMs", sinceMs));
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countCreatesByTenant, { tenant_id: tenant, since });
   }
@@ -1513,7 +1553,7 @@ export class SqliteLegalBodyRepository
   }
 
   countEventsByTenant(tenantId: string, kind: LegalBodyEventKind): number {
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countEventsByTenant, { tenant_id: tenant, kind });
   }

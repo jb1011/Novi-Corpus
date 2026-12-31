@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { withKeyedLock } from "../../src/payments/keyedMutex";
+import { keysHeld, withKeyedLock } from "../../src/payments/keyedMutex";
 
 const tick = () => new Promise((r) => setTimeout(r, 1));
 
@@ -41,4 +41,34 @@ test("a prior task's rejection does not block the next same-key task", async () 
 test("returns the wrapped function's resolved value", async () => {
   const r = await withKeyedLock("k", async () => 42);
   expect(r).toBe(42);
+});
+
+test("a key is forgotten once nothing waits for it, so a door whose callers choose the key keeps none", async () => {
+  const before = keysHeld();
+  const ends: (() => void)[] = [];
+  const order: string[] = [];
+  const held = (name: string) =>
+    withKeyedLock("chosen", async () => {
+      await new Promise<void>((end) => ends.push(end));
+      order.push(name);
+    });
+  const first = held("first");
+  const second = held("second");
+  expect(keysHeld()).toBe(before + 1);
+  await tick();
+  ends[0]!();
+  await first;
+  await tick();
+  // The second still holds the key: a third waits behind it.
+  const third = held("third");
+  await tick();
+  expect(ends).toHaveLength(2);
+  ends[1]!();
+  await second;
+  await tick();
+  ends[2]!();
+  await third;
+  expect(order).toEqual(["first", "second", "third"]);
+  await tick();
+  expect(keysHeld()).toBe(before);
 });

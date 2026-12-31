@@ -2,9 +2,11 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../../src/formation";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -14,6 +16,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 /** Tier-0 P1d (review L5): the /onboard custody gates — invalid values and circle-on-a-
@@ -83,11 +86,14 @@ const EXTERNAL_RECORD_OFF = { externalRecord: { available: false, providerName: 
 let db: Database.Database;
 let repo: SqliteEntityRepository;
 let sagaRuns = 0;
-beforeEach(() => {
+/** The account the wallet signed in to: its agents are under it. */
+let owner: AccountId;
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
   sagaRuns = 0;
+  owner = (await signInAs(sessionDepsOf(db), account, "s")).accountId;
 });
 afterEach(() => db.close());
 
@@ -114,6 +120,7 @@ function makeApp(opts: {
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: opts.def ?? "turnkey",
@@ -168,6 +175,7 @@ function formationDeps(
       parties,
       requests,
       pin,
+      guardianFacts: guardianFactsOf(db),
       sandboxSyntheticPii: opts.environment === "sandbox",
       maxPerTenant: 3,
       dailyCeiling: 10,
@@ -216,7 +224,7 @@ test("invalid custody value → 400, nothing claimed", async () => {
   const res = await postOnboard(app, token, { custody: "solana" });
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/custody must be/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(owner)).toHaveLength(0);
 });
 
 test("custody=circle on a deployment without circle provisioning → named 400, nothing claimed", async () => {
@@ -225,7 +233,7 @@ test("custody=circle on a deployment without circle provisioning → named 400, 
   const res = await postOnboard(app, token, { custody: "circle" });
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/circle custody is not available/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(owner)).toHaveLength(0);
 });
 
 test("custody=circle when available → 202 and the claim records the provider", async () => {
@@ -233,7 +241,7 @@ test("custody=circle when available → 202 and the claim records the provider",
   const token = await login(app);
   const res = await postOnboard(app, token, { custody: "circle" });
   expect(res.status).toBe(202);
-  const rows = repo.listByTenant(account.address);
+  const rows = repo.listByTenant(owner);
   expect(rows).toHaveLength(1);
   expect(rows[0]!.walletProvider).toBe("circle");
 });
@@ -243,7 +251,7 @@ test("custody omitted → the platform default is claimed", async () => {
   const token = await login(app);
   const res = await postOnboard(app, token, {});
   expect(res.status).toBe(202);
-  expect(repo.listByTenant(account.address)[0]!.walletProvider).toBe("turnkey");
+  expect(repo.listByTenant(owner)[0]!.walletProvider).toBe("turnkey");
 });
 
 // ── Minimal-only deployment: no full-product factory, so nothing may be claimed or provisioned.
@@ -287,7 +295,7 @@ test("custody=turnkey on a deployment without turnkey provisioning → named 400
   const res = await postOnboard(app, token, { custody: "turnkey" });
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/turnkey custody is not available/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(owner)).toHaveLength(0);
 });
 
 test("circle-only deployment (the mainnet shape): omitted custody claims circle", async () => {
@@ -295,7 +303,7 @@ test("circle-only deployment (the mainnet shape): omitted custody claims circle"
   const token = await login(app);
   const res = await postOnboard(app, token, {});
   expect(res.status).toBe(202);
-  expect(repo.listByTenant(account.address)[0]!.walletProvider).toBe("circle");
+  expect(repo.listByTenant(owner)[0]!.walletProvider).toBe("circle");
 });
 
 test("GET /config is public and reports this deployment's custody capabilities", async () => {

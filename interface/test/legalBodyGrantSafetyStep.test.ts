@@ -26,7 +26,7 @@ function view(
 ): GrantSafetyView {
   return {
     needed: over.needed ?? true,
-    presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+    presence: { required: false, enrolled: false, admitted: false, status: "none", passedAt: null, validUntil: null },
     notice: {
       required: true,
       address: "recorded",

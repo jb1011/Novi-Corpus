@@ -36,8 +36,12 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import type { AgentSpec } from "../../src/policy/agentSpec";
 import { runOnboarding } from "../../src/workflow/onboarding";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { callerOfTenant } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000bBbb";
+/** The tenant as `start` takes it: that text, as it is, as the account id, and as the guardian's
+ *  wallet the runner read it as before (`callerOfTenant`). */
+const OWNER = callerOfTenant(TENANT);
 const USDC = "0x3600000000000000000000000000000000000000" as Address;
 const AMOUNT = 2_000_000n;
 /** anvil's well-known account #1 — a published test key. */
@@ -230,7 +234,8 @@ async function onboardTwo(): Promise<[string, string]> {
       runner.start({
         spec: specFor(name),
         userKey: name,
-        tenantId: TENANT,
+        tenantId: OWNER.accountId,
+        guardian: OWNER.wallet,
         guardianPasskey: passkey,
       }).id,
   );

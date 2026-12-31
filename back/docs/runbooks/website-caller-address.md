@@ -78,7 +78,11 @@ deploy this build to mainnet until they have passed on testnet.
    Invalid config: WEBSITE_CALLER_SECRET is required on a production deployment (ARC_NETWORK=mainnet): without it every website visitor is one caller
    ```
 
-   On testnet it starts without it, and believes no header.
+   On testnet it starts without it, and believes no header. All the website's visitors then share
+   the limit on new accounts: ten at once, then ten an hour, for each address the website's server
+   calls the API from. The next new wallet is refused with `429` and
+   `Too many new accounts from this network`. Where Face ID is offered, they share the allowance of its
+   sign-up as well (section 4). So set the secret on testnet too.
 
    The API is not the only program that loads these settings. On mainnet each program that loads
    them stops with the same error, before it does anything, when the secret is missing: the API
@@ -96,9 +100,11 @@ deploy this build to mainnet until they have passed on testnet.
 4. **The website**: deploy it. The host gives a changed setting to new deployments only *(host)*.
 
 Either order of the last two is safe. An API of this build before the new website: no header comes
-yet, and every website visitor is the website's server, as before. The new website before the API
-of this build: the older API does not read the header, and the same holds. Only step 1 must come
-before the website: in production, a website of this build without the secret fails every request.
+yet, and every website visitor is the website's server, as before: until the website follows, they
+share the limit on new accounts (step 2), so deploy the two close together. The new website before
+the API of this build: the older API does not read the header, and every website visitor is the
+website's server there too. Only step 1 must come before the website: in production, a website of
+this build without the secret fails every request.
 
 ## 4. What to look for after
 
@@ -121,11 +127,26 @@ journalctl -u legalbody-api --since "$started" | grep '"opslog":"website_caller_
   ```
 
 The seen and refused lines are written only when a request that carries the header reaches a door
-that keeps a limit or a count per caller: founding applications, the public lookups and the doors
-that share their allowance (the statement by agent, its Charter and the paid verification), the
-three notice doors, and the statement read record. The doors behind a sign-in keep none, so
-signed-in traffic writes no line. A website that stops sending the header writes no line at all.
-So the lines must be looked for: nothing raises an alarm by itself.
+that keeps a limit or a count per caller:
+
+- the sign-in (`POST /auth/verify`), once the wallet's signature is checked. A new wallet takes one
+  from the limit on new accounts. A wallet that has an account takes nothing from it; when its page
+  says that it came with Face ID, and we know no such sign-up for it, it takes one from an allowance
+  of ten at once, then ten a minute;
+- the two open doors of a founder's sign-up with Face ID, where the guardian accounts are on
+  (`guardian-accounts.md`): the challenge (`POST /founder/passkey/challenge`), ten at once, then ten a
+  minute, and the passkey (`POST /founder/passkey`), which takes one from the limit on new accounts
+  the first time it is posted and one from the challenge's allowance each time after;
+- founding applications, the public lookups and the doors that share their allowance (the statement by
+  agent, its Charter and the paid verification), the three notice doors, and the statement read record.
+
+The doors behind a sign-in keep no such limit, so that traffic writes no line. A website that stops
+sending the header writes no line at all. So the lines must be looked for: nothing raises an alarm by
+itself.
+
+One more line can point at a broken hop: `{"opslog":"new_account_limited","at":"…"}`, one for each
+new wallet, or new Face ID, that the limit on new accounts refused, with no address in it. Several of them from ordinary
+sign-ups, with no seen line since the start, mean the website's visitors are counted as one caller.
 
 If the seen line does not come within a few minutes of that lookup, the hop is not working. Run the
 `journalctl` command again and read what came instead:
@@ -243,7 +264,8 @@ its 30, since a lookup that the caller's own allowance refuses never draws from 
 fresh `openssl rand -hex 32` that the website does not hold, with no
 `WEBSITE_CALLER_SECRET_PREVIOUS` beside it, and restart the API. The API then believes no header
 (a `bad_signature` line, at most one a minute) and counts every website visitor as the website's
-server, as before this build. This works on mainnet, where the API does not start without a
+server, as before this build. They then share the limit on new accounts too (section 3, step 2), so
+new founders may be refused while this lasts. This works on mainnet, where the API does not start without a
 secret; on testnet, removing the secret also works. Or roll the website back to its last
 deployment before this build *(host)*.
 

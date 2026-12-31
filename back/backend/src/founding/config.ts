@@ -1,4 +1,4 @@
-import { TokenBucket } from "../api/routes/agentBook";
+import { boundedLimiter } from "../auth/boundedLimiter";
 import type { Database } from "./repository";
 
 /** How many applications a single caller may submit before the bucket has to refill. */
@@ -20,30 +20,15 @@ export type FoundingDeps = {
 };
 
 /**
- * One bucket per caller, bounded and least-recently-used.
+ * One bucket per caller, bounded and least recently used (`boundedLimiter`).
  *
  * Keyed the same way as the public legal-body limiter: the caller's address as `callerAddress`
  * reads it (`deps.callerAddress`). The capacity is the founding form's own (5 per hour), so it
  * does not share that limiter's burst. The address is not stored.
  */
 export function foundingLimiter(): (caller: string) => boolean {
-  const clients = new Map<string, TokenBucket>();
-  return (caller) => {
-    const found = clients.get(caller);
-    if (found) {
-      clients.delete(caller);
-      clients.set(caller, found);
-      return found.take();
-    }
-    const fresh = new TokenBucket(FOUNDING_BURST, FOUNDING_REFILL_PER_SECOND);
-    clients.set(caller, fresh);
-    while (clients.size > FOUNDING_MAX_KEYS) {
-      const oldest = clients.keys().next().value;
-      if (oldest === undefined) break;
-      clients.delete(oldest);
-    }
-    return fresh.take();
-  };
+  const bucketOf = boundedLimiter(FOUNDING_BURST, FOUNDING_REFILL_PER_SECOND, FOUNDING_MAX_KEYS);
+  return (caller) => bucketOf(caller).take();
 }
 
 /** True while new applications are accepted. There is no deadline. */

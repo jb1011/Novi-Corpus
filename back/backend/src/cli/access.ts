@@ -4,6 +4,11 @@ import { type Address, getAddress, isAddress } from "viem";
 import type { Config } from "../config/env";
 import { truncateTenant } from "../formation";
 import { opsLog } from "../observability/opsLog";
+import {
+  SqliteAccessInviteRepository,
+  inviteCodeHash,
+  newInviteCode,
+} from "../persistence/accessInviteRepository";
 import { type AccessEntry, SqliteAccessListRepository } from "../persistence/accessListRepository";
 import {
   OPERATOR_NAME,
@@ -18,8 +23,9 @@ import {
 
 /**
  * THE OPERATOR'S COMMANDS over the access list (`access_list`, `accessListRepository.ts`): add a
- * sign-in wallet, remove one, and list them. Where the list is required (`ACCESS_LIST_REQUIRED`,
- * on for mainnet unless set), only the accounts on it start anything.
+ * sign-in wallet, remove one, and list them; and invite somebody who has no wallet yet to sign up
+ * with Face ID. Where the list is required (`ACCESS_LIST_REQUIRED`, on for mainnet unless set),
+ * only the accounts on it start anything.
  *
  * Every command opens the database itself, through the configuration, prints ONE JSON object on
  * success, `required` (the switch) in each, and throws on a refusal (the entry point prints the
@@ -37,6 +43,9 @@ import {
  * - A removal stops what is new and changes nothing the account already made: it prints the
  *   commands that stop what exists, and what each one stops.
  * - `access:list` writes nothing.
+ * - `access:invite` prints a code, once: only its SHA-256 is kept (`access_invites`), and its ops
+ *   line carries neither. The sign-up that uses it puts its wallet on the list under the
+ *   invitation's label and operator.
  *
  * Every time printed is an ISO date in UTC.
  */
@@ -47,6 +56,10 @@ export const ACCESS_LABEL = /^[a-z0-9._-]{2,40}$/;
 const NOTHING_ADDED = "nothing was written: run the same command with --yes to add this address";
 const NOTHING_REMOVED =
   "nothing was written: run the same command with --yes to remove this address";
+const NOTHING_INVITED =
+  "nothing was written: run the same command with --yes to make this invitation";
+const INVITE_NOTE =
+  "This code is shown once and is not kept: give it to the person it is for. It opens one Face ID sign-up, whose wallet goes on the access list under this label.";
 const REMOVAL_NOTE =
   "Nothing this account already made was changed. To stop what exists: legal-body:revoke stops an order or a legal body; company:revoke revokes a company of any provider (it takes no new order and its legal body's statement reads revoked, but a filing already sent to the provider goes on); formation:abandon clears only a filing parked before it reached the provider.";
 const REASON_HELP = "why, at most 300 characters; kept, so no personal data";
@@ -240,6 +253,46 @@ export function listAccess(
   return { required: cfg.accessList.required, listed, removed };
 }
 
+// ── access:invite ────────────────────────────────────────────────────────────────────────────
+
+export function inviteAccess(
+  db: Database.Database,
+  cfg: Cfg,
+  opts: { label: string; operator: string; yes?: boolean },
+  now: () => number = Date.now,
+): Record<string, unknown> {
+  if (!hasTables(db, ["access_invites"]))
+    refuse(
+      "the invitations table is not here yet: start the API of this build once, then run this again",
+    );
+  const label = parseLabel(opts.label);
+  const operator = parseOperator(opts.operator);
+  const { required } = cfg.accessList;
+  if (opts.yes !== true)
+    return { written: false, wouldInvite: { label }, note: NOTHING_INVITED, required };
+
+  const operatorOsUser = osUser();
+  const at = now();
+  const code = newInviteCode();
+  new SqliteAccessInviteRepository(db).create({
+    codeHash: inviteCodeHash(code),
+    label,
+    operator,
+    osUser: operatorOsUser,
+    at,
+  });
+  opsLog("access_invite_created", { operator, osUser: operatorOsUser });
+  return {
+    written: true,
+    code,
+    label,
+    createdAt: isoOf(at),
+    operator,
+    note: INVITE_NOTE,
+    required,
+  };
+}
+
 // ── Registration ─────────────────────────────────────────────────────────────────────────────
 
 export function registerAccessCommands(program: Command): void {
@@ -270,6 +323,18 @@ export function registerAccessCommands(program: Command): void {
     .option("--yes", "confirm: remove the address")
     .action((address: string, opts: { reason: string; operator: string; yes?: boolean }) =>
       withDatabase((db, _docStoreDir, cfg) => print(removeAccess(db, cfg, address, opts))),
+    );
+
+  program
+    .command("access:invite")
+    .description(
+      "make an invitation for somebody to sign up with Face ID: prints its code once, and keeps only the code's SHA-256. The sign-up that uses it puts its wallet on the access list under this label. Without --yes, prints what it would write and writes nothing. With it, writes one access_invite_created ops line",
+    )
+    .requiredOption("--label <label>", LABEL_HELP)
+    .requiredOption("--operator <name>", `who invites: ${OPERATOR_NAME.source}`)
+    .option("--yes", "confirm: make the invitation")
+    .action((opts: { label: string; operator: string; yes?: boolean }) =>
+      withDatabase((db, _docStoreDir, cfg) => print(inviteAccess(db, cfg, opts))),
     );
 
   program

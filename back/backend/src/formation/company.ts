@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { Address } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
+import type { Caller } from "../accounts/caller";
 import {
   assertGuardianAllowed,
   assertHumanCompanyCap,
@@ -39,6 +41,8 @@ import {
   truncateTenant,
   warnIfNearLimit,
 } from "../formation";
+import type { FounderDeps } from "../founder/finishSignIn";
+import { assertAccountsOpen, ownerToPlan, planGuardianAccount } from "../founder/guardianAccounts";
 import {
   type GuardianScopeDoorDeps,
   type ResidenceDeclaration,
@@ -47,6 +51,7 @@ import {
 } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
+import type { GuardianFacts } from "../legalBody/orders";
 import { refusal } from "../legalBody/sentences";
 import type { LegalTextSet } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
@@ -59,7 +64,7 @@ import type {
 import { parseDetail } from "../persistence/formationRepository";
 import type { GuardianIdentityCheck } from "../persistence/identityRepository";
 import type { FormationPartyInput } from "../policy/agentSpec";
-import { assertCountryServed, assertScreeningClear } from "../screening/screen";
+import { ScreeningPending, assertCountryServed, assertScreeningClear } from "../screening/screen";
 import { type Subject, formedNamesOf } from "../screening/subjects";
 import type { ScreeningDeps } from "../screening/wiring";
 import {
@@ -82,7 +87,7 @@ import {
   stripEntityEnding,
 } from "./intake";
 import { isKnownIndustryLabel } from "./naicsLabels";
-import { feeAtomicFor, guardianOf, insertQuote, quoteOf } from "./payment";
+import { feeAtomicFor, insertQuote, quoteOf } from "./payment";
 import { type PiiKeyring, encryptSsn, isWellFormedSsn } from "./pii";
 import { eraseSsnLogged } from "./ssnErasure";
 import { findRestrictedWord } from "./wyRestrictedWords";
@@ -109,6 +114,14 @@ import { findRestrictedWord } from "./wyRestrictedWords";
  * forbids `src/workflow` → `src/api`; this is `src/formation`, which is the door layer's own
  * domain module.
  */
+
+/** What the formed door needs where a company's Guardian is an account of its own, planned for its
+ *  founder (`src/founder/guardianAccounts.ts`). */
+export interface CompanyAccounts {
+  founder: FounderDeps;
+  /** Whether this process has verified the contracts such an account is built from. */
+  offered: () => boolean;
+}
 
 export interface CreateCompanyDeps {
   companies: CompanyRepository;
@@ -150,6 +163,13 @@ export interface CreateCompanyDeps {
   pii?: PiiKeyring;
   /** The company INSERT, the party bind CAS and the SSN write commit together, or not at all. */
   transaction: <T>(fn: () => T) => T;
+  /**
+   * Given the ops lines of a company that was made, to write once it is committed: for a caller whose
+   * own transaction is around `transaction`, which may still roll the company back. It writes them
+   * after its commit, or never. Absent: `transaction` is the whole of it, and they are written as
+   * soon as it returns.
+   */
+  afterCommit?: (writeLines: () => void) => void;
   /** The World gate. Absent (or unwired) = no personhood check at the agent door, exactly as on
    *  every other door — which is why production formation has a BOOT invariant that this is
    *  constructed. The formed door refuses without it (503 `unavailable`). */
@@ -196,6 +216,16 @@ export interface CreateCompanyDeps {
    * Absent: a sandbox door checks nothing, and a production one answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /**
+   * GUARDIAN_ACCOUNTS: the formed door binds a guardian account to each company it creates, in the
+   * transaction that creates it, on the database of `founder`. Absent: nothing of an account is
+   * read or written. A company for agents never has one.
+   */
+  guardianAccounts?: CompanyAccounts;
+  /** What the order door reads of the founders (`LegalBodyOrderDeps.guardianFacts`), the same here:
+   *  read by the formed door where `guardianAccounts` is absent, since the setting may be off again
+   *  once founders have signed up with Face ID. */
+  guardianFacts: GuardianFacts;
   /** False on a deployment without the full product (no FACTORY_ADDRESS): a company for agents is
    *  refused there, since no agent can ever be attached to it. Absent reads as true. */
   fullProductAvailable?: boolean;
@@ -256,9 +286,12 @@ export interface CompanyIntakeInput {
  * and the caller needs the typed data to put in front of the guardian's wallet. With payment off
  * the field does not exist at all rather than being null — an optional that is always absent is
  * the shape a reader mistakes for a live capability (A3's own `/config` finding).
+ *
+ * `guardianAccount` is there exactly when an account was bound to the company: its address, which
+ * may be another one than the page showed before.
  */
 export type CreateCompanyResult =
-  | { companyId: string; quote?: import("./payment").FormationQuote }
+  | { companyId: string; quote?: import("./payment").FormationQuote; guardianAccount?: Address }
   | { error: string };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -279,12 +312,26 @@ class PartyBindLost extends Error {}
  */
 class CapReached extends Error {}
 
+/** The planned account was no longer free when the company took it: thrown so the company rolls back
+ *  with it. Private to this module; the door answers `recovery_kit_required`. */
+class AccountBindLost extends Error {}
+
+/** The wallet that will own the account of the caller's next company, or the refusal: the contracts
+ *  not verified, no kit kept, no wallet left. Reads only. */
+export function companyAccountOwner(accounts: CompanyAccounts, caller: Caller): Address {
+  assertAccountsOpen(accounts.offered());
+  return ownerToPlan(accounts.founder, caller);
+}
+
 export function createCompany(
   deps: CreateCompanyDeps,
-  tenantId: string,
+  caller: Caller,
   intake: CompanyIntakeInput,
 ): CreateCompanyResult {
   const now = deps.now ?? Date.now;
+  // Every rule below reads the account; the checks screen, and the quote names, the caller's
+  // wallet.
+  const tenantId = caller.accountId;
 
   // 0. THE FORMED DOOR's gates, for a company that will stand behind a legal body, in this order
   //    and before anything is written. It runs under production when the doola pin OR the network
@@ -292,6 +339,12 @@ export function createCompany(
   //    too).
   //     a. The access list, first (`assertListed`): where it is required, an account not on it is
   //        refused before World ID or anything else is read. Not required: nothing is read.
+  //    a2. Where the Guardian is to be an account of its own, that one can be planned
+  //        (`companyAccountOwner`): the contracts verified, the founder's kit kept, a wallet left to
+  //        own it. Elsewhere, a founder whose wallet only signs in is refused, as by the order door
+  //        (`createOrder` step 0a): their company is given no account later, so it could never have
+  //        a Guardian, and it would be paid for and filed all the same. Of any other founder
+  //        nothing is read but that.
   //     b. A REAL human, whatever the enforcement switch says: a waiver is refused on both
   //        environments, and a box with no World block answers 503 rather than filing.
   //     c. The per-human company cap, counted as the agent door counts it.
@@ -310,8 +363,13 @@ export function createCompany(
   //    step 1 and before anything is written.
   const formed = intake.for === "legal_body";
   const door = formedDoorEnvironmentOf(deps);
+  let accountOwner: Address | undefined;
   if (formed) {
     assertListed(deps.access, tenantId);
+    if (deps.guardianAccounts !== undefined)
+      accountOwner = companyAccountOwner(deps.guardianAccounts, caller);
+    else if (deps.guardianFacts.walletOnlySignsIn(caller.wallet))
+      throw refusal("guardian_accounts_closed", 503);
     const verification = assertRealHuman(deps.world, tenantId, door);
     assertHumanCompanyCap(deps.world, verification);
     assertIdentityVerified(deps.identity, deps.world, tenantId, door);
@@ -404,13 +462,15 @@ export function createCompany(
   if ("error" in validated) return validated;
   const built = validated.intake;
 
-  // 7b. THE CHECKS, for a company that will stand behind a legal body: the Guardian's wallet and
-  //     each candidate as it would be filed, in one gate, before anything is minted. Synchronous:
-  //     the doors run this function through `withScreening`, which asks the screeners between
-  //     its two passes. Nothing above writes, so a second pass repeats nothing.
+  // 7b. THE CHECKS, for a company that will stand behind a legal body: the Guardian's wallet (the
+  //     caller's, recorded under the account), the wallet that will own the company's account where
+  //     it is to have one, and each candidate as it would be filed, in one gate, before anything is
+  //     minted. Synchronous: the doors run this function through `withScreening`, which asks the
+  //     screeners between its two passes. Nothing above writes, so a second pass repeats nothing.
   if (formed)
     assertScreeningClear(deps.screening, door, tenantId, [
-      { kind: "wallet", address: tenantId },
+      { kind: "wallet", address: caller.wallet },
+      ...(accountOwner === undefined ? [] : [{ kind: "wallet" as const, address: accountOwner }]),
       ...formedNameSubjects(built.nameOptions),
     ]);
 
@@ -431,6 +491,7 @@ export function createCompany(
   const paying = deps.payment?.required === true;
   const status: CompanyStatus = paying ? "draft" : "ready";
   let companyId: string;
+  let guardianAccount: Address | undefined;
   let paymentId: string | undefined;
   try {
     companyId = deps.transaction(() => {
@@ -451,6 +512,8 @@ export function createCompany(
         intakeSynthesized: built.synthesized,
         purposeKind: formed ? "legal_body" : "agent",
       });
+      if (deps.guardianAccounts !== undefined && accountOwner !== undefined)
+        guardianAccount = bindAccount(deps.guardianAccounts, caller, accountOwner, id, now());
       // THROWN, not returned. better-sqlite3 rolls a transaction back on an EXCEPTION and on
       // nothing else: a callback that returns `false` COMMITS, and the company row it just
       // inserted survives — orphaned, with no party, counting against the tenant's quota and
@@ -467,11 +530,13 @@ export function createCompany(
           throw new PartyBindLost();
       }
       // The quote, last and inside: a company that is `draft` because it owes a fee, and the row
-      // that says what the fee is, are one fact. Priced by the provider the row was just given.
+      // that says what the fee is, are one fact. Priced by the provider the row was just given,
+      // and made for the caller's wallet, the one that may sign it.
       if (paying && deps.payment)
         paymentId = insertQuote(
           deps.payment,
           id,
+          caller.wallet,
           now(),
           feeAtomicFor(deps.payment, deps.pin.provider),
         );
@@ -479,6 +544,7 @@ export function createCompany(
     });
   } catch (e) {
     if (e instanceof PartyBindLost) return { error: formationPartyUnavailableMessage() };
+    if (e instanceof AccountBindLost) throw refusal("recovery_kit_required", 409);
     if (e instanceof CapReached) {
       logFormedCapReached(deps.companies, deps.maxTotal, "mint");
       throw refusal("formation_cap_reached", 409);
@@ -486,43 +552,43 @@ export function createCompany(
     throw e;
   }
 
-  // The ops line carries WHETHER an SSN was taken, never the value and never a fragment of it —
-  // "did this filing take the fast EIN route?" is an operational question, and the answer is a
-  // boolean. (test/formation/ssnNeverLogged.test.ts asserts the whole create path.)
-  opsLog("company_created", {
-    companyId,
-    tenantId: truncateTenant(tenantId),
-    environment: deps.pin.environment,
-    synthetic: deps.sandboxSyntheticPii,
-    intakeSynthesized: built.synthesized,
-    ssnCaptured: ssn !== undefined,
-  });
-  // The door gate's own rule, at company scope — the SAME function, so "near" cannot mean two
-  // different things on two doors that spend the same money.
-  //
-  // BOTH limits, because they warn different people about different things: the quota is one
-  // tenant approaching their own ceiling, and the DAILY CEILING is the PLATFORM approaching a
-  // limit that will then refuse every tenant at once. The second was written by the door gate
-  // A3 deleted and was not carried over with the first, so the only remaining signal for it was
-  // `formation_ceiling_rejected` — which fires when the platform has already stopped forming
-  // companies, i.e. after the outage rather than before it.
-  warnIfNearLimit("formation_quota_warning", used + 1, deps.maxPerTenant, {
-    tenantId: truncateTenant(tenantId),
-  });
-  // No tenant in the fields: this limit is not about one, and naming the tenant that happened to
-  // trip it would read as blame for a platform-wide condition.
-  warnIfNearLimit("formation_ceiling_warning", inWindow + 1, deps.dailyCeiling, {});
+  // Defensive rather than expected: the row was inserted in the transaction above. Reading it back
+  // rather than reconstructing the quote from what we passed in is the anti-drift rule of §6.1 —
+  // the quote a caller signs is built from THE ROW, always, so the settle route and this door
+  // cannot disagree about what was promised.
+  const payment = paymentId === undefined ? undefined : deps.payment?.payments.find(paymentId);
 
-  if (paying && deps.payment && paymentId) {
-    const payment = deps.payment.payments.find(paymentId);
-    // Defensive rather than expected: the row was inserted in the transaction that just
-    // committed. Reading it back rather than reconstructing the quote from what we passed in is
-    // the anti-drift rule of §6.1 — the quote a caller signs is built from THE ROW, always, so
-    // the settle route and this door cannot disagree about what was promised.
-    if (payment) {
-      // The amount and the payer, never the nonce: a nonce is not a secret, but an ops line is
-      // read by people reconciling a Ledger statement, and the two numbers that matter there are
-      // how much and for which company.
+  const writeLines = () => {
+    // The ops line carries WHETHER an SSN was taken, never the value and never a fragment of it —
+    // "did this filing take the fast EIN route?" is an operational question, and the answer is a
+    // boolean. (test/formation/ssnNeverLogged.test.ts asserts the whole create path.)
+    opsLog("company_created", {
+      companyId,
+      tenantId: truncateTenant(tenantId),
+      environment: deps.pin.environment,
+      synthetic: deps.sandboxSyntheticPii,
+      intakeSynthesized: built.synthesized,
+      ssnCaptured: ssn !== undefined,
+    });
+    // The door gate's own rule, at company scope — the SAME function, so "near" cannot mean two
+    // different things on two doors that spend the same money.
+    //
+    // BOTH limits, because they warn different people about different things: the quota is one
+    // tenant approaching their own ceiling, and the DAILY CEILING is the PLATFORM approaching a
+    // limit that will then refuse every tenant at once. The second was written by the door gate
+    // A3 deleted and was not carried over with the first, so the only remaining signal for it was
+    // `formation_ceiling_rejected` — which fires when the platform has already stopped forming
+    // companies, i.e. after the outage rather than before it.
+    warnIfNearLimit("formation_quota_warning", used + 1, deps.maxPerTenant, {
+      tenantId: truncateTenant(tenantId),
+    });
+    // No tenant in the fields: this limit is not about one, and naming the tenant that happened to
+    // trip it would read as blame for a platform-wide condition.
+    warnIfNearLimit("formation_ceiling_warning", inWindow + 1, deps.dailyCeiling, {});
+    // The amount and the payer, never the nonce: a nonce is not a secret, but an ops line is
+    // read by people reconciling a Ledger statement, and the two numbers that matter there are
+    // how much and for which company.
+    if (payment)
       opsLog("formation_payment_quoted", {
         companyId,
         paymentId,
@@ -530,19 +596,39 @@ export function createCompany(
         amountUsdc: payment.amountUsdc.toString(),
         validBefore: payment.validBefore,
       });
-      return {
-        companyId,
-        // Non-null by the boot invariant: a deployment that charges reads the token's domain at
-        // boot or does not start (§6.1).
-        quote: quoteOf(
-          payment,
-          guardianOf({ tenantId }),
-          deps.payment.domain as TransferAuthorizationDomain,
-        ),
-      };
-    }
-  }
-  return { companyId };
+  };
+  if (deps.afterCommit) deps.afterCommit(writeLines);
+  else writeLines();
+
+  const made = { companyId, ...(guardianAccount === undefined ? {} : { guardianAccount }) };
+  if (payment === undefined) return made;
+  return {
+    ...made,
+    // Non-null by the boot invariant: a deployment that charges reads the token's domain at
+    // boot or does not start (§6.1).
+    quote: quoteOf(payment, deps.payment?.domain as TransferAuthorizationDomain),
+  };
+}
+
+/**
+ * Gives the company just created the founder's planned guardian account, in the caller's
+ * transaction, and answers its address. The plan is made again here, since it reads whether its
+ * owner is still one the caller can have; `checked` is the wallet the door's checks passed, so with
+ * another one the company rolls back and that wallet is asked about first.
+ */
+function bindAccount(
+  { founder }: CompanyAccounts,
+  caller: Caller,
+  checked: Address,
+  companyId: string,
+  nowMs: number,
+): Address {
+  const { guardianAccountId, owner, address } = planGuardianAccount(founder, caller, nowMs);
+  if (owner.toLowerCase() !== checked.toLowerCase())
+    throw new ScreeningPending([{ kind: "wallet", address: owner }]);
+  if (!founder.guardianAccounts.bind(guardianAccountId, companyId, nowMs))
+    throw new AccountBindLost();
+  return address;
 }
 
 /** Each candidate as it would be filed (`formedNamesOf`), as a subject of the door's checks. */

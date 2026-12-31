@@ -86,13 +86,24 @@ const PENDING = 7;
 /** The gas limit the caller decided on, from an estimate plus whatever headroom it applies. */
 const GAS = 300_000n;
 
+/** A create in the factory's shape: the link as one tuple, its signature, the adoption as one
+ *  tuple. */
 const CREATE_ARGS = [
-  42n,
-  GUARDIAN,
-  172_800n,
-  `0x${"ab".repeat(32)}` as Hex,
-  1_900_000_000n,
+  {
+    agentId: 42n,
+    guardian: GUARDIAN,
+    amendmentDelay: 172_800n,
+    operatingAgreementHash: `0x${"ab".repeat(32)}` as Hex,
+    deadline: 1_900_000_000n,
+  },
   `0x${"cd".repeat(65)}` as Hex,
+  {
+    statement: "Words of adoption, written for a test.",
+    agentKey: "0x00000000000000000000000000000000000000A1" as Address,
+    version: 1n,
+    issuedAt: 1_899_990_000n,
+    signature: `0x${"ef".repeat(65)}` as Hex,
+  },
 ] as const;
 
 const CALL: RelayedCall = {
@@ -544,3 +555,55 @@ test("the fund signer still refuses a nonce that is not a number, in the same wo
   ).rejects.toThrow(/^signFundTreasury: no usable nonce for this transfer \(got NaN\)$/);
   expect(n.requests).toEqual([]);
 });
+
+test.each<[string, (adapter: ArcAdapter, request: PreparedPlatformTx) => Promise<{ rawTx: Hex }>]>([
+  [
+    "signFundTreasury",
+    (adapter, request) =>
+      adapter.signFundTreasury({ usdc: USDC, treasury: TREASURY, amount: 5n, request }),
+  ],
+  [
+    "signRelayedCall",
+    (adapter, request) => adapter.signRelayedCall({ call: CALL, gas: GAS, request }),
+  ],
+])(
+  "%s signs what it was given, though the caller's object changes while the nonce is read",
+  async (_, sign) => {
+    const request = {
+      to: CONTROLLER,
+      data: RELAY_DATA,
+      gas: GAS,
+      chainId: FAKE_NODE_CHAIN.id,
+      type: "eip1559",
+      maxFeePerGas: 2n,
+      maxPriorityFeePerGas: 1n,
+    } as unknown as PreparedPlatformTx;
+    const n = fillUnavailable({ lockKey: PLATFORM.address, pendingNonce: PENDING });
+    const adapter = new ArcAdapter({
+      publicClient: createPublicClient({ chain: FAKE_NODE_CHAIN, transport: n.transport }),
+      managerWallet: createWalletClient({
+        account: PLATFORM,
+        chain: FAKE_NODE_CHAIN,
+        transport: n.transport,
+      }),
+      sendClient: {
+        getTransactionCount: async () => {
+          Object.assign(request, { to: ELSEWHERE, data: "0xdead", gas: 9_000_000n, value: 5n });
+          return PENDING;
+        },
+        sendRawTransaction: async () => {
+          throw new Error("nothing may be sent");
+        },
+      },
+      chainId: FAKE_NODE_CHAIN.id,
+      factory: FACTORY,
+      identityRegistry: REGISTRY,
+      controller: CONTROLLER,
+    });
+    const { rawTx } = await withSenderLock(PLATFORM.address, () => sign(adapter, request));
+    expect(request.to).toBe(ELSEWHERE);
+    const tx = parseTransaction(rawTx);
+    expect(isAddressEqual(tx.to as Address, CONTROLLER)).toBe(true);
+    expect([tx.data, tx.gas, tx.value ?? 0n, tx.nonce]).toEqual([RELAY_DATA, GAS, 0n, PENDING]);
+  },
+);

@@ -21,9 +21,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
-import { signSession } from "../../src/auth/session";
 import {
   type CustomerCompanyDeps,
   type CustomerCompanyInput,
@@ -46,6 +46,7 @@ import { ensureScreened, withScreening } from "../../src/screening/screen";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { JWT_SECRET, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   APPROVED,
@@ -67,7 +68,6 @@ import {
 } from "../helpers/legalBodyFixtures";
 
 const DAY = 24 * 60 * 60 * 1000;
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 
 /** The Guardian: anvil's published account #2, a test key. */
 const guardian = ANVIL_ACCOUNT_2;
@@ -271,7 +271,7 @@ const checkedCompany = (name = TYPED.companyName): string =>
 describe("the declared door", () => {
   test("the statement door checks the wallet and the declared name before a sentence is shown", async () => {
     const { fields } = await withScreening(screening, T, () =>
-      prepareCustomerStatement(declaredDeps(), T, TYPED),
+      prepareCustomerStatement(declaredDeps(), legacyCaller(T), TYPED),
     );
     expect(fields.companyName).toBe(TYPED.companyName);
     expect(fields.guardian).toBe(T);
@@ -289,7 +289,9 @@ describe("the declared door", () => {
   test("a declared name that is a possible match: no sentence to sign", async () => {
     fake.names.hitOn = "Example Holdings";
     await expect(
-      withScreening(screening, T, () => prepareCustomerStatement(declaredDeps(), T, TYPED)),
+      withScreening(screening, T, () =>
+        prepareCustomerStatement(declaredDeps(), legacyCaller(T), TYPED),
+      ),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -301,7 +303,9 @@ describe("the declared door", () => {
     await holdConfirmed();
     const body = await productionBody();
     await expect(
-      withScreening(screening, T, () => createCustomerCompany(declaredDeps(), T, body)),
+      withScreening(screening, T, () =>
+        createCustomerCompany(declaredDeps(), legacyCaller(T), body),
+      ),
     ).rejects.toMatchObject({ code: "request_not_served", status: 403 });
     expect(count("companies")).toBe(0);
     expect(count("company_declarations")).toBe(0);
@@ -310,7 +314,7 @@ describe("the declared door", () => {
   test("the create checks the wallet and the declared name, then creates", async () => {
     const body = await productionBody();
     const out = await withScreening(screening, T, () =>
-      createCustomerCompany(declaredDeps(), T, body),
+      createCustomerCompany(declaredDeps(), legacyCaller(T), body),
     );
     expect(out.created).toBe(true);
     expect(fake.wallets.asked).toEqual([T]);
@@ -320,7 +324,9 @@ describe("the declared door", () => {
 
   test("the create called without its wrapper fails closed, and writes nothing", async () => {
     const body = await productionBody();
-    await expect(createCustomerCompany(declaredDeps(), T, body)).rejects.toMatchObject({
+    await expect(
+      createCustomerCompany(declaredDeps(), legacyCaller(T), body),
+    ).rejects.toMatchObject({
       code: "request_check_pending",
       status: 503,
     });
@@ -331,12 +337,14 @@ describe("the declared door", () => {
   test("a replay by a held account answers the hold, not the company", async () => {
     const body = await productionBody();
     const first = await withScreening(screening, T, () =>
-      createCustomerCompany(declaredDeps(), T, body),
+      createCustomerCompany(declaredDeps(), legacyCaller(T), body),
     );
     expect(first.created).toBe(true);
     await holdUnderReview();
     await expect(
-      withScreening(screening, T, () => createCustomerCompany(declaredDeps(), T, body)),
+      withScreening(screening, T, () =>
+        createCustomerCompany(declaredDeps(), legacyCaller(T), body),
+      ),
     ).rejects.toMatchObject({ code: "request_under_review", status: 409 });
     expect(count("companies")).toBe(1);
   });
@@ -346,7 +354,9 @@ describe("the declared door", () => {
     const off: ScreeningDeps = { ...screening, environment: "sandbox", enforce: false };
     const deps = sandboxCustomerCompanyDeps(s, () => clock.now, { screening: off });
     const body = await sandboxBody();
-    const out = await withScreening(off, T, () => createCustomerCompany(deps, T, body));
+    const out = await withScreening(off, T, () =>
+      createCustomerCompany(deps, legacyCaller(T), body),
+    );
     expect(out.created).toBe(true);
     expect([fake.wallets.calls, fake.names.calls]).toEqual([0, 0]);
     expect(count("screenings")).toBe(0);
@@ -359,7 +369,7 @@ describe("the order", () => {
   test("the order checks the name its agreement will print", async () => {
     const companyId = checkedCompany();
     const view = await withScreening(screening, T, () =>
-      createOrder(orderDeps(), T, { companyId }),
+      createOrder(orderDeps(), legacyCaller(T), { companyId }),
     );
     expect(view.state).toBe("draft");
     expect(view.companyName).toBe(TYPED.companyName);
@@ -377,7 +387,7 @@ describe("the order", () => {
     const companyId = checkedCompany();
     await holdUnderReview();
     await expect(
-      withScreening(screening, T, () => createOrder(orderDeps(), T, { companyId })),
+      withScreening(screening, T, () => createOrder(orderDeps(), legacyCaller(T), { companyId })),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -389,7 +399,7 @@ describe("the order", () => {
 
   test("the order called without its wrapper fails closed", () => {
     const companyId = checkedCompany("Example Unchecked Holdings LLC");
-    expect(thrown(() => createOrder(orderDeps(), T, { companyId }))).toMatchObject({
+    expect(thrown(() => createOrder(orderDeps(), legacyCaller(T), { companyId }))).toMatchObject({
       code: "request_check_pending",
       status: 503,
     });
@@ -398,13 +408,15 @@ describe("the order", () => {
   });
 
   test("an order two days after the statement checks the declared name again", async () => {
-    await withScreening(screening, T, () => prepareCustomerStatement(declaredDeps(), T, TYPED));
+    await withScreening(screening, T, () =>
+      prepareCustomerStatement(declaredDeps(), legacyCaller(T), TYPED),
+    );
     expect(fake.names.calls).toBe(1);
     const companyId = checkedCompany();
 
     clock.now += 2 * DAY;
     const view = await withScreening(screening, T, () =>
-      createOrder(orderDeps(), T, { companyId }),
+      createOrder(orderDeps(), legacyCaller(T), { companyId }),
     );
     expect(view.state).toBe("draft");
     expect(fake.names.calls).toBe(2);
@@ -419,6 +431,20 @@ describe("the order", () => {
 // ── the routes ───────────────────────────────────────────────────────────────────────────────
 
 describe("the routes", () => {
+  /** The World row's nullifier of the account the Guardian signs in to: one nullifier is one
+   *  tenant's, and the account of before holds `NULLIFIER`. */
+  const SIGNED_IN_NULLIFIER = "6002";
+  /** The account the Guardian signed in to, and its session. */
+  let accountId: AccountId;
+  let token: string;
+
+  // The Guardian signs in first: its World row, its companies and its checks are under the
+  // account it opens.
+  beforeEach(async () => {
+    ({ accountId, token } = await signInAs(sessionDepsOf(s.db), guardian));
+    recordHuman(s.store, accountId, SIGNED_IN_NULLIFIER, clock.now);
+  });
+
   function app() {
     return buildApiApp({
       webOrigin: "*",
@@ -426,12 +452,12 @@ describe("the routes", () => {
       companies: s.companies,
       customerCompanies: declaredDeps(),
       legalBodyOrders: orderDeps(),
+      ...sessionDepsOf(s.db),
       // biome-ignore lint/suspicious/noExplicitAny: the app deps are wider than this file needs
     } as any);
   }
 
   async function post(application: ReturnType<typeof app>, path: string, body: object) {
-    const { token } = await signSession(T, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
     return application.request(path, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -469,7 +495,7 @@ describe("the routes", () => {
     // Fifty names asked at the doors within the day, as the checks would have written them.
     for (let i = 0; i < 50; i += 1)
       screening.repo.appendScreened({
-        tenantId: T,
+        tenantId: accountId,
         kind: "company_name",
         key: `example asked ${i} holdings llc`,
         moment: "door",
@@ -494,11 +520,14 @@ describe("the routes", () => {
   });
 
   test("POST /legal-body-orders runs the order through its two passes", async () => {
-    const companyId = checkedCompany();
+    const companyId = customerCompany(s, accountId, {
+      companyName: TYPED.companyName,
+      humanNullifier: SIGNED_IN_NULLIFIER,
+    });
     const res = await post(app(), "/legal-body-orders", { companyId });
     expect(res.status).toBe(201);
     expect([fake.wallets.calls, fake.names.calls]).toEqual([1, 1]);
-    expect(s.repo.listByTenant(T)).toHaveLength(1);
+    expect(s.repo.listByTenant(accountId)).toHaveLength(1);
   });
 });
 

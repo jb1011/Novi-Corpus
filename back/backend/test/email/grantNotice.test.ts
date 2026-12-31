@@ -40,6 +40,7 @@ import {
   SqliteGuardianEmailRepository,
 } from "../../src/persistence/guardianEmailRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, ANVIL_ACCOUNT_3, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -142,7 +143,10 @@ function charterOrder(
     wordingVersion: "2026-11-draft-3",
     ...(companyName === undefined ? {} : { companyName }),
   });
-  const view = createOrder(orderDeps, owner, { companyId, grant: structuredClone(A) });
+  const view = createOrder(orderDeps, legacyCaller(owner), {
+    companyId,
+    grant: structuredClone(A),
+  });
   const row = s.repo.findById(view.id);
   if (row === undefined || row.oaManifestHash === null) throw new Error("no order");
   const verified = readVerifiedAgreement(s.docStore, row.legalBodyId, row.oaManifestHash);

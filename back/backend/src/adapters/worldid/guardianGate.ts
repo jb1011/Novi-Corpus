@@ -107,10 +107,10 @@ export function ensureNodeWasmFetch(): void {
   fetchPatchedForWasm = true;
 }
 
-/** Open a World ID proof request. `signal` binds the tenant wallet into the proof. */
+/** Open a World ID proof request. `signal` binds the account id, as text, into the proof. */
 export async function startGuardianVerification(
   cfg: WorldIdConfig,
-  tenantWallet: string,
+  accountSignal: string,
 ): Promise<StartedVerification> {
   ensureNodeWasmFetch();
   const request = await IDKit.request({
@@ -120,7 +120,7 @@ export async function startGuardianVerification(
     allow_legacy_proofs: true,
     environment: cfg.environment,
     // biome-ignore lint/suspicious/noExplicitAny: SDK request config typing is loose across versions.
-  } as any).constraints(guardianConstraints(tenantWallet));
+  } as any).constraints(guardianConstraints(accountSignal));
 
   return {
     requestId: request.requestId,

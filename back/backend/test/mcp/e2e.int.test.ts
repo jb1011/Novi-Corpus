@@ -11,6 +11,7 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { LocalKeySigner, type OperatorSigner } from "../../src/adapters/turnkey/signer";
@@ -24,6 +25,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { runOnboarding } from "../../src/workflow/onboarding";
 import { OnboardingRunner, type RunSaga } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { deployStack } from "../helpers/stack";
@@ -106,15 +108,27 @@ afterAll(() => anvil?.stop());
 
 // Fresh DB + stores + REAL runner + app per test (the anvil/adapter are shared, the state is not).
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
+let otherCaller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let passkeys: SqlitePasskeyStore;
 let runner: OnboardingRunner;
 let app: ReturnType<typeof buildApiApp>;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
+  otherCaller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: OTHER_TENANT }, "s")).accountId,
+    wallet: OTHER_TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   passkeys = new SqlitePasskeyStore(db);
@@ -170,14 +184,15 @@ afterEach(async () => {
   db.close();
 });
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "SeededAgent",
     status: "bound",
     manager: manager.address,
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: operatorSigner.address,
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -187,7 +202,7 @@ function repoSeed(tenantId: string, userKey: string) {
     docPath: null,
     treasuryConfig: {
       usdc: stack.usdc,
-      payoutAddress: tenantId as `0x${string}`,
+      payoutAddress: wallet as `0x${string}`,
       cap: 1000000000n,
       period: 86400n,
       allowlistEnabled: false,
@@ -204,9 +219,9 @@ function repoSeed(tenantId: string, userKey: string) {
 }
 
 test("end-to-end: mint key, store passkey, onboard_agent, poll get_entity to bound", async () => {
-  const passkeyId = passkeys.store(TENANT, VALID_PASSKEY);
+  const passkeyId = passkeys.store(caller, VALID_PASSKEY);
   // onboard_agent requires the "provision" capability (S1).
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const start = await client.callTool({
@@ -242,7 +257,7 @@ test("end-to-end: mint key, store passkey, onboard_agent, poll get_entity to bou
 
 test("tenant isolation: a second tenant's key cannot see the first tenant's entity", async () => {
   repoSeed(TENANT, "agent1");
-  const { key: otherKey } = apiKeys.mint(OTHER_TENANT);
+  const { key: otherKey } = apiKeys.mint(otherCaller);
   const { client, close } = await startMcpTestClient(app, otherKey);
   try {
     const list = await client.callTool({ name: "list_entities", arguments: {} });
@@ -250,7 +265,7 @@ test("tenant isolation: a second tenant's key cannot see the first tenant's enti
 
     const get = await client.callTool({
       name: "get_entity",
-      arguments: { id: `${TENANT}:agent1` },
+      arguments: { id: `${caller.accountId}:agent1` },
     });
     expect(get.isError).toBe(true);
   } finally {

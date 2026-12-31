@@ -45,6 +45,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
 import { wyomingDate } from "../../src/util/wyomingCalendar";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -318,7 +319,7 @@ describe("a sandbox company, checked from its creation", () => {
     const companyId = await declare(sandbox(), owner, SANDBOX_TYPED);
     const deps = legalBodyOrderDeps(s);
     expect(companyEligible(deps, companyId)).toBe(true);
-    expect(createOrder(deps, owner.address, { companyId })).toMatchObject({
+    expect(createOrder(deps, legacyCaller(owner.address), { companyId })).toMatchObject({
       companyId,
       state: "draft",
       agreement: { version: 1 },
@@ -415,7 +416,7 @@ describe("abandoning a company", () => {
     const companyId = await declare(sandbox(), owner, SANDBOX_TYPED);
 
     // Returning is the door's success: its route answers 204.
-    abandonCustomerCompany(sandbox(), owner.address, companyId);
+    abandonCustomerCompany(sandbox(), acct(owner.address), companyId);
 
     expect(s.companies.find(companyId)?.status).toBe("abandoned");
     expect(s.declarations.find(companyId)).toMatchObject({
@@ -437,7 +438,7 @@ describe("abandoning a company", () => {
     appendCheck(s.checks, companyId, "passed");
 
     expect(
-      refusalOf(() => abandonCustomerCompany(sandbox(), owner.address, companyId)),
+      refusalOf(() => abandonCustomerCompany(sandbox(), acct(owner.address), companyId)),
     ).toMatchObject({ code: "conflict", status: 409, message: KEPT });
     expect(s.companies.find(companyId)?.status).toBe("ready");
     expect(s.declarations.find(companyId)).toMatchObject({
@@ -459,14 +460,14 @@ describe("abandoning a company", () => {
     );
 
     expect(
-      refusalOf(() => abandonCustomerCompany(production(), owner.address, companyId)),
+      refusalOf(() => abandonCustomerCompany(production(), acct(owner.address), companyId)),
     ).toMatchObject({ code: "conflict", status: 409, message: KEPT });
     expect(s.companies.find(companyId)?.status).toBe("draft");
   });
 
   test("the company's own environment decides, never the deployment's: a sandbox company is abandoned under production doors, a production one kept under sandbox doors", async () => {
     const onSandbox = await declare(sandbox(), owner, SANDBOX_TYPED);
-    abandonCustomerCompany(production(), owner.address, onSandbox);
+    abandonCustomerCompany(production(), acct(owner.address), onSandbox);
     expect(s.companies.find(onSandbox)?.status).toBe("abandoned");
 
     const onProduction = await declare(production(), owner, PRODUCTION_TYPED);
@@ -480,7 +481,7 @@ describe("abandoning a company", () => {
       }),
     );
     expect(
-      refusalOf(() => abandonCustomerCompany(sandbox(), owner.address, onProduction)),
+      refusalOf(() => abandonCustomerCompany(sandbox(), acct(owner.address), onProduction)),
     ).toMatchObject({ code: "conflict", status: 409, message: KEPT });
     expect(s.companies.find(onProduction)?.status).toBe("draft");
   });
@@ -503,7 +504,7 @@ describe("a filing number held by a passed check", () => {
     const first = await declare(sandbox(), owner, SANDBOX_TYPED);
     expect(s.checks.passedElsewhere(key, "")).toBe(first);
 
-    abandonCustomerCompany(sandbox(), owner.address, first);
+    abandonCustomerCompany(sandbox(), acct(owner.address), first);
     expect(s.checks.passedElsewhere(key, "")).toBeUndefined();
 
     // Another tenant declares the same test number: its automatic check holds it now.
@@ -562,7 +563,7 @@ describe("the stale sweep reads the automatic check as no check", () => {
 
   test("a body that never deployed does not spare it: with only an order's draft, it is stale", async () => {
     const companyId = await declare(sandbox(), owner, SANDBOX_TYPED);
-    createOrder(legalBodyOrderDeps(s), owner.address, { companyId });
+    createOrder(legalBodyOrderDeps(s), legacyCaller(owner.address), { companyId });
     expect(staleAt(companyId, cutoffAfterCreation())).toBe(true);
   });
 
@@ -651,7 +652,7 @@ describe("the stale sweep reads the automatic check as no check", () => {
 describe("the lifetime count of a human's companies reads the automatic check as no check", () => {
   test("a sandbox company abandoned with only its automatic check does not count", async () => {
     const companyId = await declare(sandbox(), owner, SANDBOX_TYPED);
-    abandonCustomerCompany(sandbox(), owner.address, companyId);
+    abandonCustomerCompany(sandbox(), acct(owner.address), companyId);
     expect(ownerCount()).toBe(0);
   });
 
@@ -693,7 +694,7 @@ describe("the lifetime count of a human's companies reads the automatic check as
       ...PRODUCTION_TYPED,
       filingNumber: "EX-0003",
     });
-    abandonCustomerCompany(production(), owner.address, unchecked);
+    abandonCustomerCompany(production(), acct(owner.address), unchecked);
     expect(ownerCount()).toBe(2);
   });
 });

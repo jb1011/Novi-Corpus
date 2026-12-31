@@ -44,6 +44,7 @@ import {
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
 import { advanceFormation } from "../../src/workflow/formationProcessor";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -154,7 +155,8 @@ function formedCompany(
 /** A draft legal body of the company, as the order door's first write leaves it. */
 function draftBody(companyId: string): string {
   return legalBodies.create({
-    tenantId: tenant,
+    tenantId: acct(tenant),
+    guardian: tenant,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -683,7 +685,7 @@ describe("company:filed-name", () => {
       filingNumber: FILING_NUMBER,
     });
     const { deps } = orderStores();
-    const refused = orderRefusal(() => createOrder(deps, tenant, { companyId }));
+    const refused = orderRefusal(() => createOrder(deps, legacyCaller(tenant), { companyId }));
     expect(refused.code).toBe("company_not_eligible");
     expect(refused.message).toBe(LEGAL_BODY_SENTENCES.company_not_eligible);
 
@@ -719,7 +721,7 @@ describe("company:filed-name", () => {
     const opsText = lines.filter((line) => isOpsLine(line)).join("\n");
     for (const leak of ["Lantern", "Ltd", "Liability"]) expect(opsText).not.toContain(leak);
 
-    const view = createOrder(deps, tenant, { companyId });
+    const view = createOrder(deps, legacyCaller(tenant), { companyId });
     expect(view.state).toBe("draft");
     const terms = deps.docStore.get(agreementDocNames(view.id).terms);
     expect(terms).toContain(`# Operating Agreement of "${UNMATCHED_NAME}"`);
@@ -785,7 +787,7 @@ describe("company:filed-name", () => {
     expect(filedNameOf(companyId)).toBe("Lantern Works LLC");
     // The order door holds the company to both facts, so it still refuses it.
     const { deps } = orderStores();
-    expect(orderRefusal(() => createOrder(deps, tenant, { companyId })).code).toBe(
+    expect(orderRefusal(() => createOrder(deps, legacyCaller(tenant), { companyId })).code).toBe(
       "company_not_eligible",
     );
 
@@ -852,7 +854,7 @@ describe("company:filed-name", () => {
   test("--replace is refused while an open order's agreement prints the current name; once the draft is abandoned, the name is corrected", async () => {
     const companyId = formedCompany();
     const { deps } = orderStores();
-    const order = createOrder(deps, tenant, { companyId });
+    const order = createOrder(deps, legacyCaller(tenant), { companyId });
 
     expect(
       await refusal(filedNameArgs(companyId, "Lantern Works, LLC", "--replace", "--yes")),
@@ -861,7 +863,7 @@ describe("company:filed-name", () => {
     );
     expect(filedNameOf(companyId)).toBe(FILED_NAME);
 
-    await abandonOrder(deps, tenant, order.id);
+    await abandonOrder(deps, acct(tenant), order.id);
     const { output } = await run<FiledNameRecorded>(
       filedNameArgs(companyId, "Lantern Works, LLC", "--replace", "--yes"),
     );

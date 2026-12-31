@@ -10,8 +10,8 @@ import type Database from "better-sqlite3";
 import { getAddress, verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -21,6 +21,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { Address } from "../../src/types";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { REVENUE, USDC, USDC_DOMAIN, fakeChain, paymentCfg } from "../helpers/formationPayment";
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
@@ -35,9 +36,11 @@ let requests: SqliteFormationRepository;
 let parties: SqliteFormationPartyRepository;
 let payments: SqliteFormationPaymentRepository;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The guardian signs in first: its parties and companies are under the account it opens.
+  await signInAs(sessionDepsOf(db), guardian, JWT_SECRET);
   repo = new SqliteEntityRepository(db);
   companies = new SqliteCompanyRepository(db);
   requests = new SqliteFormationRepository(db);
@@ -46,9 +49,9 @@ beforeEach(() => {
 });
 afterEach(() => db.close());
 
-async function token(tenantId: string): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of `wallet`, signed in as the API signs it in. */
+async function token(wallet: Address): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET)).token;
 }
 
 function app(payment?: FormationPaymentConfig) {
@@ -65,6 +68,7 @@ function app(payment?: FormationPaymentConfig) {
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     formationSteps: (id: string) => requests.stepsOf(id),
@@ -89,7 +93,7 @@ function app(payment?: FormationPaymentConfig) {
   } as any);
 }
 
-function newParty(tenantId = OWNER): string {
+function newParty(tenantId: AccountId): string {
   return parties.create({
     tenantId,
     legalFirstName: "Ada",
@@ -106,15 +110,16 @@ function newParty(tenantId = OWNER): string {
   });
 }
 
-async function create(payment?: FormationPaymentConfig, tenantId = OWNER) {
+async function create(payment?: FormationPaymentConfig, wallet = OWNER) {
+  const session = await token(wallet);
   const res = await app(payment).request("/companies", {
     method: "POST",
     headers: {
-      authorization: `Bearer ${await token(tenantId)}`,
+      authorization: `Bearer ${session}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({
-      partyId: newParty(tenantId),
+      partyId: newParty(signedInAccountOf(db, wallet)),
       names: ["Acme Robotics LLC", "Acme Automata", "Acme Mechanicals"],
       businessPurpose: "Operating autonomous software agents.",
       industryLabel: DEFAULT_INDUSTRY,
@@ -302,6 +307,7 @@ function appWithExecutor(payment: FormationPaymentConfig, executor: ReturnType<t
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     formationSteps: (id: string) => requests.stepsOf(id),
@@ -359,12 +365,12 @@ async function post(
   application: ReturnType<typeof buildApiApp>,
   path: string,
   body: unknown,
-  tenantId = OWNER,
+  wallet = OWNER,
 ) {
   return application.request(path, {
     method: "POST",
     headers: {
-      authorization: `Bearer ${await token(tenantId)}`,
+      authorization: `Bearer ${await token(wallet)}`,
       "content-type": "application/json",
     },
     body: JSON.stringify(body),

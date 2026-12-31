@@ -65,6 +65,7 @@ function quote(companyId: string, over: Partial<{ nonce: Hex; validBefore: numbe
     nonce: over.nonce ?? NONCE,
     validBefore: over.validBefore ?? 2_000_000_000,
     payTo: PAY_TO,
+    quotePayer: PAYER,
   });
 }
 
@@ -91,6 +92,24 @@ test("a quote round-trips with its amount as a bigint and its nonce intact", () 
   });
 });
 
+test("a payer given in lower case is stored in EIP-55, and read back so", () => {
+  const c = company();
+  const id = payments.create({
+    companyId: c,
+    product: "formation",
+    amountUsdc: 399_000_000n,
+    nonce: NONCE,
+    validBefore: 2_000_000_000,
+    payTo: PAY_TO,
+    quotePayer: PAYER.toLowerCase() as Address,
+  });
+  const checksummed = "0x00000000000000000000000000000000000000AB";
+  expect(
+    db.prepare("SELECT quote_payer FROM formation_payments WHERE payment_id = ?").get(id),
+  ).toEqual({ quote_payer: checksummed });
+  expect(payments.find(id)?.quotePayer).toBe(checksummed);
+});
+
 test("at most ONE live quote per (company, product) — the index, not a check in code", () => {
   const c = company();
   quote(c);
@@ -107,6 +126,7 @@ test("a maintenance_year quote is insertable BESIDE a live formation one (§2 fi
     nonce: NONCE2,
     validBefore: 2_000_000_000,
     payTo: PAY_TO,
+    quotePayer: PAYER,
   });
   expect(payments.find(maintenance)?.product).toBe("maintenance_year");
   expect(payments.findLive(c, "formation")?.product).toBe("formation");
@@ -237,6 +257,7 @@ test("the sweeper's readers: settling rows, and quotes whose clock has run out",
     nonce: NONCE2,
     validBefore: 1_000,
     payTo: PAY_TO,
+    quotePayer: PAYER,
   });
   expect(payments.listByStatus("settling").map((r) => r.paymentId)).toEqual([stalling]);
   expect(payments.listExpiredQuotes(2_000).map((r) => r.paymentId)).toEqual([stale]);

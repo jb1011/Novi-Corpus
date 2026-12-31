@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import type { AuthVars } from "../../auth/middleware";
+import { UUID } from "../../util/uuid";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
 import { metadataBaseOf, publicApiBaseOf, registrationsFor } from "./metadata";
@@ -28,8 +29,6 @@ import { metadataBaseOf, publicApiBaseOf, registrationsFor } from "./metadata";
  * that does not exist. Malformed and unknown ids answer the same 404, exactly as the metadata
  * route does, so this surface is not an existence oracle either.
  */
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Travels on the wire, so the claims ceiling (D9) binds it. It defers the live question rather
  *  than answering it — which is the honest thing a cached static document can do. */

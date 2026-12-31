@@ -107,7 +107,7 @@ describe("the two shared test vectors", () => {
 });
 
 describe("with no x-novi-caller, the caller is the last X-Forwarded-For entry", () => {
-  // What `callerKey` (founding) and `clientKeyOf` (legal bodies) answer today, case by case.
+  // What the two readers this one replaced answered, case by case.
   test.each([
     ["one entry", "198.51.100.7", "198.51.100.7"],
     ["the last entry of several", "198.51.100.1, 198.51.100.2, 203.0.113.50", "203.0.113.50"],

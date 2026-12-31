@@ -16,8 +16,10 @@ import { usdToUnits } from "../policy/units";
 import { runOnboarding } from "../workflow/onboarding";
 import { OnboardingRunner } from "../workflow/runner";
 import { registerAccessCommands } from "./access";
+import { registerAccountCommands } from "./account";
 import { registerCompanyCheckCommands } from "./companyChecks";
 import { type CliContext, buildContext } from "./context";
+import { registerDbRehearseCommand } from "./dbRehearse";
 import { registerEmailCommands } from "./email";
 import { registerFormedCompanyCommands } from "./formedCompanies";
 import { registerFunnelCommands } from "./funnel";
@@ -595,7 +597,7 @@ export function buildCli(
       const { SqliteFormationPaymentRepository } = await import(
         "../persistence/formationPaymentRepository"
       );
-      const { guardianOf } = await import("../formation/payment");
+      const { quotePayerOf } = await import("../formation/payment");
       const { opsLog } = await import("../observability/opsLog");
       loadDotenv();
       const cfg = loadConfig();
@@ -626,10 +628,11 @@ export function buildCli(
       for (const other of payments.listByCompany(row.companyId)) {
         if (other.paymentId === row.paymentId) continue;
         if (other.status !== "failed" && other.status !== "expired") continue;
+        // The wallet that signed, or, before a settle named one, the wallet the quote names.
         const spent = await readAuthorizationState(
           publicClient,
           cfg.usdc,
-          other.payerAddress ?? guardianOf(company),
+          other.payerAddress ?? quotePayerOf(other),
           other.nonce,
         );
         if (spent) spentWriteOffs.push(`${other.paymentId} (${other.status})`);
@@ -639,7 +642,7 @@ export function buildCli(
           `⚠ CRITICAL: this company has written-off payment(s) whose authorization IS SPENT on-chain: ${spentWriteOffs.join(", ")}. The money may already have moved. Read docs/runbooks/doola-deploy.md before settling anything here.`,
         );
 
-      const authorizer = row.payerAddress ?? guardianOf(company);
+      const authorizer = row.payerAddress ?? quotePayerOf(row);
       const outcome = await resolveAuthorizationOutcome({
         client: publicClient,
         usdc: cfg.usdc,
@@ -818,6 +821,10 @@ export function buildCli(
   // DB-only, like the access commands: each opens the configured database itself.
   registerWorldExceptionCommands(program);
 
+  // ── account:*, one account by its id or a wallet it holds or held: what it holds, and an end to
+  //    its sessions. DB-only, like the access commands: each opens the configured database itself.
+  registerAccountCommands(program);
+
   // pilot:agent: the Kleros pilot test agents' commands; two of them (register, point) send transactions.
   registerPilotCommands(program);
 
@@ -832,6 +839,10 @@ export function buildCli(
   // ── funnel:export — the formed door's funnel per week, counts only; read-only ──────────────────
   // DB-only, like the identity commands: it opens the configured database itself, query-only.
   registerFunnelCommands(program);
+
+  // ── db:rehearse — this build's migrate on a COPY of a database file, with what it changed ──────
+  // DB-only: it opens the copy it is given, and refuses the configured database itself.
+  registerDbRehearseCommand(program);
 
   return program;
 }

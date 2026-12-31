@@ -15,9 +15,10 @@
  * key a constant test key, and the guardians' keys anvil's published test accounts.
  */
 import type Database from "better-sqlite3";
+import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { parsePiiKey } from "../../src/formation/pii";
 import { IDENTITY_NOT_VERIFIED_MESSAGE, type IdentityDeps } from "../../src/identity/state";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
@@ -36,13 +37,13 @@ import {
 } from "../../src/persistence/identityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
   APPROVED,
   CHAIN_ID,
   SANDBOX_TYPED,
-  type Signer,
   TEST_PII_RING,
   customerCompanyDeps,
   identityOver,
@@ -87,7 +88,13 @@ let nowMs: number;
 /** Every console line written in the test (the create's ops line among them). */
 let printed: string[];
 
-beforeEach(() => {
+/** The account of each signer, opened by its sign-in before each test (`signInAs`). */
+let guardianAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   companies = new SqliteCompanyRepository(db);
@@ -102,7 +109,8 @@ beforeEach(() => {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
       printed.push(args.map(String).join(" "));
     });
-  recordHuman(store, guardian.address, "1001", nowMs);
+  guardianAccount = (await signInAs(sessionDepsOf(db), guardian)).accountId;
+  recordHuman(store, guardianAccount, "1001", nowMs);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -115,7 +123,7 @@ function passedRecord(
   expiresAt: number,
   names: { first: string; last: string } = { first: FIRST, last: LAST },
 ): void {
-  recordIdentity(identityRepo, guardian.address, {
+  recordIdentity(identityRepo, guardianAccount, {
     at: nowMs - 30 * DAY_MS,
     expiresAt,
     names,
@@ -142,6 +150,7 @@ function makeApp(customerCompanies: CustomerCompanyDeps) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: CHAIN_ID,
     repo: new SqliteEntityRepository(db),
     companies,
@@ -162,11 +171,6 @@ function makeApp(customerCompanies: CustomerCompanyDeps) {
   return buildApiApp(deps as ApiDeps);
 }
 type App = ReturnType<typeof makeApp>;
-
-async function sessionOf(who: Signer): Promise<string> {
-  const { token } = await signSession(who.address, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
-}
 
 async function post(app: App, path: string, token: string, body: object): Promise<Response> {
   return app.request(path, {
@@ -209,7 +213,7 @@ async function declare(app: App, token: string, body: object = DECLARED): Promis
 describe("on production the declared door requires a verified guardian identity record", () => {
   test("a guardian with a World row and no identity record: 403 guardian_identity_not_verified at the statement door, and nothing written", async () => {
     const refused = await refusalOf(
-      await post(makeApp(doors()), STATEMENT_MESSAGE, await sessionOf(guardian), DECLARED),
+      await post(makeApp(doors()), STATEMENT_MESSAGE, await tokenOf(guardian), DECLARED),
     );
     expect(refused).toMatchObject({
       status: 403,
@@ -223,13 +227,12 @@ describe("on production the declared door requires a verified guardian identity 
   test("the gate reads the caller's own record: a second World-verified guardian without one is refused while the first is served", async () => {
     // anvil's published account #3: a test key, never a real wallet.
     const other = ANVIL_ACCOUNT_3;
-    recordHuman(store, other.address, "1002", nowMs);
+    const { token: otherToken, accountId: otherAccount } = await signInAs(sessionDepsOf(db), other);
+    recordHuman(store, otherAccount, "1002", nowMs);
     verified();
     const app = makeApp(doors());
 
-    const refused = await refusalOf(
-      await post(app, STATEMENT_MESSAGE, await sessionOf(other), DECLARED),
-    );
+    const refused = await refusalOf(await post(app, STATEMENT_MESSAGE, otherToken, DECLARED));
     expect(refused).toMatchObject({
       status: 403,
       code: "guardian_identity_not_verified",
@@ -238,7 +241,7 @@ describe("on production the declared door requires a verified guardian identity 
     // The verified guardian's names reach no other caller's answer.
     expect(refused.text).not.toContain(FIRST);
     expect(refused.text).not.toContain(LAST);
-    const served = await post(app, STATEMENT_MESSAGE, await sessionOf(guardian), DECLARED);
+    const served = await post(app, STATEMENT_MESSAGE, await tokenOf(guardian), DECLARED);
     expect(served.status).toBe(200);
     expect((await served.json()).typedData.message.declarantName).toBe(WRITTEN);
     expect(countRows("company_declarations")).toBe(0);
@@ -248,10 +251,10 @@ describe("on production the declared door requires a verified guardian identity 
     verified();
     // Another person's World ID verification on the same account, newer than the first: the World
     // row the gate reads is theirs, while the record names the first person.
-    recordHuman(store, guardian.address, "1002", nowMs + 1000);
+    recordHuman(store, guardianAccount, "1002", nowMs + 1000);
 
     const refused = await refusalOf(
-      await post(makeApp(doors()), STATEMENT_MESSAGE, await sessionOf(guardian), DECLARED),
+      await post(makeApp(doors()), STATEMENT_MESSAGE, await tokenOf(guardian), DECLARED),
     );
     expect(refused).toMatchObject({
       status: 403,
@@ -266,12 +269,12 @@ describe("on production the declared door requires a verified guardian identity 
   test("the same human verifying World ID again keeps the record: the statement is served with the name of record", async () => {
     verified();
     // The same nullifier, verified again later: the row is the same person's.
-    recordHuman(store, guardian.address, "1001", nowMs + 1000);
+    recordHuman(store, guardianAccount, "1001", nowMs + 1000);
 
     const served = await post(
       makeApp(doors()),
       STATEMENT_MESSAGE,
-      await sessionOf(guardian),
+      await tokenOf(guardian),
       DECLARED,
     );
     expect(served.status).toBe(200);
@@ -283,7 +286,7 @@ describe("on production the declared door requires a verified guardian identity 
     const expiresAt = nowMs + 3 * 365 * DAY_MS;
     identityRepo.append(
       {
-        ...passedIdentityRow(guardian.address, { at, expiresAt, nullifier: "1001" }),
+        ...passedIdentityRow(guardianAccount, { at, expiresAt, nullifier: "1001" }),
         environment: "sandbox",
         synthetic: true,
       },
@@ -297,7 +300,7 @@ describe("on production the declared door requires a verified guardian identity 
       },
     );
     const app = makeApp(doors());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     expect(await refusalOf(await post(app, STATEMENT_MESSAGE, token, DECLARED))).toMatchObject({
       status: 403,
       code: "guardian_identity_not_verified",
@@ -307,14 +310,14 @@ describe("on production the declared door requires a verified guardian identity 
   test("an expired record: 403 guardian_identity_not_verified at the statement door", async () => {
     passedRecord(nowMs - DAY_MS);
     const refused = await refusalOf(
-      await post(makeApp(doors()), STATEMENT_MESSAGE, await sessionOf(guardian), DECLARED),
+      await post(makeApp(doors()), STATEMENT_MESSAGE, await tokenOf(guardian), DECLARED),
     );
     expect(refused).toMatchObject({ status: 403, code: "guardian_identity_not_verified" });
   });
 
   test("the create door holds the guardian to the same record", async () => {
     const refused = await refusalOf(
-      await post(makeApp(doors()), CREATE, await sessionOf(guardian), {
+      await post(makeApp(doors()), CREATE, await tokenOf(guardian), {
         ...DECLARED,
         issuedAt: String(Math.floor(nowMs / 1000)),
         signature: `0x${"ab".repeat(65)}`,
@@ -330,7 +333,7 @@ describe("on production the declared door requires a verified guardian identity 
       await post(
         makeApp(doors({ identity: undefined })),
         STATEMENT_MESSAGE,
-        await sessionOf(guardian),
+        await tokenOf(guardian),
         DECLARED,
       ),
     );
@@ -342,7 +345,7 @@ describe("on production the declared door requires a verified guardian identity 
       await post(
         makeApp(doors({ text: STATEMENT_OF_AUTHORITY })),
         STATEMENT_MESSAGE,
-        await sessionOf(guardian),
+        await tokenOf(guardian),
         DECLARED,
       ),
     );
@@ -356,7 +359,7 @@ describe("on production the declarant's name is written from the record, never t
     const asked = await post(
       makeApp(doors()),
       STATEMENT_MESSAGE,
-      await sessionOf(guardian),
+      await tokenOf(guardian),
       DECLARED,
     );
     expect(asked.status).toBe(200);
@@ -382,7 +385,7 @@ describe("on production the declarant's name is written from the record, never t
   test("a typed declarantName: 400 declarant_name_is_written_by_novi, at both doors, and nothing written", async () => {
     verified();
     const app = makeApp(doors());
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
     const typed = { ...DECLARED, declarantName: WRITTEN };
 
     const atStatement = await refusalOf(await post(app, STATEMENT_MESSAGE, token, typed));
@@ -412,7 +415,7 @@ describe("on production the declarant's name is written from the record, never t
 
   test("the gate comes before the typed-name refusal: an unverified guardian who types a name is answered 403", async () => {
     const refused = await refusalOf(
-      await post(makeApp(doors()), STATEMENT_MESSAGE, await sessionOf(guardian), {
+      await post(makeApp(doors()), STATEMENT_MESSAGE, await tokenOf(guardian), {
         ...DECLARED,
         declarantName: WRITTEN,
       }),
@@ -426,7 +429,7 @@ describe("on production the declarant's name is written from the record, never t
       await post(
         makeApp(doors({ text: STATEMENT_OF_AUTHORITY })),
         STATEMENT_MESSAGE,
-        await sessionOf(guardian),
+        await tokenOf(guardian),
         { ...DECLARED, declarantName: WRITTEN },
       ),
     );
@@ -436,7 +439,7 @@ describe("on production the declarant's name is written from the record, never t
   test("the signed create stores the name of record as the declarant, and no console line carries it", async () => {
     verified();
     const app = makeApp(doors());
-    const created = await declare(app, await sessionOf(guardian));
+    const created = await declare(app, await tokenOf(guardian));
     expect(created.status).toBe(201);
     const { companyId } = await created.json();
 
@@ -464,7 +467,7 @@ describe("on production the declarant's name is written from the record, never t
       pii: { current: parsePiiKey(Buffer.alloc(32, 9).toString("base64"), "FORMATION_PII_KEY") },
     };
     const app = makeApp(doors({ identity: rotatedAway }));
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     const atStatement = await refusalOf(await post(app, STATEMENT_MESSAGE, token, DECLARED));
     const atCreate = await refusalOf(
@@ -481,7 +484,7 @@ describe("on production the declarant's name is written from the record, never t
         code: "identity_unavailable",
         message: "identity verification is unavailable on this deployment at the moment",
       });
-    const checkId = identityRepo.latest(guardian.address)?.checkId;
+    const checkId = identityRepo.latest(guardianAccount)?.checkId;
     const unreadable = printed
       .filter((line) => line.includes('"identity_names_unreadable"'))
       .map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -494,7 +497,7 @@ describe("on production the declarant's name is written from the record, never t
         severity: "CRITICAL",
         checkId,
         keyId: TEST_PII_RING.current.id,
-        tenant: guardian.address.slice(0, 10),
+        tenant: guardianAccount.slice(0, 13),
       });
     for (const line of [...printed, atStatement.text, atCreate.text]) {
       expect(line).not.toContain(FIRST);
@@ -507,7 +510,7 @@ describe("on production the declarant's name is written from the record, never t
     // Written straight into the table: the door holds the name to the rule whatever wrote it.
     passedRecord(nowMs + 365 * DAY_MS, { first: FIRST, last: "Example 2" });
     const refused = await refusalOf(
-      await post(makeApp(doors()), STATEMENT_MESSAGE, await sessionOf(guardian), DECLARED),
+      await post(makeApp(doors()), STATEMENT_MESSAGE, await tokenOf(guardian), DECLARED),
     );
     expect(refused).toMatchObject({
       status: 400,
@@ -566,7 +569,7 @@ describe("on a sandbox nothing changes, and the identity record is never read", 
         paymentRequired: false,
       }),
     );
-    const token = await sessionOf(guardian);
+    const token = await tokenOf(guardian);
 
     const asked = await post(app, STATEMENT_MESSAGE, token, SANDBOX_TYPED);
     expect(asked.status).toBe(200);

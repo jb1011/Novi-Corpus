@@ -1,14 +1,15 @@
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
 import { TokenBucket } from "../../src/api/routes/agentBook";
-import { signSession } from "../../src/auth/session";
 import { SqliteAgentBookRepository } from "../../src/persistence/agentBookRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 
 /**
  * GET /entities/:id/agentbook must read the entity's POCKET address.
@@ -23,7 +24,7 @@ import type { EntityRecord } from "../../src/types";
  * outcome (`unknown`) and never renders as "not registered" (design v3 §4.5).
  */
 
-// requireAuth sets the CHECKSUMMED address as tenantId, so the fixture must match that casing.
+// The guardian's wallet, CHECKSUMMED as a session names it; it signs in to the account its rows are under.
 const TENANT = getAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 const JWT_SECRET = "s";
 const OPERATOR = "0x1111111111111111111111111111111111111111";
@@ -33,13 +34,21 @@ let db: Database.Database;
 let repo: SqliteEntityRepository;
 let world: SqliteWorldStore;
 let abRepo: SqliteAgentBookRepository;
+/** The account TENANT signed in to, and the session's token: its rows are under the account. */
+let account: AccountId;
+let session: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
   world = new SqliteWorldStore(db);
   abRepo = new SqliteAgentBookRepository(db);
+  ({ accountId: account, token: session } = await signInAs(
+    sessionDepsOf(db),
+    { address: TENANT },
+    JWT_SECRET,
+  ));
 });
 afterEach(() => db.close());
 
@@ -65,7 +74,7 @@ const base = (over: Partial<EntityRecord> = {}): EntityRecord =>
     createTxHash: null,
     bindTxHash: null,
     fundTxHash: null,
-    ownerTenantId: TENANT,
+    ownerTenantId: account,
     walletProvider: "circle",
     publicId: "33333333-3333-3333-3333-333333333333",
     ...over,
@@ -80,6 +89,7 @@ function makeApp(
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     // Present but irrelevant to this route: the Orb gate is the WRITE routes' business.
     worldId: {
@@ -113,7 +123,7 @@ function vouched(humanId: string) {
   abRepo.createSession({
     sessionId: "s1",
     entityKey: "agent-1",
-    tenantId: TENANT,
+    tenantId: account,
     address: POCKET,
     nonce: "0",
     expiresAt: Date.now() + 60_000,
@@ -122,8 +132,7 @@ function vouched(humanId: string) {
   abRepo.transition("s1", "submitted", "confirmed");
 }
 
-const token = async () =>
-  (await signSession(TENANT, JWT_SECRET, 3600, Math.floor(Date.now() / 1000))).token;
+const token = async () => session;
 
 const get = async (app: ReturnType<typeof buildApiApp>) =>
   await (

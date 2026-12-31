@@ -39,6 +39,7 @@ import { FileDocumentStore } from "../../src/persistence/documentStore";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -462,7 +463,7 @@ describe("company:show", () => {
 
   test("an erased declaration shows no declarant", async () => {
     const companyId = await declare(owner, "1001", OWNER_DECLARATION);
-    abandonCustomerCompany(customerDeps(), owner.address, companyId);
+    abandonCustomerCompany(customerDeps(), acct(owner.address), companyId);
 
     const { output } = await run<Shown>(["company:show", companyId]);
 
@@ -488,7 +489,8 @@ describe("without --yes", () => {
   test("every writing command prints what it found and writes nothing", async () => {
     const { companyId, control } = await ownerCompany();
     const body = legalBodies.create({
-      tenantId: owner.address,
+      tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -627,7 +629,7 @@ describe("company:check --result passed", () => {
 
     test("an erased declaration", async () => {
       const { companyId, control } = await ownerCompany();
-      abandonCustomerCompany(customerDeps(), owner.address, companyId);
+      abandonCustomerCompany(customerDeps(), acct(owner.address), companyId);
       // Back to draft by hand, so the erasure is the only thing left to refuse it.
       db.prepare("UPDATE companies SET status = 'draft' WHERE company_id = ?").run(companyId);
       expect(await refusal(passedCheck(companyId, control))).toMatch(/erased/);
@@ -1023,7 +1025,8 @@ describe("legal-body:revoke", () => {
   test("appends one revoked event with the operator as actor; a second revoke is refused", async () => {
     const { companyId } = await ownerCompany();
     const body = legalBodies.create({
-      tenantId: owner.address,
+      tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -1065,7 +1068,8 @@ describe("personal data", () => {
   test("no writing command writes the declarant's name or title; only company:show prints them", async () => {
     const { companyId, control } = await ownerCompany();
     const body = legalBodies.create({
-      tenantId: owner.address,
+      tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

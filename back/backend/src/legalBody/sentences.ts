@@ -36,8 +36,11 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   order_closed: "This order's state does not allow this action, and nothing was changed.",
   other_deployment:
     "This order was made under another legal-body factory or chain: it can be read here, and nothing else.",
+  // Every door that reads the chain, for each cause that answers it: a node that could not be
+  // read, a head outside the times the door takes, or a head still before the order's second (the
+  // adoption message door's stage `head_time`). The order routes send it with `Retry-After: 2`.
   chain_unavailable:
-    "The chain could not be read just now, and nothing was changed: try again in a moment.",
+    "The chain could not give a usable answer just now, and nothing was changed: try again in a moment.",
   rate_limited: "Too many requests: wait a few seconds and try again.",
   payload_too_large: "The request body is too large: a legal-body door reads at most 8 KiB.",
   agreement_unreadable:
@@ -56,6 +59,31 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This adoption message was issued too long ago, or ahead of the server's clock: ask for a new adoption message and sign that.",
   adoption_not_valid:
     "The adoption is not valid: the signature must be your own wallet's signature of the adoption message served for this order, as it was served.",
+  // Both adoption doors, for a version of the legal body's code the factory lists as withdrawn, or
+  // that is not the first and was published less than seven days before the head; and the link
+  // check and the create, for the factory's refusal of the version the adoption names.
+  start_version_not_offered:
+    "The factory refuses the version of the legal body's code this order would start on. Try again later, with a new order if this one is adopted. If it stays refused, the operator must offer another.",
+  // The adoption message door, for an order adopted for another agent, and both link doors and
+  // both link tools, for a link for another agent than the one the Guardian adopted for.
+  agent_differs_from_adoption:
+    "The Guardian adopted this order's agreement for another agent: link that agent, or start a new order.",
+  // Both link doors and both link tools, and the create after the reserve: the wallet the registry
+  // names for the agent is not the key the Guardian adopted with.
+  agent_key_changed: "The agent's wallet changed since the Guardian adopted. Start a new order.",
+  // Both link doors and both link tools: the factory would find the adoption too old by the
+  // link's deadline; and the link check and the create, for the factory's refusal of the
+  // adoption's time (`BadAdoptionTime`).
+  adoption_expired:
+    "The Guardian's adoption of this order is dated ahead of the chain's clock, or is older than the factory accepts by this link's deadline: start a new order.",
+  // The link check and the create: the factory does not take the Guardian's signature of the
+  // adoption it carries (`BadAdoptionSignature`).
+  adoption_not_accepted:
+    "The factory does not accept the Guardian's signed adoption that this legal body would be created with, and nothing was sent. Start a new order: the Guardian signs a new adoption there.",
+  // The link check and the create: the factory already created a legal body from this adoption
+  // (`AdoptionAlreadyUsed`).
+  adoption_already_used:
+    "The Guardian's adoption was already used to create a legal body, and one adoption creates one legal body: nothing was sent. Start a new order: the Guardian signs a new adoption there.",
   // The two doors that take the Guardian's signed narrowing or revocation of a grant, for a
   // message issued outside the adoption's window.
   grant_change_expired:
@@ -147,6 +175,12 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // `order_revoked` speaks of linking an order.
   legal_body_revoked:
     "This legal body was revoked by the operator: nothing more can be declared on it.",
+  // The four doors that narrow or revoke a grant, the treasury's and the pot's note doors, for a
+  // legal body whose order holds the note of a completed change of its Guardian Wallet
+  // (`guardianChangeNoted`), changed back or not: the Charter's rule, once the Guardian Wallet
+  // has been changed on chain. Each door's earlier refusals come first.
+  guardian_wallet_changed:
+    "The Guardian Wallet of this legal body was changed on chain, so this service takes no further change or declaration for it.",
   // `POST /legal-body-orders` and its grant preview, on a deployment whose agreement takes a grant,
   // and the two narrowing doors, for a grant the form's rules or the product's offer refuse (and,
   // at the narrowing doors, a changed end before today): its details list each field and the rule
@@ -259,7 +293,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This take is above what is left of the ceiling in the current thirty-day period. Nothing was prepared.",
   // …an amount above what the pot holds.
   pot_take_over_balance: "This take is above what the pot holds. Nothing was prepared.",
-  // …a body that is not linked, or that the operator revoked (Ruling R17).
+  // …a body that is not linked, that the operator revoked (Ruling R17), or whose order holds the
+  // note of a completed change of its Guardian Wallet.
   pot_take_body_not_in_force:
     "This legal body is not in force, so no take is prepared for its agent.",
   // …a body whose grant, as it stands, the Guardian revoked or whose last day has passed
@@ -286,7 +321,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   request_check_pending:
     "A check on this request could not be finished just now, and nothing was changed: try again in a few minutes.",
   // …and an account whose new subjects at the doors in the last 24 hours would go past the day's
-  // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
+  // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked. The kit door answers it too,
+  // for a fourth recovery kit in 24 hours (`founder/recoveryKit.ts`).
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
   // The gate on where the Guardian lives (`identity/residence.ts`), at the identity check's start
@@ -343,12 +379,78 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …or the email to the recorded address failed for good.
   grant_notice_failed:
     "The notice could not be sent to your recorded email address: check the address, then try again.",
+  // The presence check, in World App, before a grant is served for signature
+  // (`grantPresenceDoors.ts`). The request door: an order with no grant to sign, or adopted…
+  presence_not_needed:
+    "This order sets out no grant to sign, or its agreement is already adopted: no presence check is made for it.",
+  // …a Guardian whose World ID check holds no session…
+  presence_not_enrolled:
+    "Your World ID check holds no session to check your presence against. Write to Novi Corpus.",
+  // …and World not reachable, at the request door or at the status door's settling. No check is
+  // written or moved; the one write before it is the notice, once per version of the address.
+  presence_unavailable:
+    "World ID could not be reached just now, and nothing was changed: try again in a moment.",
+  // The status door's `message` for a failed check: a request the process no longer held…
+  presence_request_lost: "The request was lost when the service restarted. Start again.",
+  // …and a proof whose session nullifier passed a check before.
+  presence_replayed: "This proof was already used. Start again.",
+  // The two adoption doors, where the presence check is required (`grantSafetyDoors.ts`): no
+  // passed check of the order's grant that is not used yet…
+  presence_required:
+    "Confirm in World App that you are present before the grant is served for your signature.",
+  // …or the one found passed more than 900 seconds ago.
+  presence_expired: "Your presence check is more than 15 minutes old: make it again.",
   // The three doors of the link in that notice (`grantNoticeLink.ts`): a token no link holds, one
   // not of a link's form, or one whose link is 30 days old or more, all one answer;
   notice_not_found: "This link is not valid, or it is more than 30 days old.",
   // and a cancel once the request is no longer a draft, or from a change notice's link (sent with
   // the state).
   notice_cannot_cancel: "This request can no longer be cancelled from this link.",
+  // A founder's Face ID sign-up (`founder/faceIdDoors.ts`): a deployment without it…
+  face_id_not_offered: "Face ID sign-in is not offered here.",
+  // …where the access list is required, no invitation, or a code of none…
+  invite_required: "This beta is by invitation. Enter the invitation code you received.",
+  // …one that was used, or that a sign-in left waiting cannot have back…
+  invite_used:
+    "This invitation code was already used. Sign in with the Face ID you made with it, or write to support@novicorpus.com.",
+  // …a passkey that has its account already, at Turnkey or with us…
+  sign_in_exists:
+    "This Face ID sign-in already exists. Sign in with it. If you no longer have it, write to support@novicorpus.com.",
+  // …a passkey made for another challenge or site, or refused by Turnkey…
+  passkey_not_accepted: "Your Face ID could not be registered. Start again and make a new one.",
+  // …and an invitation another passkey was started with less than ten minutes ago.
+  sign_in_not_finished:
+    "A Face ID sign-in was started with this invitation and not finished. Wait ten minutes, then open the invitation again.",
+  // Every sign-in of a founder (`founder/signInCheck.ts`): an account at Turnkey that does not match
+  // this sign-in, or that something else than its passkey opens…
+  sign_in_provider_changed:
+    "We could not confirm that only your Face ID opens your account, so we did not sign you in. Write to support@novicorpus.com.",
+  // …Turnkey that could not be asked, there or at the sign-up, or a write of ours that failed…
+  sign_in_check_unavailable: "We could not check your sign-in just now. Try again in a minute.",
+  // …and a wallet kept to own what one of their companies is given.
+  owner_wallet_does_not_sign_in:
+    "This wallet is kept for one of your companies and does not sign in. Sign in with Face ID.",
+  // An address of a recovery kit that signs in, there too…
+  kit_address_does_not_sign_in:
+    "This address belongs to a recovery kit. A recovery kit is not a wallet and does not sign in.",
+  // …and the kit and the guardian accounts (`founder/recoveryKit.ts`, `founder/guardianAccounts.ts`):
+  // the contracts an account is built from are not verified by this process yet, or any more…
+  guardian_accounts_closed: "Your account cannot be prepared just now. Try again in a few minutes.",
+  // …no kit to protect the account with…
+  recovery_kit_required: "Save your recovery kit before you pay.",
+  // …one the sign-in wallet or one of its own addresses did not approve, or not just now…
+  kit_approval_not_valid:
+    "The approval of your recovery kit is not valid. Approve it again with the wallet you signed in with.",
+  // …a list that is not a hundred new addresses…
+  kit_not_accepted: "This recovery kit cannot be used. Make a new one and try again.",
+  // …another one while an account of the first is on chain or may still get there…
+  kit_in_use:
+    "Your recovery kit already protects a company. It is replaced from your security page.",
+  // …and every wallet kept with a Face ID sign-in owns an account.
+  owner_wallet_needed:
+    "This sign-in has no wallet left for one more company. Write to support@novicorpus.com.",
+  // An order, while the Guardian of a company is to be its own account and no order names it yet.
+  orders_not_open: "Your agent's agreement cannot be prepared here yet.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

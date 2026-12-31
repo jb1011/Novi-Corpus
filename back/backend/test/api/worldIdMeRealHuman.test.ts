@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { ACCEPTED_CREDENTIALS, type WorldIdConfig } from "../../src/adapters/worldid/guardianGate";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId";
-import { signSession } from "../../src/auth/session";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -15,6 +15,7 @@ import {
   type GuardianVerification,
   newExceptionReference,
 } from "../../src/persistence/worldStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { customerCompanyDeps } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import {
@@ -33,20 +34,28 @@ import {
 
 const ACTION = "guardian-verification";
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
-// The session's tenant is a checksummed address, and so is every row the routes write.
+// The wallet that signs in; every row the routes write is under the account it signs in to.
 const TENANT = getAddress("0x00000000000000000000000000000000000000a1");
 const ENVIRONMENTS = ["sandbox", "production"] as const;
 type Environment = (typeof ENVIRONMENTS)[number];
 
 let db: Database.Database;
 let s: LegalBodyStores;
+/** The account TENANT signed in to. */
+let account: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   s = openLegalBodyStores(db);
+  account = await signIn(TENANT);
 });
 afterEach(() => db.close());
+
+/** Signs `wallet` in as the API does; the account it signed in to. */
+async function signIn(wallet: Address): Promise<AccountId> {
+  return (await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET)).accountId;
+}
 
 /** World ID wired the way the API wires it, through its one builder. */
 function world(
@@ -79,7 +88,7 @@ function verified(
   const row: GuardianVerification = {
     nullifier: "1001",
     action: ACTION,
-    tenantId: TENANT,
+    tenantId: account,
     issuerSchemaId: 1,
     credential,
     environment: "production",
@@ -91,11 +100,12 @@ function verified(
   return row;
 }
 
-/** A redeemed waiver, recorded exactly as the waiver route records one. */
-function waived(tenantId: Address = TENANT): GuardianVerification {
-  const codeHash = createHash("sha256").update(`example-waiver-code-${tenantId}`).digest("hex");
+/** A redeemed waiver of the account `wallet` signs in to, recorded exactly as the waiver route
+ *  records one. */
+async function waived(wallet: Address = TENANT): Promise<GuardianVerification> {
+  const codeHash = createHash("sha256").update(`example-waiver-code-${wallet}`).digest("hex");
   return verified("waiver", {
-    tenantId,
+    tenantId: await signIn(wallet),
     nullifier: `waiver:${codeHash}`,
     issuerSchemaId: null,
     environment: null,
@@ -105,16 +115,16 @@ function waived(tenantId: Address = TENANT): GuardianVerification {
 /** An account Novi Corpus admits without World ID, on a deployment of `environment`: its human
  *  record (the exception credential, its entry's reference as the nullifier, that environment) and
  *  its active entry on the exception list. Every address is invented. */
-function admitted(tenantId: Address, environment: Environment): void {
+async function admitted(wallet: Address, environment: Environment): Promise<void> {
   const reference = newExceptionReference();
   verified(EXCEPTION_CREDENTIAL, {
-    tenantId,
+    tenantId: await signIn(wallet),
     nullifier: reference,
     issuerSchemaId: null,
     environment,
   });
   const added = new SqliteWorldIdExceptionRepository(db).add({
-    address: tenantId,
+    address: wallet,
     reference,
     environment,
     label: "entry-a",
@@ -156,6 +166,7 @@ function makeApp(w: WorldIdDeps, doors: Doors = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo: new SqliteEntityRepository(db),
     docStore,
     worldId: w,
@@ -178,9 +189,9 @@ function makeApp(w: WorldIdDeps, doors: Doors = {}) {
   return buildApiApp(deps as ApiDeps);
 }
 
-/** The tenant's `GET /world-id/me` answer. */
-async function me(app: ReturnType<typeof makeApp>, tenantId: Address = TENANT): Promise<Json> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
+/** The `GET /world-id/me` answer to a session of `wallet`. */
+async function me(app: ReturnType<typeof makeApp>, wallet: Address = TENANT): Promise<Json> {
+  const { token } = await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET);
   const res = await app.request("/world-id/me", { headers: { authorization: `Bearer ${token}` } });
   expect(res.status).toBe(200);
   return res.json();
@@ -203,9 +214,13 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
       const app = makeApp(w, only("sandbox"));
       let i = 0;
       for (const credential of ACCEPTED_CREDENTIALS) {
-        const tenantId = getAddress(`0x${(0xb0 + i).toString(16).padStart(40, "0")}`);
-        verified(credential, { tenantId, nullifier: String(2001 + i), environment: "staging" });
-        const answer = await me(app, tenantId);
+        const wallet = getAddress(`0x${(0xb0 + i).toString(16).padStart(40, "0")}`);
+        verified(credential, {
+          tenantId: await signIn(wallet),
+          nullifier: String(2001 + i),
+          environment: "staging",
+        });
+        const answer = await me(app, wallet);
         expect(answer, credential).toMatchObject({ verified: true, credential, realHuman: true });
         i += 1;
       }
@@ -213,7 +228,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
     });
 
     test("a waiver answers realHuman: false, still verified: true with credential waiver", async () => {
-      waived();
+      await waived();
       for (const environment of ENVIRONMENTS)
         expect(await me(makeApp(world(), only(environment))), environment).toMatchObject({
           verified: true,
@@ -240,7 +255,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
       // A real credential recorded under staging, under a World configured for production now.
       const stagingTenant = getAddress("0x00000000000000000000000000000000000000c1");
       verified("proof_of_human", {
-        tenantId: stagingTenant,
+        tenantId: await signIn(stagingTenant),
         nullifier: "3001",
         environment: "staging",
       });
@@ -255,7 +270,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 
     test("an account Novi Corpus admits without World ID, its entry active, answers verified and realHuman: true with credential novi_exception", async () => {
       for (const environment of ENVIRONMENTS) {
-        admitted(ADMITTED[environment], environment);
+        await admitted(ADMITTED[environment], environment);
         const answer = await me(makeApp(world(), only(environment)), ADMITTED[environment]);
         expect(answer, environment).toMatchObject({
           verified: true,
@@ -268,7 +283,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 
     test("once its entry is removed, the same account answers verified: false and realHuman: false", async () => {
       for (const environment of ENVIRONMENTS) {
-        admitted(ADMITTED[environment], environment);
+        await admitted(ADMITTED[environment], environment);
         const app = makeApp(world(), only(environment));
         expect((await me(app, ADMITTED[environment])).realHuman, environment).toBe(true);
 
@@ -319,7 +334,7 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
     const NO_ROW = getAddress("0x00000000000000000000000000000000000000d1");
     const WAIVED = getAddress("0x00000000000000000000000000000000000000d2");
     verified("proof_of_human");
-    waived(WAIVED);
+    await waived(WAIVED);
 
     const arrangements: Doors[] = [
       { legalBodyOrders: "sandbox" },
@@ -328,11 +343,11 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
       { customerCompanies: "production" },
       { legalBodyOrders: "production", customerCompanies: "production" },
     ];
-    for (const tenantId of [TENANT, NO_ROW, WAIVED]) {
-      const before = await me(makeApp(w), tenantId);
+    for (const wallet of [TENANT, NO_ROW, WAIVED]) {
+      const before = await me(makeApp(w), wallet);
       for (const doors of arrangements) {
-        const after = await me(makeApp(w, doors), tenantId);
-        const label = `${tenantId} ${JSON.stringify(doors)}`;
+        const after = await me(makeApp(w, doors), wallet);
+        const label = `${wallet} ${JSON.stringify(doors)}`;
         expect(typeof after.realHuman, label).toBe("boolean");
         expect(typeof after.identity?.state, label).toBe("string");
         expect(after.review, label).toEqual({ state: "none" });

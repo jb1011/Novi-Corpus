@@ -8,9 +8,9 @@
  *    anywhere else in `src`, only in a comment. So are the other ways to read a caller (the other
  *    headers that say an address, the socket's own address, Hono's reader of it) and the header
  *    the website signs, `x-novi-caller`.
- *  - Founding applications, the public lookups' allowance, a notice door and the statement read
- *    record: two signed visitors behind one website server are two callers, and one signed visitor
- *    is one caller whichever website server its requests come through.
+ *  - New accounts, the founder doors, founding applications, the public lookups' allowance, a notice
+ *    door and the statement read record: two signed visitors behind one website server are two callers, and one
+ *    signed visitor is one caller whichever website server its requests come through.
  *  - The lines: `website_caller_configured` at start, `website_caller_seen` the first time a header
  *    is believed, `website_caller_refused` at most once a minute for each reason. No line holds an
  *    address or a header's value.
@@ -18,15 +18,19 @@
  * Every signature is made here with `node:crypto` from the shared test secret, at the shared test
  * time, as the website makes them. Every address is a documentation address (RFC 5737).
  */
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildApiApp } from "../../src/api/app";
 import { callerAddressReader } from "../../src/api/callerAddress";
 import { TokenBucket } from "../../src/api/routes/agentBook";
 import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { websiteCallerAddress } from "../../src/api/websiteCaller";
+import { NEW_ACCOUNT_BURST, newAccountLimiter } from "../../src/auth/accountLimiter";
+import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { loadConfig } from "../../src/config/env";
 import { toSecret } from "../../src/formation/pii";
 import { foundingLimiter } from "../../src/founding/config";
@@ -36,6 +40,8 @@ import {
   callerDayHash,
   utcDay,
 } from "../../src/persistence/statementReadRepository";
+import { sessionDepsOf } from "../helpers/accounts";
+import { type FounderHarness, founderHarness, newKey, passkeyFor } from "../helpers/founderFakes";
 import {
   CLOCK_MS,
   FakeStatementChain,
@@ -535,6 +541,165 @@ describe("founding applications", () => {
       expect(await apply(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
     expect(await apply(app, through(WEBSITE_1, VISITOR_B))).toBe(429);
     expect(await apply(app, through(WEBSITE_2, VISITOR_B))).toBe(200);
+  });
+});
+
+// ── new accounts ───────────────────────────────────────────────────────────────────────────
+
+/** The API with its sign-in, over an empty database, and the limiter of the deployment. */
+function signInApp(callerAddress?: ReturnType<typeof signedReader>) {
+  const db = openDatabase(":memory:");
+  migrate(db);
+  return buildApiApp({
+    webOrigin: "https://www.example.test",
+    nonceStore: new SqliteNonceStore(db),
+    siweDomain: "www.example.test",
+    chainId: 5042002,
+    jwtSecret: "s",
+    jwtTtlSec: 3600,
+    ...sessionDepsOf(db),
+    newAccountLimiter: newAccountLimiter(),
+    ...(callerAddress === undefined ? {} : { callerAddress }),
+  } as never);
+}
+
+/** The first sign-in of a fresh wallet: a new account, one of its caller's allowance. */
+async function openAccount(app: ReturnType<typeof signInApp>, headers: Record<string, string>) {
+  const key = privateKeyToAccount(generatePrivateKey());
+  const { nonce } = (await (await app.request("/auth/nonce")).json()) as { nonce: string };
+  const message = createSiweMessage({
+    address: key.address,
+    chainId: 5042002,
+    domain: "www.example.test",
+    nonce,
+    uri: "https://www.example.test",
+    version: "1",
+  });
+  const res = await app.request("/auth/verify", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ message, signature: await key.signMessage({ message }) }),
+  });
+  return res.status;
+}
+
+describe("new accounts", () => {
+  test("two signed visitors behind one website server draw from two allowances", async () => {
+    const app = signInApp(signedReader());
+    for (let i = 0; i < NEW_ACCOUNT_BURST; i += 1)
+      expect(await openAccount(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await openAccount(app, through(WEBSITE_1, VISITOR_A))).toBe(429);
+    expect(await openAccount(app, through(WEBSITE_1, VISITOR_B))).toBe(200);
+  });
+
+  test("one signed visitor through two website servers draws from one", async () => {
+    const app = signInApp(signedReader());
+    for (let i = 0; i < NEW_ACCOUNT_BURST; i += 1)
+      expect(await openAccount(app, through(i % 2 === 0 ? WEBSITE_1 : WEBSITE_2, VISITOR_A))).toBe(
+        200,
+      );
+    expect(await openAccount(app, through(WEBSITE_2, VISITOR_A))).toBe(429);
+  });
+
+  test("an app built without a reader believes no header: both visitors are the website server", async () => {
+    const app = signInApp();
+    for (let i = 0; i < NEW_ACCOUNT_BURST; i += 1)
+      expect(await openAccount(app, through(WEBSITE_1, VISITOR_A))).toBe(200);
+    expect(await openAccount(app, through(WEBSITE_1, VISITOR_B))).toBe(429);
+    expect(await openAccount(app, through(WEBSITE_2, VISITOR_B))).toBe(200);
+  });
+});
+
+// ── the founder doors ──────────────────────────────────────────────────────────────────────
+
+type Headers = Record<string, string>;
+
+/** Each allowance a founder's sign-up and sign-in keep per caller: how many times one caller may ask
+ *  at once, and a request that asks, with its status while some is left. */
+const FOUNDER_ALLOWANCES: {
+  name: string;
+  burst: number;
+  status: number;
+  asking: (h: FounderHarness) => Promise<(from: Headers) => Promise<{ status: number }>>;
+}[] = [
+  {
+    name: "a challenge",
+    burst: 10,
+    status: 200,
+    asking: async (h) => (from) => h.askChallenge(undefined, from),
+  },
+  {
+    name: "a passkey nobody posted before",
+    burst: NEW_ACCOUNT_BURST,
+    status: 400,
+    asking: async (h) => (from) =>
+      h.register(passkeyFor("not one we gave"), undefined, { ip: from }),
+  },
+  {
+    name: "the same passkey again",
+    burst: 10,
+    status: 503,
+    asking: async (h) => {
+      const passkey = passkeyFor(await h.challenge());
+      h.turnkey.down();
+      await h.register(passkey);
+      return (from) => h.register(passkey, undefined, { ip: from });
+    },
+  },
+  {
+    name: "a first sign-in",
+    burst: NEW_ACCOUNT_BURST,
+    status: 200,
+    asking: async (h) => (from) => h.signIn(newKey(), { ip: from }),
+  },
+  {
+    name: "a sign-in that names an organization",
+    burst: 10,
+    status: 403,
+    asking: async (h) => {
+      const key = newKey();
+      await h.signIn(key);
+      return (from) => h.signIn(key, { ip: from, subOrganizationId: randomUUID() });
+    },
+  },
+];
+
+describe.each(FOUNDER_ALLOWANCES)("a founder's sign-up and sign-in: $name", (allowance) => {
+  const { burst, status, asking } = allowance;
+  let h: FounderHarness;
+  afterEach(() => h.close());
+  const opened = (callerAddress?: ReturnType<typeof signedReader>) => {
+    h = founderHarness({
+      invitationRequired: false,
+      newAccountLimiter: newAccountLimiter(),
+      ...(callerAddress === undefined ? {} : { callerAddress }),
+    });
+    return asking(h);
+  };
+
+  test("two signed visitors behind one website server draw from two allowances", async () => {
+    const ask = await opened(signedReader());
+    for (let i = 0; i < burst; i += 1)
+      expect((await ask(through(WEBSITE_1, VISITOR_A))).status).toBe(status);
+    expect((await ask(through(WEBSITE_1, VISITOR_A))).status).toBe(429);
+    expect((await ask(through(WEBSITE_1, VISITOR_B))).status).toBe(status);
+  });
+
+  test("one signed visitor through two website servers draws from one", async () => {
+    const ask = await opened(signedReader());
+    for (let i = 0; i < burst; i += 1) {
+      const from = through(i % 2 === 0 ? WEBSITE_1 : WEBSITE_2, VISITOR_A);
+      expect((await ask(from)).status).toBe(status);
+    }
+    expect((await ask(through(WEBSITE_2, VISITOR_A))).status).toBe(429);
+  });
+
+  test("an app built without a reader believes no header: both visitors are the website server", async () => {
+    const ask = await opened();
+    for (let i = 0; i < burst; i += 1)
+      expect((await ask(through(WEBSITE_1, VISITOR_A))).status).toBe(status);
+    expect((await ask(through(WEBSITE_1, VISITOR_B))).status).toBe(429);
+    expect((await ask(through(WEBSITE_2, VISITOR_B))).status).toBe(status);
   });
 });
 

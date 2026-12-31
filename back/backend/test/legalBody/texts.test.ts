@@ -21,6 +21,7 @@ import {
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_1,
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2,
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
+  DECLARATION_OF_AUTHORITY_2026_12_DRAFT_4,
   STATEMENT_OF_AUTHORITY,
   STATEMENT_OF_AUTHORITY_VERSIONS,
   type StatementFields,
@@ -47,6 +48,7 @@ const TEMPLATE_SHA256_BY_VERSION: Readonly<Record<string, string>> = {
   "2026-11-draft-1": "ac384bae187ac5a347e361617a1c2f5933bea85ee4d611031d50ed294559ce48",
   "2026-11-draft-2": "a142a540072ea12fd1fb12e71d9047bc487f39f6f904a465d296b4d3b0dc69f3",
   "2026-11-draft-3": "293d2fc534a3fc3e72f201e5b39b58183cbf2861fbbc4de0366ee8be79b4b033",
+  "2026-12-draft-4": "f3cb2aea36a22c9350c80d04d8a986abc122576e6fd5054dc79859a411e5f709",
 };
 
 /**
@@ -125,7 +127,7 @@ test("each version's template is pinned by its sha256, and no version leaves the
   );
   // The served version is one of the listed versions; which one a deployment serves is not this list's order.
   expect(STATEMENT_OF_AUTHORITY_VERSIONS).toContain(STATEMENT_OF_AUTHORITY);
-  expect(STATEMENT_OF_AUTHORITY_VERSIONS.at(-1)).toBe(DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3);
+  expect(STATEMENT_OF_AUTHORITY_VERSIONS.at(-1)).toBe(DECLARATION_OF_AUTHORITY_2026_12_DRAFT_4);
 });
 
 test("the declaration of authority renders its one sentence, each field between quotes", () => {
@@ -189,6 +191,27 @@ test("declaration draft 3 is draft 2 with one more power of the Guardian Wallet:
   );
   expect(buildStatementMessage(FIELDS, text, 1_800_000_000n).wordingVersion).toBe(
     "2026-11-draft-3",
+  );
+});
+
+test("declaration draft 4 is a draft under the same id, with the five fields of draft 3", () => {
+  const text = DECLARATION_OF_AUTHORITY_2026_12_DRAFT_4;
+  expect(text.id).toBe("statement-of-authority");
+  expect(text.version).toBe("2026-12-draft-4");
+  expect(text.status).toBe("draft");
+  expect(Buffer.byteLength(text.template, "utf8")).toBe(1985);
+  const fields = (template: string) =>
+    [...new Set([...template.matchAll(/\{([A-Za-z][A-Za-z0-9]*)\}/g)].map((m) => m[1]))].sort();
+  expect(fields(text.template)).toEqual([
+    "companyName",
+    "declarantName",
+    "declarantTitle",
+    "filingNumber",
+    "guardian",
+  ]);
+  expect(fields(text.template)).toEqual(fields(DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3.template));
+  expect(buildStatementMessage(FIELDS, text, 1_800_000_000n).wordingVersion).toBe(
+    "2026-12-draft-4",
   );
 });
 

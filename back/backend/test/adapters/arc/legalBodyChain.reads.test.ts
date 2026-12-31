@@ -134,6 +134,8 @@ function chainOver(node: FakeRpcNode, deps: Partial<LegalBodyChainDeps> = {}): L
     identityRegistry: REGISTRY,
     // The factory's kind as the start checks prove it; these tests read no body's code.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it.
+    startVersion: 1n,
     ...deps,
   });
 }
@@ -253,7 +255,7 @@ describe("block pinning", () => {
     ownerOf: returns("registry", "ownerOf", OWNER),
     linkDigest: returns("factory", "linkDigest", DIGEST),
     predictLegalBody: returns("factory", "predictLegalBody", BODY),
-    identityOwnerAtCreation: returns("factory", "identityOwnerAtCreation", OWNER),
+    identityOwnerOf: returns("factory", "identityOwnerOf", OWNER),
     linkedLegalBody: returns("factory", "linkedLegalBody", BODY),
     encodePointer: returns("factory", "encodePointer", POINTER),
   };
@@ -272,9 +274,9 @@ describe("block pinning", () => {
     await expect(chain.linkDigest(LINK, BLOCK)).resolves.toBe(DIGEST);
     await expect(chain.predictLegalBody(DIGEST, BLOCK)).resolves.toBe(BODY);
     await expect(chain.bodyCreator(BODY, BLOCK)).resolves.toBe(OWNER);
-    await expect(
-      chain.createdState({ bodyAddress: BODY, identityOwner: OWNER, blockNumber: BLOCK }),
-    ).resolves.toBe("created");
+    await expect(chain.createdState({ bodyAddress: BODY, blockNumber: BLOCK })).resolves.toBe(
+      "created",
+    );
 
     expect(trace(node)).toEqual([
       `getCode(${BODY})@${BLOCK_ON_WIRE}`,
@@ -282,8 +284,8 @@ describe("block pinning", () => {
       `registry.ownerOf@${BLOCK_ON_WIRE}`,
       `factory.linkDigest@${BLOCK_ON_WIRE}`,
       `factory.predictLegalBody@${BLOCK_ON_WIRE}`,
-      `factory.identityOwnerAtCreation@${BLOCK_ON_WIRE}`,
-      `factory.identityOwnerAtCreation@${BLOCK_ON_WIRE}`,
+      `factory.identityOwnerOf@${BLOCK_ON_WIRE}`,
+      `factory.identityOwnerOf@${BLOCK_ON_WIRE}`,
     ]);
     // The digest is asked for the link's five fields, in the contract's order.
     const digestCall = node.requests.find(
@@ -307,7 +309,7 @@ describe("block pinning", () => {
     await chain.linkDigest(LINK);
     await chain.predictLegalBody(DIGEST);
     await chain.bodyCreator(BODY);
-    await chain.createdState({ bodyAddress: BODY, identityOwner: OWNER });
+    await chain.createdState({ bodyAddress: BODY });
     await expect(chain.linkedLegalBody(42n)).resolves.toBe(BODY);
     await expect(chain.encodePointer(BODY)).resolves.toBe(POINTER);
 
@@ -316,8 +318,8 @@ describe("block pinning", () => {
       "registry.ownerOf@latest",
       "factory.linkDigest@latest",
       "factory.predictLegalBody@latest",
-      "factory.identityOwnerAtCreation@latest",
-      "factory.identityOwnerAtCreation@latest",
+      "factory.identityOwnerOf@latest",
+      "factory.identityOwnerOf@latest",
       "factory.linkedLegalBody@latest",
       "factory.encodePointer@latest",
     ]);
@@ -327,12 +329,12 @@ describe("block pinning", () => {
 describe("the zero address is no answer", () => {
   test("bodyCreator maps the zero address to undefined, and returns any other creator", async () => {
     const none = nodeAnswering({
-      identityOwnerAtCreation: returns("factory", "identityOwnerAtCreation", zeroAddress),
+      identityOwnerOf: returns("factory", "identityOwnerOf", zeroAddress),
     });
     await expect(chainOver(none).bodyCreator(BODY)).resolves.toBeUndefined();
 
     const some = nodeAnswering({
-      identityOwnerAtCreation: returns("factory", "identityOwnerAtCreation", OWNER),
+      identityOwnerOf: returns("factory", "identityOwnerOf", OWNER),
     });
     await expect(chainOver(some).bodyCreator(BODY)).resolves.toBe(OWNER);
   });
@@ -350,27 +352,138 @@ describe("the zero address is no answer", () => {
 
 describe("createdState", () => {
   test.each([
-    { state: "absent", recorded: "no creator", creator: zeroAddress },
-    { state: "created", recorded: "the identity owner", creator: OWNER },
-    { state: "foreign", recorded: "another owner", creator: OTHER_OWNER },
+    { state: "absent", recorded: "no owner", creator: zeroAddress },
+    { state: "created", recorded: "the owner the order was linked by", creator: OWNER },
+    { state: "created", recorded: "another owner", creator: OTHER_OWNER },
   ])(
-    "$state when the factory recorded $recorded, from one recorded read",
+    "$state when the factory records $recorded for the body, from one recorded read, with no owner compared",
     async ({ state, creator }) => {
       const node = nodeAnswering({
-        identityOwnerAtCreation: returns("factory", "identityOwnerAtCreation", creator),
+        identityOwnerOf: returns("factory", "identityOwnerOf", creator),
       });
       await expect(
-        chainOver(node).createdState({
-          bodyAddress: BODY,
-          identityOwner: OWNER,
-          blockNumber: BLOCK,
-        }),
+        chainOver(node).createdState({ bodyAddress: BODY, blockNumber: BLOCK }),
       ).resolves.toBe(state);
 
-      expect(trace(node)).toEqual([`factory.identityOwnerAtCreation@${BLOCK_ON_WIRE}`]);
+      expect(trace(node)).toEqual([`factory.identityOwnerOf@${BLOCK_ON_WIRE}`]);
       expect(viewOf(node.requests[0]!.params).args).toEqual([BODY]);
     },
   );
+});
+
+describe("startVersion", () => {
+  const CODE = "0x00000000000000000000000000000000000C0dE2" as Address;
+  const INFO = {
+    implementation: CODE,
+    publishedAt: 1_899_000_000n,
+    withdrawn: false,
+    codehash: `0x${"c0".repeat(32)}` as Hex,
+  };
+  /** versionCount() is answered too, so a read of it shows in the trace instead of failing. */
+  const views = (info = INFO) => ({
+    versionInfo: returns("factory", "versionInfo", info),
+    versionCount: returns("factory", "versionCount", 9n),
+  });
+
+  test("startVersion() asks versionInfo for the configured number, at the block given, and never versionCount", async () => {
+    const node = nodeAnswering(views());
+    await expect(chainOver(node, { startVersion: 2n }).startVersion(BLOCK)).resolves.toEqual({
+      version: 2n,
+      implementation: CODE,
+      publishedAt: INFO.publishedAt,
+      withdrawn: false,
+    });
+    expect(trace(node)).toEqual([`factory.versionInfo@${BLOCK_ON_WIRE}`]);
+    expect(viewOf(node.requests[0]!.params).args).toEqual([2n]);
+  });
+
+  test("startVersion() with no block number reads the latest block, and answers a withdrawn version as withdrawn", async () => {
+    const node = nodeAnswering(views({ ...INFO, withdrawn: true }));
+    await expect(chainOver(node, { startVersion: 7n }).startVersion()).resolves.toEqual({
+      version: 7n,
+      implementation: CODE,
+      publishedAt: INFO.publishedAt,
+      withdrawn: true,
+    });
+    expect(trace(node)).toEqual(["factory.versionInfo@latest"]);
+    expect(viewOf(node.requests[0]!.params).args).toEqual([7n]);
+  });
+
+  test("a versionInfo the node does not answer throws", async () => {
+    const node = nodeAnswering({ versionInfo: { hang: true } });
+    const err = await failureOf(chainOver(node).startVersion());
+    expect(causeChain(err)).toContain("TimeoutError");
+  });
+});
+
+describe("adoptionDigest", () => {
+  const ADOPTED = {
+    statement: "Words of adoption, written for a test.",
+    agentKey: "0x00000000000000000000000000000000000000A1" as Address,
+    version: 2n,
+    implementation: "0x00000000000000000000000000000000000C0dE2" as Address,
+    issuedAt: 1_899_990_000n,
+  };
+
+  test("adoptionDigest asks the factory with the link as one tuple and the five other values in the contract's order, at the block given, and answers its digest", async () => {
+    const node = nodeAnswering({ adoptionDigest: returns("factory", "adoptionDigest", DIGEST) });
+    await expect(chainOver(node).adoptionDigest(LINK, ADOPTED, BLOCK)).resolves.toBe(DIGEST);
+    expect(trace(node)).toEqual([`factory.adoptionDigest@${BLOCK_ON_WIRE}`]);
+    expect(viewOf(node.requests[0]!.params).args).toEqual([
+      LINK,
+      ADOPTED.statement,
+      ADOPTED.agentKey,
+      ADOPTED.version,
+      ADOPTED.implementation,
+      ADOPTED.issuedAt,
+    ]);
+  });
+
+  test("adoptionDigest with no block number reads the latest block, and a read that fails throws", async () => {
+    const node = nodeAnswering({ adoptionDigest: returns("factory", "adoptionDigest", DIGEST) });
+    await chainOver(node).adoptionDigest(LINK, ADOPTED);
+    expect(trace(node)).toEqual(["factory.adoptionDigest@latest"]);
+
+    const hung = nodeAnswering({ adoptionDigest: { hang: true } });
+    const err = await failureOf(chainOver(hung).adoptionDigest(LINK, ADOPTED));
+    expect(causeChain(err)).toContain("TimeoutError");
+  });
+});
+
+describe("the create on the wire", () => {
+  test("the relayed create the node is asked to estimate is the factory's createLegalBody with three arguments, read back with the generated ABI field by field, then the factory's 20 bytes", async () => {
+    const adoption = {
+      statement: "Words of adoption, written for a test.",
+      agentKey: "0x00000000000000000000000000000000000000A1" as Address,
+      version: 1n,
+      issuedAt: 1_899_990_000n,
+      signature: `0x${"6b".repeat(65)}` as Hex,
+    };
+    const signature = `0x${"5a".repeat(65)}` as Hex;
+    const node = fakeRpcNode({ preflight: { result: "0x493e0" } });
+    await chainOver(node).estimateCreate(LINK, signature, adoption);
+
+    const estimate = node.requests.find((r) => r.method === "eth_estimateGas");
+    if (!estimate) throw new Error("the node was not asked to estimate the create");
+    const { to, data } = estimate.params[0] as { to: Address; data: Hex };
+    expect(isAddressEqual(to, CONTROLLER)).toBe(true);
+    // The relay encoding: the factory's call data, then the factory's address.
+    expect(data.slice(-40)).toBe(FACTORY.slice(2).toLowerCase());
+    const decoded = decodeFunctionData({
+      abi: legalBodyFactoryAbi,
+      data: data.slice(0, -40) as Hex,
+    });
+    if (decoded.functionName !== "createLegalBody") throw new Error(decoded.functionName);
+    expect(decoded.args).toHaveLength(3);
+    const [link, linkSignature, adopted] = decoded.args;
+    expect(link).toEqual(LINK);
+    expect(linkSignature).toBe(signature);
+    expect(adopted.statement).toBe(adoption.statement);
+    expect(adopted.agentKey).toBe(adoption.agentKey);
+    expect(adopted.version).toBe(adoption.version);
+    expect(adopted.issuedAt).toBe(adoption.issuedAt);
+    expect(adopted.signature).toBe(adoption.signature);
+  });
 });
 
 describe("executorNonce", () => {

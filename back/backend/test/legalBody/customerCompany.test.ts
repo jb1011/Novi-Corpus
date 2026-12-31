@@ -45,8 +45,11 @@ import {
   SqliteCompanyRepository,
 } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteGuardianAccountRepository } from "../../src/persistence/guardianAccountRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
+import { SqliteRecoveryKitRepository } from "../../src/persistence/recoveryKitRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { acct, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -68,6 +71,7 @@ import {
   sandboxCustomerCompanyDeps,
   worldFor as worldOf,
 } from "../helpers/customerCompanyFixtures";
+import { KIT_CHAIN, kit } from "../helpers/founderKits";
 
 /**
  * The two doors as their routes run them, through the door checks, which answer clear on the
@@ -327,6 +331,39 @@ test("the exact values: the provider, the placeholder, the sandbox declarant and
   expect(CUSTOMER_COMPANY_PLACEHOLDER).toBe("not applicable: an existing company");
   expect(SYNTHETIC_DECLARANT).toEqual({ name: "Novi Sandbox Declarant", title: "Manager" });
   expect(CUSTOMER_COMPANIES_PER_TENANT_PER_DAY).toBe(5);
+});
+
+test("a founder who has a guardian account planned declares a company as ever: it has none, and theirs stays free", async () => {
+  const accountId = seedLegacyAccount(db, owner.address);
+  const { hash, addresses } = kit(0);
+  const kept = new SqliteRecoveryKitRepository(db).keep({
+    accountId,
+    addressesHash: hash,
+    addresses,
+    at: nowMs,
+  });
+  const accounts = new SqliteGuardianAccountRepository(db);
+  const planned = accounts.plan({
+    accountId,
+    companyId: null,
+    chainId: KIT_CHAIN,
+    address: OTHER_FACTORY,
+    owner: owner.address,
+    ownerKind: "sign_in_wallet",
+    kitId: kept.kitId,
+    kitIndex: 0,
+    kitAddress: addresses[0] as Address,
+    saltNonce: "1",
+    plannedAt: nowMs,
+  });
+  const { created, companyId } = await createCustomerCompany(
+    deps(),
+    owner.address,
+    await signed(TYPED),
+  );
+  expect(created).toBe(true);
+  expect(accounts.inUseOf(companyId)).toBeUndefined();
+  expect(accounts.list(accountId)).toEqual([planned]);
 });
 
 describe("on a production deployment, with the wording approved", () => {
@@ -1071,7 +1108,7 @@ test("the sixth creation in 24 hours is refused, abandoned ones included; a day 
     const body = await signed({ ...TYPED, filingNumber: `TEST-000${i}` });
     ids.push((await createCustomerCompany(d, owner.address, body)).companyId);
   }
-  for (const id of ids.slice(0, 3)) abandonCustomerCompany(d, owner.address, id);
+  for (const id of ids.slice(0, 3)) abandonCustomerCompany(d, acct(owner.address), id);
   expect(companies.countCustomerOpenByTenant(owner.address, APPROVED.version)).toBe(2);
 
   const sixth = await signed({ ...TYPED, filingNumber: "TEST-0006" });
@@ -1109,7 +1146,7 @@ describe("abandoning a customer company", () => {
       code: "guardian_company_cap",
     });
 
-    abandonCustomerCompany(d, owner.address, companyId);
+    abandonCustomerCompany(d, acct(owner.address), companyId);
 
     expect(companies.find(companyId)?.status).toBe("abandoned");
     expect(declarations.find(companyId)).toMatchObject({
@@ -1133,7 +1170,7 @@ describe("abandoning a customer company", () => {
   test("a company that landed ready is abandoned the same way", async () => {
     const d = deps({ paymentRequired: false });
     const { companyId } = await createCustomerCompany(d, owner.address, await signed(TYPED));
-    abandonCustomerCompany(d, owner.address, companyId);
+    abandonCustomerCompany(d, acct(owner.address), companyId);
     expect(companies.find(companyId)?.status).toBe("abandoned");
     expect(declarations.find(companyId)?.piiErasedAt).toBe(Number(nowSeconds()));
   });
@@ -1151,7 +1188,7 @@ describe("abandoning a customer company", () => {
 
     for (const companyId of [checked, paid, bound]) {
       expect(
-        refusalOfCall(() => abandonCustomerCompany(d, owner.address, companyId)),
+        refusalOfCall(() => abandonCustomerCompany(d, acct(owner.address), companyId)),
       ).toMatchObject({ code: "conflict", status: 409 });
       // Nothing moved, and nothing was erased.
       expect(companies.find(companyId)?.status).toBe("draft");
@@ -1167,7 +1204,9 @@ describe("abandoning a customer company", () => {
     const declared = declarations.find(companyId);
     const d = deps({ hasOpenLegalBody: () => true, hasOpenLegalBodyHere: () => false });
 
-    expect(refusalOfCall(() => abandonCustomerCompany(d, owner.address, companyId))).toMatchObject({
+    expect(
+      refusalOfCall(() => abandonCustomerCompany(d, acct(owner.address), companyId)),
+    ).toMatchObject({
       code: "conflict",
       status: 409,
     });
@@ -1188,7 +1227,7 @@ describe("abandoning a customer company", () => {
       hasOpenLegalBodyHere: () => false,
     });
     expect(
-      refusalOfCall(() => abandonCustomerCompany(onSandbox, owner.address, production)),
+      refusalOfCall(() => abandonCustomerCompany(onSandbox, acct(owner.address), production)),
     ).toMatchObject({
       code: "conflict",
       status: 409,
@@ -1205,7 +1244,7 @@ describe("abandoning a customer company", () => {
       )
     ).companyId;
     const onProduction = deps({ hasOpenLegalBody: () => true, hasOpenLegalBodyHere: () => false });
-    expect(() => abandonCustomerCompany(onProduction, owner.address, sandbox)).not.toThrow();
+    expect(() => abandonCustomerCompany(onProduction, acct(owner.address), sandbox)).not.toThrow();
     expect(companies.find(sandbox)?.status).toBe("abandoned");
   });
 
@@ -1215,9 +1254,11 @@ describe("abandoning a customer company", () => {
       await createCustomerCompany(deps(), second.address, await signed(TYPED, { signer: second }))
     ).companyId;
     const unknown = refusalOfCall(() =>
-      abandonCustomerCompany(deps(), owner.address, "00000000-0000-4000-8000-000000000000"),
+      abandonCustomerCompany(deps(), acct(owner.address), "00000000-0000-4000-8000-000000000000"),
     );
-    const notYours = refusalOfCall(() => abandonCustomerCompany(deps(), owner.address, theirs));
+    const notYours = refusalOfCall(() =>
+      abandonCustomerCompany(deps(), acct(owner.address), theirs),
+    );
     expect(unknown).toMatchObject({ code: "not_found", status: 404 });
     expect(notYours).toEqual(unknown);
     expect(companies.find(theirs)?.status).toBe("draft");
@@ -1225,13 +1266,13 @@ describe("abandoning a customer company", () => {
 
   test("an abandoned company, and the tenant's own formation company, are a conflict", async () => {
     const { companyId } = await createCustomerCompany(deps(), owner.address, await signed(TYPED));
-    abandonCustomerCompany(deps(), owner.address, companyId);
+    abandonCustomerCompany(deps(), acct(owner.address), companyId);
     expect(
-      refusalOfCall(() => abandonCustomerCompany(deps(), owner.address, companyId)),
+      refusalOfCall(() => abandonCustomerCompany(deps(), acct(owner.address), companyId)),
     ).toMatchObject({ code: "conflict", status: 409 });
     const formation = companyRow({ provider: FORMATION_PROVIDER });
     expect(
-      refusalOfCall(() => abandonCustomerCompany(deps(), owner.address, formation)),
+      refusalOfCall(() => abandonCustomerCompany(deps(), acct(owner.address), formation)),
     ).toMatchObject({ code: "conflict", status: 409 });
     expect(companies.find(formation)?.status).toBe("draft");
   });
@@ -1239,7 +1280,7 @@ describe("abandoning a customer company", () => {
   test("the status and the erasure are one transaction: a declaration that cannot be erased leaves the company as it was", () => {
     // A customer company with no declaration cannot arise from the create; written by hand here.
     const orphan = companyRow({});
-    expect(() => abandonCustomerCompany(deps(), owner.address, orphan)).toThrow();
+    expect(() => abandonCustomerCompany(deps(), acct(owner.address), orphan)).toThrow();
     expect(companies.find(orphan)?.status).toBe("draft");
   });
 });

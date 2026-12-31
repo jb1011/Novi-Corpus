@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type Address, type Hex, hexToString } from "viem";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { callerOfKey } from "../accounts/caller";
 import { toJobView } from "../api/jobViews";
 import { assertGuardianAllowed, assertRealHuman } from "../api/routes/worldId";
 import {
@@ -29,7 +30,7 @@ import {
 } from "../formation/company";
 import { PURPOSE_MAX_LENGTH } from "../formation/intake";
 import { describeIndustryLabels } from "../formation/naicsLabels";
-import { FORMATION_PRODUCT, guardianOf, paymentView } from "../formation/payment";
+import { FORMATION_PRODUCT, paymentView } from "../formation/payment";
 import { deriveFormationStatus, hasLivePayment } from "../formation/status";
 import { type DecodedKey, decodeHederaKey } from "../hedera/keyDecode";
 import { mirrorTxId } from "../hedera/mirror";
@@ -552,7 +553,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
 
   server.registerTool(
     "whoami",
-    { title: "Who am I", description: "Return the authenticated tenant address." },
+    { title: "Who am I", description: "Return the authenticated account's id." },
     async () => ({ content: [{ type: "text", text: tenantId }] }),
   );
 
@@ -1298,7 +1299,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
               transaction: (fn) => deps.repo.transaction(fn),
               fullProductAvailable: deps.fullProductAvailable,
             },
-            tenantId,
+            callerOfKey(scope),
             {
               partyId,
               names,
@@ -1379,7 +1380,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           content: [
             {
               type: "text",
-              text: JSON.stringify(paymentView(row, guardianOf(company), payment, now)),
+              text: JSON.stringify(paymentView(row, payment, now)),
             },
           ],
         };
@@ -1393,7 +1394,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
       {
         title: "Submit company payment",
         description:
-          "Submit the guardian's signature over the quote from get_company_payment, so we can put the transfer on-chain and the company becomes fileable. `signature` is what their wallet returned for `quote.typedData`; `from` is the guardian's address, which must be the wallet this company is owned by. Nothing else is accepted from you: the amount, the payee, the nonce and the expiry all come from the stored quote, so this call cannot change what is paid or to whom. Answers `settled` when the receipt confirmed, or `pending` when the transaction is in flight — in which case poll get_company_payment rather than signing again.",
+          "Submit the guardian's signature over the quote from get_company_payment, so we can put the transfer on-chain and the company becomes fileable. `signature` is what their wallet returned for `quote.typedData`; `from` is the wallet the quote names (`quote.typedData.message.from`), and this call must be made with a key of that wallet. Nothing else is accepted from you: the amount, the payee, the nonce and the expiry all come from the stored quote, so this call cannot change what is paid or to whom. Answers `settled` when the receipt confirmed, or `pending` when the transaction is in flight — in which case poll get_company_payment rather than signing again.",
         inputSchema: { companyId: z.string(), signature: z.string(), from: z.string() },
       },
       async ({ companyId, signature, from }) => {
@@ -1406,7 +1407,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         let result: Awaited<ReturnType<typeof settleFormationPayment>>;
         try {
           result = await withKeyedLock(`payment:${company.companyId}`, () =>
-            settleFormationPayment(runner, company, {
+            settleFormationPayment(runner, company, callerOfKey(scope), {
               signature: signature as `0x${string}`,
               from: from as `0x${string}`,
             }),
@@ -1451,7 +1452,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         let result: ReturnType<typeof requoteFormationPayment>;
         try {
           result = await withKeyedLock(`payment:${company.companyId}`, async () =>
-            requoteFormationPayment(runner, company),
+            requoteFormationPayment(runner, company, callerOfKey(scope)),
           );
         } catch (err) {
           // The total cap (`formation_cap_reached`), or where the Guardian lives (the residence
@@ -1594,7 +1595,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
       "onboard_agent",
       {
         title: "Onboard agent",
-        description: `Create an agent legal body. spec must match schema://agent-spec; the guardian is set automatically to your tenant and the manager is set automatically to the platform manager account — you don't need to know or supply either. passkeyId references a previously stored guardian passkey (POST /passkey). custody optionally picks the operator key custody: 'circle' (Novi-managed smart account, gasless) or 'turnkey' (guardian-passkey-rooted key vault) — omitted uses the platform default ${custodyCapabilityNote(deps)} companyId attaches this agent to a company you already own and is REQUIRED wherever formation is: attaching is free, and a company is created at its own door (create_company, after create_formation_party) — see list_companies for the ones you have. partyId is NOT accepted here and never will be; passing one is refused, not ignored. Never put personal data in spec. ${formationCapabilityNote(deps)} Returns immediately with status 'pending' — poll get_entity until 'bound'. Requires the provision capability and a tenant-wide key.`,
+        description: `Create an agent legal body. spec must match schema://agent-spec; the guardian is set automatically to the wallet your key belongs to and the manager is set automatically to the platform manager account — you don't need to know or supply either. passkeyId references a previously stored guardian passkey (POST /passkey). custody optionally picks the operator key custody: 'circle' (Novi-managed smart account, gasless) or 'turnkey' (guardian-passkey-rooted key vault) — omitted uses the platform default ${custodyCapabilityNote(deps)} companyId attaches this agent to a company you already own and is REQUIRED wherever formation is: attaching is free, and a company is created at its own door (create_company, after create_formation_party) — see list_companies for the ones you have. partyId is NOT accepted here and never will be; passing one is refused, not ignored. Never put personal data in spec. ${formationCapabilityNote(deps)} Returns immediately with status 'pending' — poll get_entity until 'bound'. Requires the provision capability and a tenant-wide key.`,
         inputSchema: {
           spec: z.record(z.unknown()),
           passkeyId: z.string(),
@@ -1649,10 +1650,12 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           // Mirror of the REST gate: when World enforcement is on, the guardian must be a
           // World-ID-verified unique human under the per-human entity cap.
           assertGuardianAllowed(deps.worldId, tenantId);
+          // The guardian is the wallet the key was minted with, never the account id.
+          const { wallet } = callerOfKey(scope);
           const raw = spec as Record<string, unknown>;
           const roles = {
             ...((raw.roles as object) ?? {}),
-            guardian: tenantId,
+            guardian: wallet,
             manager: deps.platformManagerAddress,
           };
           const parsed = AgentSpecSchema.parse({ ...raw, roles });
@@ -1662,6 +1665,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             spec: parsed,
             userKey,
             tenantId,
+            guardian: wallet,
             guardianPasskey: passkey,
             custody: resolvedCustody,
             companyId,
@@ -1992,8 +1996,8 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
   // never sign or send.
   if (deps.legalBodyOrders) {
     const orders = deps.legalBodyOrders;
-    // A key's tenant is the session address the key was minted for.
-    const tenant = tenantId as Address;
+    // A key's tenant is the account the key was minted for.
+    const tenant = tenantId;
 
     server.registerTool(
       "get_link_message",

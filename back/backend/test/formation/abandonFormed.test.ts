@@ -25,6 +25,7 @@ import {
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import type { FormationPaymentConfig } from "../../src/formation/payment";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import {
   type CompanyPurposeKind,
@@ -41,6 +42,7 @@ import {
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { Hex } from "../../src/types";
 import { abandonFormation } from "../../src/workflow/formationStep";
+import { legacyCaller } from "../helpers/accounts";
 import { ACTION, recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { paymentCfg } from "../helpers/formationPayment";
 
@@ -147,6 +149,7 @@ function paymentFor(companyId: string, status: "quoted" | "settling" | "settled"
     nonce: `0x${nonce.toString(16).padStart(64, "0")}` as Hex,
     validBefore: Math.floor(NOW / 1000) + 1800,
     payTo: payment.revenueAddress,
+    quotePayer: TENANT,
   });
   if (status === "quoted") return paymentId;
   expect(
@@ -512,6 +515,7 @@ describe("the person's lifetime slot after an abandon", () => {
       parties,
       requests,
       pin: { provider: "doola", environment: "sandbox" },
+      guardianFacts: guardianFactsOf(db),
       legalBodyEnvironment: "sandbox",
       legalTexts: octoberLegalTexts(),
       sandboxSyntheticPii: false,
@@ -542,7 +546,7 @@ describe("the person's lifetime slot after an abandon", () => {
   }
 
   const formedCreate = (partyId: string, names: [string, string, string]) =>
-    createCompany(formedDoor(), TENANT, {
+    createCompany(formedDoor(), legacyCaller(TENANT), {
       partyId,
       names,
       businessPurpose: "Operating software agents.",

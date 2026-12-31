@@ -38,6 +38,7 @@ import {
   withEntityEnding,
 } from "../../src/formation/intake";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { LegalTextStatus } from "../../src/legalBody/texts/index";
@@ -49,6 +50,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { legacyCaller } from "../helpers/accounts";
 import {
   identityOver,
   recordHuman,
@@ -113,6 +115,7 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "sandbox" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "sandbox",
     legalTexts: legalTextsWithStatus({ agreement }),
     sandboxSyntheticPii: false,
@@ -264,7 +267,7 @@ describe("formedDoorEnvironment", () => {
             world,
             identity,
           }),
-          TENANT,
+          legacyCaller(TENANT),
           intake(partyId),
         ),
       );
@@ -275,7 +278,11 @@ describe("formedDoorEnvironment", () => {
       nothingWritten(partyId);
     }
     // Both sandbox: the door creates.
-    const created = createCompany(sandboxDeps({ world, identity }), TENANT, intake(newParty()));
+    const created = createCompany(
+      sandboxDeps({ world, identity }),
+      legacyCaller(TENANT),
+      intake(newParty()),
+    );
     expect(companies.find(idOf(created))!.purposeKind).toBe("legal_body");
   });
 
@@ -284,12 +291,16 @@ describe("formedDoorEnvironment", () => {
     everyGateMet();
     const partyId = newParty();
     const err = thrown(() =>
-      createCompany(prodDeps({ legalBodyEnvironment: undefined }), TENANT, intake(partyId)),
+      createCompany(
+        prodDeps({ legalBodyEnvironment: undefined }),
+        legacyCaller(TENANT),
+        intake(partyId),
+      ),
     );
     expect(err).toMatchObject({ code: "legal_text_not_approved", status: 503 });
     const created = createCompany(
       sandboxDeps({ world: worldFor(store), legalBodyEnvironment: undefined }),
-      TENANT,
+      legacyCaller(TENANT),
       intake(partyId),
     );
     expect(companies.find(idOf(created))!.purposeKind).toBe("legal_body");
@@ -303,7 +314,7 @@ describe("the formed door on production, gate by gate", () => {
     // Every later gate would refuse too: no identity record, a draft agreement, no access list.
     agreement = "draft";
     const partyId = newParty();
-    const err = thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)));
+    const err = thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId)));
     expect(err).toMatchObject({ code: "guardian_not_verified", status: 403 });
     nothingWritten(partyId);
   });
@@ -312,7 +323,7 @@ describe("the formed door on production, gate by gate", () => {
     agreement = "draft";
     human("waiver");
     const partyId = newParty();
-    const err = thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)));
+    const err = thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId)));
     expect(err).toMatchObject({ code: "waiver_not_accepted", status: 403 });
     nothingWritten(partyId);
   });
@@ -325,14 +336,16 @@ describe("the formed door on production, gate by gate", () => {
     // The enforcement switch is off in the fixture: the formed door applies the cap anyway.
     expect(world.requireGuardian).toBe(false);
     const partyId = newParty();
-    const err = thrown(() => createCompany(prodDeps({ world }), TENANT, intake(partyId)));
+    const err = thrown(() =>
+      createCompany(prodDeps({ world }), legacyCaller(TENANT), intake(partyId)),
+    );
     expect(err).toMatchObject({ code: "guardian_company_cap", status: 403 });
     expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
     expect(companies.listByTenant(TENANT)).toHaveLength(1);
     expect(paymentRows()).toBe(0);
 
     // The agent door keeps its own rule: with enforcement off, it applies no cap.
-    const agent = createCompany(prodDeps({ world }), TENANT, {
+    const agent = createCompany(prodDeps({ world }), legacyCaller(TENANT), {
       ...intake(partyId),
       for: undefined,
     });
@@ -343,7 +356,7 @@ describe("the formed door on production, gate by gate", () => {
     agreement = "draft";
     human();
     const partyId = newParty();
-    const err = thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)));
+    const err = thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId)));
     expect(err).toMatchObject({ code: "guardian_identity_not_verified", status: 403 });
     nothingWritten(partyId);
   });
@@ -352,7 +365,7 @@ describe("the formed door on production, gate by gate", () => {
     agreement = "draft";
     everyGateMet();
     const partyId = newParty();
-    const err = thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)));
+    const err = thrown(() => createCompany(prodDeps(), legacyCaller(TENANT), intake(partyId)));
     expect(err).toMatchObject({
       code: "legal_text_not_approved",
       status: 503,
@@ -365,7 +378,9 @@ describe("the formed door on production, gate by gate", () => {
     everyGateMet();
     const partyId = newParty();
     for (const access of [undefined, { required: false, isListed: () => true }]) {
-      const err = thrown(() => createCompany(prodDeps({ access }), TENANT, intake(partyId)));
+      const err = thrown(() =>
+        createCompany(prodDeps({ access }), legacyCaller(TENANT), intake(partyId)),
+      );
       expect(err).toMatchObject({
         code: "formed_door_not_offered",
         status: 403,
@@ -378,7 +393,11 @@ describe("the formed door on production, gate by gate", () => {
   test("7. every gate met and the access list required: the company is created on production", () => {
     everyGateMet();
     const partyId = newParty();
-    const result = createCompany(prodDeps({ access: OPEN_ACCESS }), TENANT, intake(partyId));
+    const result = createCompany(
+      prodDeps({ access: OPEN_ACCESS }),
+      legacyCaller(TENANT),
+      intake(partyId),
+    );
     const company = companies.find(idOf(result))!;
     expect(company).toMatchObject({
       purposeKind: "legal_body",
@@ -399,7 +418,7 @@ describe("a deployment without the full product", () => {
     const partyId = newParty();
     const result = createCompany(
       prodDeps({ access: OPEN_ACCESS, fullProductAvailable: false }),
-      TENANT,
+      legacyCaller(TENANT),
       intake(partyId),
     );
     const company = companies.find(idOf(result))!;
@@ -423,11 +442,13 @@ describe("the formed door on a sandbox", () => {
       requireGuardian: true,
     };
     const partyId = newParty();
-    const err = thrown(() => createCompany(sandboxDeps({ world }), TENANT, intake(partyId)));
+    const err = thrown(() =>
+      createCompany(sandboxDeps({ world }), legacyCaller(TENANT), intake(partyId)),
+    );
     expect(err).toMatchObject({ code: "waiver_not_accepted", status: 403 });
     nothingWritten(partyId);
 
-    const agent = createCompany(sandboxDeps({ world }), TENANT, {
+    const agent = createCompany(sandboxDeps({ world }), legacyCaller(TENANT), {
       ...intake(partyId),
       for: undefined,
     });
@@ -436,7 +457,7 @@ describe("the formed door on a sandbox", () => {
 
   test("a box with no World block answers 503 rather than creating", () => {
     const partyId = newParty();
-    const err = thrown(() => createCompany(sandboxDeps(), TENANT, intake(partyId)));
+    const err = thrown(() => createCompany(sandboxDeps(), legacyCaller(TENANT), intake(partyId)));
     expect(err).toMatchObject({ code: "unavailable", status: 503 });
     nothingWritten(partyId);
   });
@@ -448,7 +469,7 @@ describe("the formed door on a sandbox", () => {
     const partyId = newParty();
     const result = createCompany(
       sandboxDeps({ world, identity: undefined }),
-      TENANT,
+      legacyCaller(TENANT),
       intake(partyId),
     );
     expect(companies.find(idOf(result))).toMatchObject({
@@ -463,7 +484,9 @@ describe("the formed door on a sandbox", () => {
     ownedCompany();
     const world = worldFor(store, { maxCompaniesPerHuman: 1 });
     const partyId = newParty();
-    const err = thrown(() => createCompany(sandboxDeps({ world }), TENANT, intake(partyId)));
+    const err = thrown(() =>
+      createCompany(sandboxDeps({ world }), legacyCaller(TENANT), intake(partyId)),
+    );
     expect(err).toMatchObject({ code: "guardian_company_cap", status: 403 });
     expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
   });
@@ -479,7 +502,7 @@ describe("the pair of texts the formed door reads", () => {
       prodDeps({ access: OPEN_ACCESS, legalTexts: undefined }),
     ]) {
       const partyId = newParty();
-      expect(() => createCompany(deps, TENANT, intake(partyId))).toThrow(
+      expect(() => createCompany(deps, legacyCaller(TENANT), intake(partyId))).toThrow(
         new Error(
           "formation: the formed door needs the pair of legal texts this deployment serves",
         ),
@@ -501,7 +524,11 @@ describe("a name option typed with its entity ending", () => {
     for (const first of WITH_ENDING) {
       const partyId = newParty();
       expect(
-        createCompany(sandboxDeps({ world }), TENANT, intake(partyId, { names: options(first) })),
+        createCompany(
+          sandboxDeps({ world }),
+          legacyCaller(TENANT),
+          intake(partyId, { names: options(first) }),
+        ),
         first,
       ).toEqual({ error: companyNameEndingRefusedMessage(1) });
       expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
@@ -510,7 +537,7 @@ describe("a name option typed with its entity ending", () => {
     expect(
       createCompany(
         sandboxDeps({ world }),
-        TENANT,
+        legacyCaller(TENANT),
         intake(newParty(), { names: ["Acme One", "Acme Two LLC", "Acme Three"] }),
       ),
     ).toEqual({ error: companyNameEndingRefusedMessage(2) });
@@ -523,11 +550,15 @@ describe("a name option typed with its entity ending", () => {
     const long = `${"Acme ".repeat(30).trim()} LLC`;
     expect(long.length).toBeGreaterThan(NAME_MAX_LENGTH);
     expect(
-      createCompany(sandboxDeps({ world }), TENANT, intake(newParty(), { names: options(long) })),
+      createCompany(
+        sandboxDeps({ world }),
+        legacyCaller(TENANT),
+        intake(newParty(), { names: options(long) }),
+      ),
     ).toEqual({ error: companyNameEndingRefusedMessage(1) });
     // The agent door has no ending rule, so the length is what it refuses.
     expect(
-      createCompany(sandboxDeps(), TENANT, {
+      createCompany(sandboxDeps(), legacyCaller(TENANT), {
         ...intake(newParty(), { names: options(long) }),
         for: undefined,
       }),
@@ -559,7 +590,7 @@ describe("a name option typed with its entity ending", () => {
       expect(
         createCompany(
           sandboxDeps({ world }),
-          TENANT,
+          legacyCaller(TENANT),
           intake(newParty(), { names: options(first) }),
         ),
         first,
@@ -575,7 +606,11 @@ describe("a name option typed with its entity ending", () => {
     human();
     const world = worldFor(store);
     const names = ["Acme Kalc", "Acme Apollo", "Acme Metallic"];
-    const created = createCompany(sandboxDeps({ world }), TENANT, intake(newParty(), { names }));
+    const created = createCompany(
+      sandboxDeps({ world }),
+      legacyCaller(TENANT),
+      intake(newParty(), { names }),
+    );
     expect(companies.find(idOf(created))!.nameOptions.map((o) => o.name)).toEqual(names);
   });
 
@@ -588,7 +623,7 @@ describe("a name option typed with its entity ending", () => {
   test("still creates at the agent door, which strips one LLC ending as before", () => {
     // The strip and `withEntityEnding` read `stripEntityEnding`, not `hasEntityEnding`: unchanged.
     const stored = [...WITH_ENDING, "Acme LC"].map((first) => {
-      const result = createCompany(sandboxDeps(), TENANT, {
+      const result = createCompany(sandboxDeps(), legacyCaller(TENANT), {
         ...intake(newParty(), { names: options(first) }),
         for: undefined,
       });
@@ -602,9 +637,11 @@ describe("a name option typed with its entity ending", () => {
   test("PATCH /companies/:id refuses it the same way on a legal-body company, and not on one for agents", () => {
     human();
     const world = worldFor(store);
-    const legalBody = idOf(createCompany(sandboxDeps({ world }), TENANT, intake(newParty())));
+    const legalBody = idOf(
+      createCompany(sandboxDeps({ world }), legacyCaller(TENANT), intake(newParty())),
+    );
     const agent = idOf(
-      createCompany(sandboxDeps({ world }), TENANT, {
+      createCompany(sandboxDeps({ world }), legacyCaller(TENANT), {
         ...intake(newParty(), { names: SECOND_NAMES }),
         for: undefined,
       }),

@@ -13,10 +13,10 @@
  *     simply stopped, and two of the three have an exit only they can take.
  */
 import type Database from "better-sqlite3";
-import { getAddress } from "viem";
+import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { companyNameOptions } from "../../src/formation/intake";
 import { formationSummary } from "../../src/formation/status";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -29,6 +29,7 @@ import {
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { formedEntity } from "../helpers/formationFakes";
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
@@ -41,10 +42,13 @@ let companies: SqliteCompanyRepository;
 let requests: SqliteFormationRepository;
 let documents: SqliteDocumentIndexRepository;
 let parties: SqliteFormationPartyRepository;
+/** The account OWNER signed in to: its companies, parties and agents are under it. */
+let ownerAccount: AccountId;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  ownerAccount = (await signInAs(sessionDepsOf(db), { address: OWNER }, JWT_SECRET)).accountId;
   repo = new SqliteEntityRepository(db);
   companies = new SqliteCompanyRepository(db);
   requests = new SqliteFormationRepository(db);
@@ -53,15 +57,16 @@ beforeEach(() => {
 });
 afterEach(() => db.close());
 
-async function token(tenantId: string): Promise<string> {
-  const { token } = await signSession(tenantId, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
+/** A session of `wallet`, signed in as the API signs it in. */
+async function token(wallet: Address): Promise<string> {
+  return (await signInAs(sessionDepsOf(db), { address: wallet }, JWT_SECRET)).token;
 }
 
 function app() {
   return buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     documents,
@@ -71,17 +76,17 @@ function app() {
   } as never);
 }
 
-const get = async (companyId: string, tenantId?: string) =>
+const get = async (companyId: string, wallet?: Address) =>
   app().request(`/companies/${encodeURIComponent(companyId)}`, {
-    headers: tenantId ? { authorization: `Bearer ${await token(tenantId)}` } : {},
+    headers: wallet ? { authorization: `Bearer ${await token(wallet)}` } : {},
   });
 
-const detail = async (companyId: string, tenantId = OWNER) =>
-  (await (await get(companyId, tenantId)).json()) as Record<string, never>;
+const detail = async (companyId: string, wallet = OWNER) =>
+  (await (await get(companyId, wallet)).json()) as Record<string, never>;
 
 function newCompany(over: Partial<Parameters<SqliteCompanyRepository["create"]>[0]> = {}): string {
   return companies.create({
-    tenantId: OWNER,
+    tenantId: ownerAccount,
     status: "ready",
     provider: "doola",
     environment: "sandbox",
@@ -98,7 +103,7 @@ function newCompany(over: Partial<Parameters<SqliteCompanyRepository["create"]>[
 /** A bound responsible party, with the §4.6a decision state a test needs. */
 function newParty(companyId: string, ssnErasedReason?: string): string {
   const partyId = parties.create({
-    tenantId: OWNER,
+    tenantId: ownerAccount,
     legalFirstName: "Ada",
     legalLastName: "Lovelace",
     email: "ada@example.com",
@@ -111,7 +116,7 @@ function newParty(companyId: string, ssnErasedReason?: string): string {
     country: "USA",
     synthetic: false,
   });
-  parties.bindToCompany(partyId, companyId, OWNER);
+  parties.bindToCompany(partyId, companyId, ownerAccount);
   if (ssnErasedReason)
     db.prepare("UPDATE formation_parties SET ssn_erased_reason = ? WHERE party_id = ?").run(
       ssnErasedReason,
@@ -295,7 +300,7 @@ test("PARK: a party erased for any OTHER reason is not waiting on a decision", a
 
 test("the page carries the documents, the attached agents and the open required actions", async () => {
   const id = newCompany();
-  repo.upsert(formedEntity({ ownerTenantId: OWNER, companyId: id }));
+  repo.upsert(formedEntity({ ownerTenantId: ownerAccount, companyId: id }));
   documents.insert({
     id: documentIndexId(id, "d-aoo"),
     companyId: id,
@@ -379,6 +384,7 @@ test("a box that merely DESCRIBES old filings still answers — it just reports 
   const res = await buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     documents,
@@ -412,11 +418,11 @@ function recordSupplement(companyId: string, sha256: string, createdAt: string):
   );
 }
 
-const list = async (tenantId = OWNER) =>
+const list = async (wallet = OWNER) =>
   (
     (await (
       await app().request("/companies", {
-        headers: { authorization: `Bearer ${await token(tenantId)}` },
+        headers: { authorization: `Bearer ${await token(wallet)}` },
       })
     ).json()) as { companies: Record<string, unknown>[] }
   ).companies;
@@ -476,6 +482,7 @@ test("a box with no document index reads no DAO supplement, and says so with nul
   const res = await buildApiApp({
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     docStore: { getBytesAsync: async () => Buffer.from("") },

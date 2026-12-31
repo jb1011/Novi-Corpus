@@ -20,9 +20,9 @@ import { join } from "node:path";
 import type DatabaseType from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
-import { signSession } from "../../src/auth/session";
 import {
   type CompanyIntakeInput,
   type CreateCompanyDeps,
@@ -38,6 +38,7 @@ import {
   quoteOf,
 } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -65,6 +66,7 @@ import {
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { JWT_SECRET, legacyCaller, sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   identityOver,
   recordHuman,
@@ -79,7 +81,6 @@ import { startMcpTestClient } from "../mcp/helpers";
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
 const RING = { current: parsePiiKey(Buffer.alloc(32, 4).toString("base64"), "FORMATION_PII_KEY") };
-const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 
 /** The Guardian: a key of our own, so a payment can be signed as the served quote asks. */
 const guardian = privateKeyToAccount(`0x${"7".repeat(64)}`);
@@ -204,6 +205,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     parties,
     requests,
     pin: { provider: "doola", environment: "production" },
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production",
     legalTexts: legalTextsWithStatus({ agreement: "approved" }),
     sandboxSyntheticPii: false,
@@ -234,19 +236,19 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   });
 }
 
-/** The Guardian is a real human with a passed identity record. */
-function everyGateMet(): void {
-  recordHuman(store, T, NULLIFIER, NOW - DAY);
-  recordIdentity(identityRepo, T, {
+/** The Guardian is a real human with a passed identity record, under `tenant`'s account. */
+function everyGateMet(tenant: string = T): void {
+  recordHuman(store, tenant, NULLIFIER, NOW - DAY);
+  recordIdentity(identityRepo, tenant, {
     at: NOW - 30 * DAY,
     expiresAt: NOW + 3 * 365 * DAY,
     nullifier: NULLIFIER,
   });
 }
 
-function newParty(): string {
+function newParty(tenant: string = T): string {
   return parties.create({
-    tenantId: T,
+    tenantId: tenant,
     legalFirstName: "Ada",
     legalLastName: "Example",
     email: "person@example.com",
@@ -292,10 +294,10 @@ function opsLines(): Record<string, unknown>[] {
     .filter((l) => typeof l.opslog === "string");
 }
 
-/** A legal-body company created through the door's two passes, with its quote. */
-async function formedCompany(): Promise<string> {
-  const res = await withScreening(screening, T, () =>
-    createCompany(deps(), T, formedIntake(newParty())),
+/** A legal-body company of `caller` created through the door's two passes, with its quote. */
+async function formedCompany(caller: Caller = legacyCaller(T)): Promise<string> {
+  const res = await withScreening(screening, caller.accountId, () =>
+    createCompany(deps(), caller, formedIntake(newParty(caller.accountId))),
   );
   if (!("companyId" in res)) throw new Error(res.error);
   return res.companyId;
@@ -304,7 +306,7 @@ async function formedCompany(): Promise<string> {
 /** The Guardian's signature over the quote the company was served. */
 async function signServed(companyId: string): Promise<Hex> {
   const row = payments.findLive(companyId, FORMATION_PRODUCT)!;
-  const served = quoteOf(row, T, USDC_DOMAIN).typedData;
+  const served = quoteOf(row, USDC_DOMAIN).typedData;
   return (await guardian.signTypedData({
     domain: served.domain,
     types: served.types,
@@ -407,7 +409,7 @@ describe("the create", () => {
   test("the create checks the Guardian's wallet and the three names, then creates", async () => {
     everyGateMet();
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(newParty())),
+      createCompany(deps(), legacyCaller(T), formedIntake(newParty())),
     );
     expect("companyId" in res).toBe(true);
     expect(
@@ -426,7 +428,9 @@ describe("the create", () => {
     const partyId = newParty();
     fake.names.hitOn = "Acme Two";
     await expect(
-      withScreening(screening, T, () => createCompany(deps(), T, formedIntake(partyId))),
+      withScreening(screening, T, () =>
+        createCompany(deps(), legacyCaller(T), formedIntake(partyId)),
+      ),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -445,7 +449,9 @@ describe("the create", () => {
   test("the create called without its wrapper fails closed", () => {
     everyGateMet();
     const partyId = newParty();
-    expect(thrown(() => createCompany(deps(), T, formedIntake(partyId)))).toMatchObject({
+    expect(
+      thrown(() => createCompany(deps(), legacyCaller(T), formedIntake(partyId))),
+    ).toMatchObject({
       code: "request_check_pending",
       status: 503,
     });
@@ -457,7 +463,7 @@ describe("the create", () => {
     everyGateMet();
     await expect(
       withScreening(undefined, T, () =>
-        createCompany(deps({ screening: undefined }), T, formedIntake(newParty())),
+        createCompany(deps({ screening: undefined }), legacyCaller(T), formedIntake(newParty())),
       ),
     ).rejects.toMatchObject({ code: "request_check_pending", status: 503 });
     expect(companies.listByTenant(T)).toEqual([]);
@@ -467,7 +473,7 @@ describe("the create", () => {
   test("a company for agents is not checked", async () => {
     everyGateMet();
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(newParty(), { for: undefined })),
+      createCompany(deps(), legacyCaller(T), formedIntake(newParty(), { for: undefined })),
     );
     expect("companyId" in res).toBe(true);
     expect(screening.repo.list({ limit: 10 })).toEqual([]);
@@ -482,7 +488,7 @@ describe("the create", () => {
     expect(fake.wallets.calls).toBe(1);
     clock.now = NOW + 2 * DAY;
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(partyId)),
+      createCompany(deps(), legacyCaller(T), formedIntake(partyId)),
     );
     expect("companyId" in res).toBe(true);
     expect(fake.wallets.calls).toBe(2);
@@ -556,7 +562,9 @@ describe("the payment", () => {
       await ensureScreened(screening, T, [{ kind: "wallet", address: T }], "operator"),
     ).toEqual({ screened: 1, hits: 1, errors: 0 });
     const { runner, chain } = payer();
-    await expect(settleFormationPayment(runner, company, signed)).rejects.toMatchObject({
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(T), signed),
+    ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
     });
@@ -569,10 +577,15 @@ describe("the payment", () => {
     const companyId = await formedCompany();
     const asked = fake.names.calls + fake.wallets.calls;
     const { runner, chain } = payer();
-    const result = await settleFormationPayment(runner, companies.find(companyId)!, {
-      signature: await signServed(companyId),
-      from: T,
-    });
+    const result = await settleFormationPayment(
+      runner,
+      companies.find(companyId)!,
+      legacyCaller(T),
+      {
+        signature: await signServed(companyId),
+        from: T,
+      },
+    );
     expect(result).toMatchObject({ ok: true, status: "settled" });
     expect(chain.sent).toHaveLength(1);
     // Nothing older than a day: nothing asked again.
@@ -585,10 +598,15 @@ describe("the payment", () => {
     const companyId = await formedCompany();
     clock.now = NOW + 2 * DAY;
     const { runner } = payer();
-    const result = await settleFormationPayment(runner, companies.find(companyId)!, {
-      signature: await signServed(companyId),
-      from: T,
-    });
+    const result = await settleFormationPayment(
+      runner,
+      companies.find(companyId)!,
+      legacyCaller(T),
+      {
+        signature: await signServed(companyId),
+        from: T,
+      },
+    );
     expect(result).toMatchObject({ ok: true, status: "settled" });
     expect(fake.wallets.calls).toBe(2);
     expect(fake.names.calls).toBe(6);
@@ -603,7 +621,7 @@ describe("the payment", () => {
     ]) {
       const { runner, chain } = payer(over);
       await expect(
-        settleFormationPayment(runner, companies.find(companyId)!, {
+        settleFormationPayment(runner, companies.find(companyId)!, legacyCaller(T), {
           signature: await signServed(companyId),
           from: T,
         }),
@@ -616,14 +634,19 @@ describe("the payment", () => {
   test("a company for agents pays without a check", async () => {
     everyGateMet();
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(newParty(), { for: undefined })),
+      createCompany(deps(), legacyCaller(T), formedIntake(newParty(), { for: undefined })),
     );
     if (!("companyId" in res)) throw new Error(res.error);
     const { runner } = payer({ companyDeps: deps({ screening: undefined }) });
-    const result = await settleFormationPayment(runner, companies.find(res.companyId)!, {
-      signature: await signServed(res.companyId),
-      from: T,
-    });
+    const result = await settleFormationPayment(
+      runner,
+      companies.find(res.companyId)!,
+      legacyCaller(T),
+      {
+        signature: await signServed(res.companyId),
+        from: T,
+      },
+    );
     expect(result).toMatchObject({ ok: true, status: "settled" });
     expect(fake.names.calls + fake.wallets.calls).toBe(0);
   });
@@ -632,6 +655,18 @@ describe("the payment", () => {
 // ── the doors as the routes and the tools answer them ───────────────────────────────────────
 
 describe("the routes and the payment tool", () => {
+  /** The account the Guardian signed in to, and its session. */
+  let caller: Caller;
+  let token: string;
+
+  // The Guardian signs in first: its World row, identity record, parties, companies and checks
+  // are under the account it opens.
+  beforeEach(async () => {
+    const signedIn = await signInAs(sessionDepsOf(db), guardian);
+    caller = { accountId: signedIn.accountId, wallet: T };
+    token = signedIn.token;
+  });
+
   function app() {
     const { transaction: _transaction, ...companyDeps } = deps();
     const chain = fakeChain({ blockTimestamp: Math.floor(clock.now / 1000) });
@@ -663,17 +698,17 @@ describe("the routes and the payment tool", () => {
         paymentExecutor: chain.executor,
       },
       now: () => clock.now,
+      ...sessionDepsOf(db),
       // biome-ignore lint/suspicious/noExplicitAny: the app deps are wider than this file needs
     } as any);
   }
 
   async function bearer(): Promise<Record<string, string>> {
-    const { token } = await signSession(T, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
     return { authorization: `Bearer ${token}`, "content-type": "application/json" };
   }
 
   test("POST /companies runs the create through its two passes: 201 when clear, 409 on a possible match", async () => {
-    everyGateMet();
+    everyGateMet(caller.accountId);
     const application = app();
     const post = async (partyId: string) =>
       application.request("/companies", {
@@ -682,7 +717,7 @@ describe("the routes and the payment tool", () => {
         body: JSON.stringify(formedIntake(partyId)),
       });
 
-    const created = await post(newParty());
+    const created = await post(newParty(caller.accountId));
     expect(created.status).toBe(201);
     expect(fake.wallets.calls).toBe(1);
     expect(fake.names.calls).toBe(3);
@@ -690,7 +725,7 @@ describe("the routes and the payment tool", () => {
     // A second company, a name now a possible match: refused with its code and sentence.
     fake.names.hitOn = "Acme Three";
     clock.now = NOW + 2 * DAY;
-    const refused = await post(newParty());
+    const refused = await post(newParty(caller.accountId));
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({
       error: {
@@ -698,12 +733,12 @@ describe("the routes and the payment tool", () => {
         message: LEGAL_BODY_SENTENCES.request_under_review,
       },
     });
-    expect(companies.listByTenant(T)).toHaveLength(1);
+    expect(companies.listByTenant(caller.accountId)).toHaveLength(1);
   });
 
   test("PATCH /companies/:companyId checks the new names before it writes", async () => {
-    everyGateMet();
-    const companyId = await formedCompany();
+    everyGateMet(caller.accountId);
+    const companyId = await formedCompany(caller);
     fake.names.hitOn = "Acme Five";
     const res = await app().request(`/companies/${companyId}`, {
       method: "PATCH",
@@ -722,11 +757,11 @@ describe("the routes and the payment tool", () => {
   });
 
   test("a held payment: REST answers the code, the MCP tool the fixed sentence, and nothing is paid", async () => {
-    everyGateMet();
-    const companyId = await formedCompany();
+    everyGateMet(caller.accountId);
+    const companyId = await formedCompany(caller);
     const signature = await signServed(companyId);
     fake.wallets.hitOn = T;
-    await ensureScreened(screening, T, [{ kind: "wallet", address: T }], "operator");
+    await ensureScreened(screening, caller.accountId, [{ kind: "wallet", address: T }], "operator");
     const application = app();
 
     const rest = await application.request(`/companies/${companyId}/payment/settle`, {
@@ -740,7 +775,7 @@ describe("the routes and the payment tool", () => {
     );
 
     const apiKeys = new SqliteApiKeyStore(db);
-    const { key } = apiKeys.mint(T, { capability: "provision" });
+    const { key } = apiKeys.mint(caller, { capability: "provision" });
     const mcp = await startMcpTestClient(application, key);
     try {
       const out = (await mcp.client.callTool({

@@ -30,7 +30,9 @@ import {
   identityLinkEmail,
   identityLinkIdempotencyKey,
 } from "../../src/email/templates/identityLink";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { seedLegacyAccount } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, ANVIL_ACCOUNT_3 } from "../helpers/customerCompanyFixtures";
 
 const OPERATOR = "ops.example";
@@ -393,6 +395,7 @@ describe("email:list", () => {
   });
 
   test("--status, --kind and --since filter the rows", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-09T22:00:00Z");
     const early = await failedInvite(1);
     at("2026-11-10T08:00:00Z");
@@ -468,7 +471,7 @@ describe("email:list", () => {
       "refusing: --status must be one of pending, sent, failed",
     );
     expect(await refusal(["email:list", "--kind", "newsletter"])).toBe(
-      "refusing: --kind must be one of filing_landed, waitlist_confirm, invite_code, identity_link, contact_upsert, grant_signature_notice, grant_change_notice",
+      "refusing: --kind must be one of filing_landed, waitlist_confirm, invite_code, identity_link, contact_upsert, grant_signature_notice, grant_change_notice, legal_body_change_notice",
     );
     const since =
       "refusing: --since must be a date (2026-11-10) or an ISO-8601 time with its zone (2026-11-10T08:00:00Z), on a real calendar date";
@@ -616,6 +619,7 @@ describe("email:resend", () => {
 
 describe("email:send-link", () => {
   test("without --yes says what it would queue, and writes nothing", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-10T08:00:00Z");
     const { output, ops } = await run(sendLink(guardian.toLowerCase(), {}, false));
     expect(ops).toEqual([]);
@@ -636,6 +640,7 @@ describe("email:send-link", () => {
   });
 
   test("with --yes queues one identity_link row for the checksummed tenant, keyed identity_link:<16 hex of sha256(tenant)>:<UTC day>; its line holds the email id, the shortened tenant, the operator and the OS user", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-10T23:59:30Z");
     const { output, ops } = await run(sendLink(guardian.toLowerCase()));
     const emailId = output.emailId as string;
@@ -675,6 +680,8 @@ describe("email:send-link", () => {
   });
 
   test("one link per guardian per UTC day: a second the same day queues nothing and names the first; the next day, or another guardian, queues a new one", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     at("2026-11-10T08:00:00Z");
     const first = (await run(sendLink(guardian))).output.emailId as string;
 
@@ -707,6 +714,7 @@ describe("email:send-link", () => {
   });
 
   test("--again queues a new link the same day when today's failed, then when the new one bounced: keyed identity_link:<16 hex>:<day>:2, then :3; its line names the row it replaces", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-10T08:00:00Z");
     const base = `identity_link:${sha16(guardian)}:2026-11-10`;
     const first = (await run(sendLink(guardian))).output.emailId as string;
@@ -777,6 +785,7 @@ describe("email:send-link", () => {
   });
 
   test("--again is allowed after each undelivered outcome: bounced, complained, failed, suppressed", async () => {
+    seedLegacyAccount(db, guardian);
     const outcomes = ["bounced", "complained", "failed", "suppressed"] as const;
     // One sender for the whole test: each email gets its own provider id.
     const accepting = senderThat("accepts");
@@ -795,6 +804,7 @@ describe("email:send-link", () => {
   });
 
   test("--again is refused on a day with no link yet, and while today's is pending, sent with no outcome, delayed or delivered; with --yes or without, nothing is written", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-10T08:00:00Z");
     for (const yes of [true, false])
       expect(await refusal(sendLink(guardian, { again: true }, yes))).toBe(
@@ -819,6 +829,7 @@ describe("email:send-link", () => {
   });
 
   test("the delivery job sends it to the address given, under its key", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-10T08:00:00Z");
     const emailId = (await run(sendLink(guardian))).output.emailId as string;
     const accepting = senderThat("accepts");
@@ -834,6 +845,7 @@ describe("email:send-link", () => {
   });
 
   test("--url must be an https link that carries no address: prefilled_email and the address itself are refused, and the link is never echoed", async () => {
+    seedLegacyAccount(db, guardian);
     const https = "refusing: --url must be the full https link of the identity check";
     for (const bad of ["not a link", "http://verify.example.com/start", "verify.example.com/x"])
       expect(await refusal(sendLink(guardian, { url: bad })), bad).toBe(https);
@@ -890,9 +902,31 @@ describe("email:send-link", () => {
     expect(count()).toBe(0);
   });
 
+  test("a new-style account's link that carries its id's 32 hex digits bare, in any case, is refused as the whole id is", async () => {
+    const opened = new SqliteAccountRepository(db).openForSignIn(second, Date.now());
+    if ("refused" in opened) throw new Error("the wallet was refused");
+    const { accountId } = opened.account;
+    const hex = accountId.slice("acct_".length);
+    expect(hex).toMatch(/^[0-9a-f]{32}$/);
+    const refusedFor =
+      "refusing: the link must not carry the account id (use the opaque reference)";
+    for (const bad of [
+      `${LINK}&ref=${accountId}`,
+      `${LINK}&ref=${hex}`,
+      `${LINK}&ref=${hex.toUpperCase()}`,
+      `https://verify.example.com/start/${hex}`,
+    ])
+      expect(await refusal(sendLink(accountId, { url: bad })), bad).toBe(refusedFor);
+    // The link of the check itself, with its own opaque reference, is taken.
+    const taken = await run(sendLink(accountId, {}, false));
+    expect(taken.output).toMatchObject({ queued: false, wouldQueue: { kind: "identity_link" } });
+    expect(count()).toBe(0);
+  });
+
   test("refuses a tenant that is not a wallet address, a --to that is not one address, and the operator rule", async () => {
+    seedLegacyAccount(db, guardian);
     expect(await refusal(sendLink("guardian-one"))).toBe(
-      "refusing: <tenantId> must be a wallet address",
+      "refusing: guardian-one is neither a wallet address nor an account id",
     );
     expect(await refusal(sendLink(guardian, { to: "guardian.one" }))).toBe(
       "refusing: --to must be one email address",
@@ -921,6 +955,7 @@ describe("email:send-link", () => {
 
 describe("--to-prompt", () => {
   test("email:send-link reads the address from standard input; no output or line holds it", async () => {
+    seedLegacyAccount(db, guardian);
     at("2026-11-10T08:00:00Z");
     piped(`  ${ADDRESS}\n`);
     const { output, ops } = await run(prompted(sendLink(guardian)));
@@ -930,6 +965,7 @@ describe("--to-prompt", () => {
   });
 
   test("email:send-link checks the link against the address read at the prompt", async () => {
+    seedLegacyAccount(db, guardian);
     piped(`${ADDRESS}\n`);
     expect(await refusal(prompted(sendLink(guardian, { url: `${LINK}&email=${ADDRESS}` })))).toBe(
       "refusing: the link must not carry the person's email address",
@@ -1025,6 +1061,7 @@ describe("--to-prompt", () => {
 // ── every command, then the job: no line holds an address ───────────────────────────────────
 
 test("no line any email command writes, nor the console sender's delivery of it, holds an address", async () => {
+  seedLegacyAccount(db, guardian);
   at("2026-11-10T08:00:00Z");
   await run(sendLink(guardian));
   const failed = await failedInvite(1);
@@ -1125,6 +1162,7 @@ describe("the identity-link email", () => {
 
 describe("the sender each queueing command names", () => {
   test("with the provider's sender, send-link says the delivery job sends it, and names the sender", async () => {
+    seedLegacyAccount(db, guardian);
     process.env.PUBLIC_APP_URL = "https://www.example.com";
     process.env.EMAIL_PROVIDER = "resend";
     process.env.RESEND_API_KEY = "re_placeholder_key_000";

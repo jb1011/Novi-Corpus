@@ -52,10 +52,11 @@ export const entity = (over: Partial<EntityRecord> = {}): EntityRecord =>
     ...over,
   }) as EntityRecord;
 
-/** A real in-memory database with the demo entity seeded, plus the stores MCP tests need. */
-export function hederaDb(over: Partial<EntityRecord> = {}) {
-  const db = new Database(":memory:");
-  migrate(db);
+/** A real in-memory database with the demo entity seeded, plus the stores MCP tests need. A test
+ *  that signs a wallet in before the entity is seeded passes its own database, migrated. */
+export function hederaDb(over: Partial<EntityRecord> = {}, given?: Database.Database) {
+  const db = given ?? new Database(":memory:");
+  if (given === undefined) migrate(db);
   const repo = new SqliteEntityRepository(db);
   const rec = entity(over);
   repo.upsert(rec);

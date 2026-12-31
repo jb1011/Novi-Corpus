@@ -62,7 +62,7 @@ contract DeployMinimalForkTest is DeployMinimalChecks {
 
     function test_fork_executorCreatesBody_ownerPointerLinks() public onlyFork {
         address body = _createBodyViaExecutor(agentId);
-        assertEq(d.factory.identityOwnerAtCreation(body), idOwner);
+        assertEq(d.factory.identityOwnerOf(body), idOwner);
 
         bytes memory pointer = d.factory.encodePointer(body); // read before the prank
         vm.prank(idOwner);

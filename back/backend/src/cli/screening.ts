@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
-import { getAddress } from "viem";
+import { getAddress, isAddress } from "viem";
+import { accountIdFromStored, accountIdLower, sameAccount } from "../accounts/accountId";
 import type { Config } from "../config/env";
 import { currentRecord } from "../identity/state";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
@@ -27,6 +28,7 @@ import {
   subjectKey,
 } from "../screening/subjects";
 import { type ScreeningDeps, screeningWiringOf } from "../screening/wiring";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   CHECK_ID,
   OPERATOR_NAME,
@@ -35,7 +37,6 @@ import {
   osUser,
   parseOperator,
   parseReason,
-  parseTenant,
   print,
   refuse,
   withDatabase,
@@ -133,16 +134,18 @@ function screeningIdOf(id: number): number {
 }
 
 /**
- * The account as the source tables keep it, checksummed: the screenings table keys it in lower
- * case, and the companies are found by the exact spelling. Text that is no address is kept as it
- * is, and then finds nothing.
+ * The account as the source tables keep it: a new id as it is, a legacy one checksummed. The
+ * screenings table keys it in lower case, and the companies are found by the exact spelling. Text
+ * that is no account id is kept as it is, and then finds nothing.
  */
 function sourceTenant(tenantId: string): string {
-  try {
-    return getAddress(tenantId);
-  } catch {
-    return tenantId;
-  }
+  return accountIdFromStored(tenantId) ?? tenantId;
+}
+
+/** A wallet row's key, checksummed: a wallet, never read as an account. A key that is no address
+ *  is kept as it is. */
+function walletOfKey(key: string): string {
+  return isAddress(key, { strict: false }) ? getAddress(key) : key;
 }
 
 /** A repository's refusal of a decision, as the operator's commands refuse: one prefix. */
@@ -198,7 +201,11 @@ export function listScreenings(
   opts: { open?: boolean; tenant?: string },
 ): { screenings: Record<string, unknown>[] } {
   assertTable(db);
-  const tenant = opts.tenant === undefined ? undefined : parseTenant(opts.tenant).toLowerCase();
+  // The rows keep the account in lower case: a new id is already, a legacy one is lowered.
+  const tenant =
+    opts.tenant === undefined
+      ? undefined
+      : accountIdLower(resolveAccountArg(accountRepositoryOf(db), opts.tenant));
   const repo = new SqliteScreeningRepository(db);
   const rows =
     opts.open === true
@@ -276,7 +283,7 @@ function subjectOf(
 ): { subject: unknown; sealedName?: SealedNameState } {
   switch (row.kind) {
     case "wallet":
-      return { subject: sourceTenant(row.key) };
+      return { subject: walletOfKey(row.key) };
     case "company_name":
       return companyNameSubjectOf(db, cfg, repo, row, tenantId);
     case "person":
@@ -435,7 +442,7 @@ function targetOf(
   }
   const companyId = opts.company as string;
   const company = new SqliteCompanyRepository(db).find(companyId);
-  if (company === undefined || company.tenantId.toLowerCase() !== tenantId.toLowerCase())
+  if (company === undefined || !sameAccount(company.tenantId, tenantId))
     refuse(`no company ${companyId} of this account`);
   const declaration =
     company.provider === CUSTOMER_PROVIDER
@@ -464,7 +471,7 @@ export async function runScreening(
   screening?: ScreeningDeps,
 ): Promise<Record<string, unknown>> {
   assertTable(db);
-  const tenantId = parseTenant(opts.tenant);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), opts.tenant);
   const operator = parseOperator(opts.operator);
   if ((opts.wallet === undefined) === (opts.company === undefined))
     refuse("give exactly one of --wallet and --company");
@@ -530,7 +537,7 @@ export function registerScreeningCommands(program: Command): void {
       `list the checks of names and wallets and the decisions on them, newest first (the newest ${LIST_LIMIT}); with --open, the possible matches that hold an account, oldest first. Ids, kinds, moments, results, dates and decisions: never a name or an address. Writes no ops line`,
     )
     .option("--open", "only the possible matches that hold an account")
-    .option("--tenant <tenantId>", "only this account: the Guardian's wallet address")
+    .option("--tenant <tenantId>", ACCOUNT_ARG_HELP)
     .action((opts: { open?: boolean; tenant?: string }) =>
       withDatabase((db, _docStoreDir, cfg) => print(listScreenings(db, cfg, opts))),
     );
@@ -590,7 +597,7 @@ export function registerScreeningCommands(program: Command): void {
     .description(
       "check one wallet, or one company's names, now, at the moment operator, with this deployment's checks; a subject on hold is not sent. Prints the counts and the state, never the address or the name. With --yes, writes one screening_run ops line with the counts, the operator and the OS user. A wrong --tenant holds the wrong account: --wallet is recorded under --tenant, whatever the address",
     )
-    .requiredOption("--tenant <tenantId>", "the account: the Guardian's wallet address")
+    .requiredOption("--tenant <tenantId>", ACCOUNT_ARG_HELP)
     .option("--wallet <address>", "the wallet to check")
     .option("--company <companyId>", "the company of this account whose names to check")
     .requiredOption("--operator <name>", `who checks: ${OPERATOR_NAME.source}`)

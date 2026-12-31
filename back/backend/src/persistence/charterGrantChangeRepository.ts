@@ -3,6 +3,12 @@ import type { Address, Hex } from "viem";
 import type { Grant } from "../legalBody/grant";
 import { SqliteCharterGrantRepository } from "./charterGrantRepository";
 import {
+  type GuardianSigner,
+  type SignerColumns,
+  guardianSignerOf,
+  signerColumns,
+} from "./guardianSigner";
+import {
   ECDSA_SIGNATURE,
   LegalBodyInputError,
   isIntegerWithin,
@@ -19,6 +25,14 @@ import { SqliteLegalBodyRepository } from "./legalBodyRepository";
  * issued, the signature, the digest it covers and the words signed) and the time the change was
  * written, so the signature can be checked again from the row alone.
  *
+ * Each row names who made its signature (`signer`, `guardianSigner.ts`): the Guardian's own key,
+ * the only signer the doors take, or the single owner of a Guardian that is a contract account,
+ * with the block at which the account answered for the signature. A change that does not name its
+ * signer is refused. The check from the row alone (`storedGrantChangeChecks`) reads a key's
+ * signature only and answers false for a contract's row, until it reads `signer`: so it changes
+ * before anything writes a contract's row. That a contract account answered for its owner's
+ * signature is the chain's to say, at the row's block.
+ *
  * A narrowing is also the grant's next version, a row of `charter_grants`; a revocation is a row
  * here only, since a grant that allows nothing cannot be built. Each is written with the
  * Guardian's note in the body's event log, the three in one IMMEDIATE transaction that reads the
@@ -31,7 +45,8 @@ import { SqliteLegalBodyRepository } from "./legalBodyRepository";
  *
  * By the rules of the legal-body tables (`legalBodyInput.ts`), it throws a `LegalBodyInputError`,
  * before anything is written, for a value no row may hold: that is a bug in the caller, never the
- * outcome of a race. Hashes, the Guardian's address and the signature are stored in lower case.
+ * outcome of a race. Hashes, the Guardian's address, the signer's key and the signature are stored
+ * in lower case.
  */
 
 export type GrantChangeKind = "narrowed" | "revoked";
@@ -46,8 +61,11 @@ export interface CharterGrantChangeRow {
   fromDigest: Hex;
   /** The digest of version `fromVersion + 1`, lower-case, for a narrowing; null for a revocation. */
   toDigest: Hex | null;
-  /** Lower-case: the Guardian who signed. */
+  /** Lower-case: the Guardian in whose name the change is signed. */
   guardian: Address;
+  /** Who made the signature, its key in lower case: the Guardian itself, or the owner of a Guardian
+   *  that is a contract account. */
+  signer: GuardianSigner;
   /** Unix seconds: when the message was issued, by the server's clock. */
   issuedAt: number;
   /** 65 bytes, lower-case hex. */
@@ -60,8 +78,8 @@ export interface CharterGrantChangeRow {
   changedAt: number;
 }
 
-/** The Guardian's signed act, and the time it is written (the caller's clock), as `narrow` and
- *  `revoke` take it. */
+/** The Guardian's signed act, with who made its signature, and the time it is written (the
+ *  caller's clock), as `narrow` and `revoke` take it. */
 export type GrantChangeAct = Omit<CharterGrantChangeRow, "legalBodyId" | "kind" | "toDigest">;
 
 /**
@@ -116,7 +134,7 @@ const MAX_STATEMENT_LENGTH = 2000;
  *  bytes is their length in characters, as the table's CHECK holds. */
 const STATEMENT = new RegExp(`^[ -~]{1,${MAX_STATEMENT_LENGTH}}$`);
 
-interface Row {
+interface Row extends SignerColumns {
   legal_body_id: string;
   grant_number: number;
   from_version: number;
@@ -140,6 +158,7 @@ function toChangeRow(r: Row): CharterGrantChangeRow {
     fromDigest: r.from_digest as Hex,
     toDigest: r.to_digest as Hex | null,
     guardian: r.guardian as Address,
+    signer: guardianSignerOf(r),
     issuedAt: r.issued_at,
     signature: r.signature as Hex,
     signedDigest: r.signed_digest as Hex,
@@ -174,6 +193,7 @@ function rowOfAct(
     throw new LegalBodyInputError(
       `statement must be 1 to ${MAX_STATEMENT_LENGTH} characters of printable ASCII`,
     );
+  const guardian = requireAddress("guardian", change.guardian);
   return {
     legal_body_id: requireBodyId(legalBodyId),
     grant_number: requireWholeFromOne("grantNumber", change.grantNumber),
@@ -181,12 +201,13 @@ function rowOfAct(
     kind,
     from_digest: requireHash("fromDigest", change.fromDigest),
     to_digest: toDigest,
-    guardian: requireAddress("guardian", change.guardian).toLowerCase(),
+    guardian: guardian.toLowerCase(),
     issued_at: requireSeconds("issuedAt", change.issuedAt),
     signature: change.signature.toLowerCase(),
     signed_digest: requireHash("signedDigest", change.signedDigest),
     statement: change.statement,
     changed_at: requireSeconds("changedAt", change.changedAt),
+    ...signerColumns(change.signer, guardian),
   };
 }
 
@@ -204,9 +225,11 @@ export class SqliteCharterGrantChangeRepository implements CharterGrantChangeRep
       insert: db.prepare(
         `INSERT INTO charter_grant_changes
            (legal_body_id, grant_number, from_version, kind, from_digest, to_digest, guardian,
-            issued_at, signature, signed_digest, statement, changed_at)
+            issued_at, signature, signed_digest, statement, changed_at, signer_kind,
+            signature_checked_block, signer_key)
          VALUES (@legal_body_id, @grant_number, @from_version, @kind, @from_digest, @to_digest,
-                 @guardian, @issued_at, @signature, @signed_digest, @statement, @changed_at)`,
+                 @guardian, @issued_at, @signature, @signed_digest, @statement, @changed_at,
+                 @signer_kind, @signature_checked_block, @signer_key)`,
       ),
       // The primary key (legal_body_id, grant_number, from_version) answers these three from its
       // index: the body's rows are a range of it.

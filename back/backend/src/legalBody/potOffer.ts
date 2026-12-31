@@ -40,15 +40,39 @@ export const POT_CONTRACTS_SLOW_RETRY_MS = 600_000;
 /** How many checks in a row that could not read the node before their line is CRITICAL. */
 export const POT_UNREADABLE_CRITICAL_FROM = 5;
 
-/** The pot's flag, and its retry. */
-export interface PotContractsGate {
-  /** True only once a check has resolved: the seven contracts hold the pinned code. */
+/** A flag over a check of pinned contracts, and its retry. */
+export interface ContractsGate {
+  /** True only once a check has resolved: every contract holds the pinned code. */
   offered(): boolean;
   /** Settles when the first check has, whichever way: never rejects. */
   readonly firstCheck: Promise<void>;
   /** Ends the retry: no check starts after it (shutdown). */
   stop(): void;
 }
+
+/** The pot's flag, and its retry. */
+export type PotContractsGate = ContractsGate;
+
+/** What a gate calls itself, and how it knows its own check's error. */
+export interface ContractsGateNames {
+  /** The contracts, as the boot lines say them: "pot contracts". */
+  contracts: string;
+  /** How many the check reads, for the verified line. */
+  count: number;
+  /** The ops line of a check that did not resolve, and of the one that did. */
+  offEvent: string;
+  onEvent: string;
+  /** The named error the check throws, whose `reason` chooses the lines and the next check. */
+  isNotVerified(err: unknown): err is Error & { reason: "unreadable" | "mismatch" };
+}
+
+const POT_GATE: ContractsGateNames = {
+  contracts: "pot contracts",
+  count: 7,
+  offEvent: "legal_body_pot_off",
+  onEvent: "legal_body_pot_on",
+  isNotVerified: (err) => err instanceof PotContractsNotVerifiedError,
+};
 
 type Log = (level: "info" | "error", line: string) => void;
 /** Where the gate's ops lines go: the process's `opsLog` unless a test gives its own. */
@@ -62,20 +86,19 @@ const consoleLog: Log = (level, line) => {
 /** What a failed check found, as the ops line's `code` says it. */
 type Failure = "unreadable" | "mismatch" | "unexpected";
 
-function failureOf(err: unknown): Failure {
-  return err instanceof PotContractsNotVerifiedError ? err.reason : "unexpected";
+function failureOf(err: unknown, names: ContractsGateNames): Failure {
+  return names.isNotVerified(err) ? err.reason : "unexpected";
 }
 
 /** The boot line of a check that did not resolve: the named error's own message (it begins with its
  *  reason), or the name and first line of any other. */
-function notVerifiedLine(err: unknown): string {
-  const why =
-    err instanceof PotContractsNotVerifiedError
-      ? err.message
-      : err instanceof Error
-        ? `unexpected ${err.name}: ${err.message.split("\n")[0]}`
-        : "unexpected: the check threw something that is not an error";
-  return `[boot] pot contracts NOT verified: ${why}`;
+function notVerifiedLine(err: unknown, names: ContractsGateNames): string {
+  const why = names.isNotVerified(err)
+    ? err.message
+    : err instanceof Error
+      ? `unexpected ${err.name}: ${err.message.split("\n")[0]}`
+      : "unexpected: the check threw something that is not an error";
+  return `[boot] ${names.contracts} NOT verified: ${why}`;
 }
 
 /** The fields of a failed check's ops line: a code and a count, never the error. */
@@ -86,21 +109,31 @@ function offFields(failure: Failure, unreadableInARow: number): Record<string, u
     : { level: "warn", code: failure, consecutive: unreadableInARow };
 }
 
-/**
- * Starts the check at once and answers the flag. `check` is the start-up check of the seven
- * contracts on `chainId`'s table; `log` writes the boot lines (the console unless given), `ops` the
- * ops lines (`opsLog` unless given); the retries are `retryMs` after a node that could not be read
- * (once a minute unless given) and `slowRetryMs` after anything else (ten minutes unless given).
- * The retry's timer never keeps the process alive.
- */
-export function startPotContractsGate(p: {
+/** What a gate is started with. `check` is the start-up check of the contracts on `chainId`'s
+ *  table; `log` writes the boot lines (the console unless given), `ops` the ops lines (`opsLog`
+ *  unless given); the retries are `retryMs` after a node that could not be read (once a minute
+ *  unless given) and `slowRetryMs` after anything else (ten minutes unless given). */
+type GateStart = {
   check: () => Promise<void>;
   chainId: number;
   log?: Log;
   ops?: OpsWrite;
   retryMs?: number;
   slowRetryMs?: number;
-}): PotContractsGate {
+};
+
+/** The pot's gate: starts the check at once and answers the flag. */
+export function startPotContractsGate(p: GateStart): PotContractsGate {
+  return startContractsGate({ ...p, names: POT_GATE });
+}
+
+/**
+ * The gate itself, for the pot and for any other feature built from pinned contracts
+ * (`guardianAccount/accountGate.ts`): the same retries, lines and alert rule, under each one's own
+ * names. Starts the check at once and answers the flag. The retry's timer never keeps the process
+ * alive.
+ */
+export function startContractsGate(p: GateStart & { names: ContractsGateNames }): ContractsGate {
   const log = p.log ?? consoleLog;
   const ops = p.ops ?? opsLog;
   const retryMs = p.retryMs ?? POT_CONTRACTS_RETRY_MS;
@@ -117,11 +150,11 @@ export function startPotContractsGate(p: {
     try {
       await p.check();
     } catch (err) {
-      const failure = failureOf(err);
+      const failure = failureOf(err, p.names);
       failures += 1;
       unreadableInARow = failure === "unreadable" ? unreadableInARow + 1 : 0;
-      log("error", notVerifiedLine(err));
-      ops("legal_body_pot_off", offFields(failure, unreadableInARow));
+      log("error", notVerifiedLine(err, p.names));
+      ops(p.names.offEvent, offFields(failure, unreadableInARow));
       if (!stopped) {
         timer = setTimeout(
           () => {
@@ -136,8 +169,11 @@ export function startPotContractsGate(p: {
     }
     verified = true;
     unreadableInARow = 0;
-    log("info", `[boot] pot contracts verified on-chain: 7 code hashes on chain ${p.chainId}`);
-    ops("legal_body_pot_on", { level: "info", afterFailures: failures });
+    log(
+      "info",
+      `[boot] ${p.names.contracts} verified on-chain: ${p.names.count} code hashes on chain ${p.chainId}`,
+    );
+    ops(p.names.onEvent, { level: "info", afterFailures: failures });
   };
 
   return {
@@ -161,7 +197,7 @@ export function potGateOff(p: { log?: Log; ops?: OpsWrite } = {}): PotContractsG
   const log = p.log ?? consoleLog;
   const ops = p.ops ?? opsLog;
   log("info", "[boot] pot kept off by LEGAL_BODY_POT=off: its seven contracts are not checked");
-  ops("legal_body_pot_off", { level: "warn", code: "setting" });
+  ops(POT_GATE.offEvent, { level: "warn", code: "setting" });
   return {
     offered: () => false,
     firstCheck: Promise.resolve(),

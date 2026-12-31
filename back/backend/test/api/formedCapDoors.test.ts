@@ -22,11 +22,12 @@ import { join } from "node:path";
 import type DatabaseType from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import { companyForAgentsUnavailableMessage } from "../../src/custody";
 import type { CreateCompanyDeps } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -37,6 +38,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   TEST_PII_RING,
   identityOver,
@@ -69,8 +71,13 @@ let parties: SqliteFormationPartyRepository;
 let requests: SqliteFormationRepository;
 let payments: SqliteFormationPaymentRepository;
 let apiKeys: SqliteApiKeyStore;
+/** The account TENANT signed in to: its records, parties, companies and keys are under it. */
+let account: AccountId;
+/** The session of that sign-in. Made before any test runs, so a request writes nothing for it
+ *  (the write-lock case times the create alone). */
+let session: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "formed-cap-doors-"));
   path = join(dir, "novi.db");
   db = openDatabase(path);
@@ -84,6 +91,11 @@ beforeEach(() => {
   requests = new SqliteFormationRepository(db);
   payments = new SqliteFormationPaymentRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
+  ({ accountId: account, token: session } = await signInAs(
+    sessionDepsOf(db),
+    { address: TENANT },
+    JWT_SECRET,
+  ));
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -102,8 +114,8 @@ function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
   const store = new SqliteWorldStore(db);
   const identityRepo = new SqliteIdentityRepository(db);
   const now = Date.now();
-  recordHuman(store, TENANT, NULLIFIER, now - DAY_MS);
-  recordIdentity(identityRepo, TENANT, {
+  recordHuman(store, account, NULLIFIER, now - DAY_MS);
+  recordIdentity(identityRepo, account, {
     at: now - 30 * DAY_MS,
     expiresAt: now + 3 * 365 * DAY_MS,
     nullifier: NULLIFIER,
@@ -115,6 +127,7 @@ function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
     parties,
     requests,
     pin,
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production",
     legalTexts: legalTextsWithStatus({ agreement: "approved" }),
     sandboxSyntheticPii: false,
@@ -131,6 +144,7 @@ function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     repo,
     companies,
     apiKeys,
@@ -161,17 +175,16 @@ function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
 type App = ReturnType<typeof app>;
 
 async function post(application: App, route: string, body: unknown = {}): Promise<Response> {
-  const { token } = await signSession(TENANT, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
   return application.request(route, {
     method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${session}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
 }
 
 function newParty(): string {
   return parties.create({
-    tenantId: TENANT,
+    tenantId: account,
     legalFirstName: "Ada",
     legalLastName: "Example",
     email: "person@example.com",
@@ -250,8 +263,8 @@ describe("a deployment without the full product", () => {
     expect(await refused.json()).toEqual({
       error: { code: "validation_error", message: companyForAgentsUnavailableMessage() },
     });
-    expect(companies.listByTenant(TENANT)).toHaveLength(0);
-    expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
+    expect(companies.listByTenant(account)).toHaveLength(0);
+    expect(parties.findOwned(account, partyId)!.companyId).toBeNull();
 
     // The same party, for a legal body: every gate of the formed door passes on this box, so the
     // company is created and owes its fee.
@@ -259,7 +272,7 @@ describe("a deployment without the full product", () => {
     expect(formed.status).toBe(201);
     const { companyId } = (await formed.json()) as { companyId: string };
     expect(companies.find(companyId)).toMatchObject({ purposeKind: "legal_body", status: "draft" });
-    expect(parties.findOwned(TENANT, partyId)!.companyId).toBe(companyId);
+    expect(parties.findOwned(account, partyId)!.companyId).toBe(companyId);
   });
 
   test('the check after the start, a body of {"partyId":"check"} and nothing else, answers 400 with the sentence and creates nothing', async () => {
@@ -274,7 +287,7 @@ describe("a deployment without the full product", () => {
     expect(companyForAgentsUnavailableMessage()).toMatch(
       /^a company for agents is not available on this deployment: it serves the legal-body product only/,
     );
-    expect(companies.listByTenant(TENANT)).toHaveLength(0);
+    expect(companies.listByTenant(account)).toHaveLength(0);
     expect(db.prepare("SELECT COUNT(*) AS n FROM companies").get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT COUNT(*) AS n FROM formation_requests").get()).toEqual({ n: 0 });
   });
@@ -313,7 +326,7 @@ describe("a re-quote at the cap, at both doors", () => {
     const companyId = await expiredDraftAtTheCap(application);
     const mcp = await startMcpTestClient(
       application,
-      apiKeys.mint(TENANT, { capability: "provision" }).key,
+      apiKeys.mint({ accountId: account, wallet: TENANT }, { capability: "provision" }).key,
     );
     try {
       const out = (await mcp.client.callTool({

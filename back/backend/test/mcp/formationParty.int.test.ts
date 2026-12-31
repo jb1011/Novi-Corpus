@@ -8,10 +8,10 @@
  */
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import type { GuardianPasskey } from "../../src/adapters/turnkey/provisioner";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
-import { signSession } from "../../src/auth/session";
 import { ssnNotOnThisDoorMessage } from "../../src/formation";
 import { createCompany } from "../../src/formation/company";
 import { describeIndustryLabels } from "../../src/formation/naicsLabels";
@@ -24,6 +24,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -78,9 +79,20 @@ let repo: SqliteEntityRepository;
 let parties: SqliteFormationPartyRepository;
 let apiKeys: SqliteApiKeyStore;
 let passkeys: SqlitePasskeyStore;
-beforeEach(() => {
+/** The accounts TENANT and OTHER signed in to, as callers, and TENANT's session. */
+let caller: Caller;
+let otherCaller: Caller;
+let token: string;
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // Both wallets sign in first: their parties, passkeys, agents and companies are under the
+  // accounts they open.
+  const signedIn = await signInAs(sessionDepsOf(db), { address: TENANT }, "s");
+  caller = { accountId: signedIn.accountId, wallet: TENANT };
+  token = signedIn.token;
+  const other = await signInAs(sessionDepsOf(db), { address: OTHER }, "s");
+  otherCaller = { accountId: other.accountId, wallet: OTHER };
   repo = new SqliteEntityRepository(db);
   parties = new SqliteFormationPartyRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
@@ -121,6 +133,7 @@ function buildTestApp(
     chainId: 5042002,
     jwtSecret: "s",
     jwtTtlSec: 3600,
+    ...sessionDepsOf(db),
     repo,
     runner,
     passkeyRpId: "wizard.local",
@@ -170,7 +183,7 @@ const textOf = (res: unknown) => (res as { content: { text: string }[] }).conten
 
 test("the tool exists only where formation does, and its description carries the capability note", async () => {
   const on = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const names = await withClient(on, key, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -184,7 +197,7 @@ test("the tool exists only where formation does, and its description carries the
   expect(desc).toMatch(/Formation is REQUIRED on this deployment \(doola, sandbox\)/);
 
   const off = buildTestApp(undefined);
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(caller, { capability: "provision" });
   const offNames = await withClient(off, key2, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -193,21 +206,21 @@ test("the tool exists only where formation does, and its description carries the
 
 test("real PII in, an opaque handle out — and the tenant is the KEY's, never an argument", async () => {
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const out = await withClient(app, key, async (c) =>
     textOf(await c.callTool({ name: "create_formation_party", arguments: REAL_PARTY })),
   );
   const { partyId } = JSON.parse(out);
   expect(Object.keys(JSON.parse(out))).toEqual(["partyId"]);
-  expect(parties.findOwned(TENANT, partyId)).toBeDefined();
-  expect(parties.findOwned(OTHER, partyId)).toBeUndefined();
+  expect(parties.findOwned(caller.accountId, partyId)).toBeDefined();
+  expect(parties.findOwned(otherCaller.accountId, partyId)).toBeUndefined();
 });
 
 test("C6: create_formation_party refuses a real party with no phone, exactly as REST does", async () => {
   // Both intake surfaces run the SAME `FormationPartySchema`, so a phone-less identity cannot
   // enter the table through the agent-first door either.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const { phone: _dropped, ...noPhone } = REAL_PARTY;
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: noPhone }),
@@ -225,7 +238,7 @@ test("an `ssn` argument is REFUSED here too, and NOTHING is created", async () =
   // helpfully passed one here got back a partyId, with the number thrown away and still sitting
   // in the client's context window and its logs — which is the entire harm §4.1 exists to prevent.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
 
   const tool = await withClient(app, key, async (c) =>
     (await c.listTools()).tools.find((t) => t.name === "create_formation_party"),
@@ -255,7 +268,7 @@ test("an `ssn` argument is REFUSED here too, and NOTHING is created", async () =
 
 test("it needs the provision capability and a tenant-wide key (onboard_agent's rung)", async () => {
   const app = buildTestApp({ required: true });
-  const { key: readKey } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key: readKey } = apiKeys.mint(caller, { capability: "read" });
   const res = await withClient(app, readKey, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: REAL_PARTY }),
   );
@@ -265,7 +278,7 @@ test("it needs the provision capability and a tenant-wide key (onboard_agent's r
 
 test("the synthetic rule is refused in BOTH directions, with the REST wording", async () => {
   const sandbox = buildTestApp({ required: true, syntheticPii: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const refused = await withClient(sandbox, key, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: REAL_PARTY }),
   );
@@ -275,10 +288,10 @@ test("the synthetic rule is refused in BOTH directions, with the REST wording", 
   const ok = await withClient(sandbox, key, async (c) =>
     textOf(await c.callTool({ name: "create_formation_party", arguments: { synthetic: true } })),
   );
-  expect(parties.findOwned(TENANT, JSON.parse(ok).partyId)!.synthetic).toBe(true);
+  expect(parties.findOwned(caller.accountId, JSON.parse(ok).partyId)!.synthetic).toBe(true);
 
   const prod = buildTestApp({ required: true, syntheticPii: false });
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(caller, { capability: "provision" });
   const prodRefused = await withClient(prod, key2, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: { synthetic: true } }),
   );
@@ -296,14 +309,14 @@ const MCP_INTAKE = {
 
 test("REQUIRED: onboard_agent without a partyId is refused with the REST message, nothing claimed", async () => {
   const app = buildTestApp({ required: true });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "onboard_agent", arguments: { spec: VALID_SPEC, passkeyId: handle } }),
   );
   expect((res as { isError?: boolean }).isError).toBe(true);
   expect(textOf(res)).toMatch(/formation is required on this deployment/);
-  expect(repo.listByTenant(TENANT)).toHaveLength(0);
+  expect(repo.listByTenant(caller.accountId)).toHaveLength(0);
 });
 
 test("A3: a partyId on onboard_agent is REFUSED — declared so it cannot be silently stripped", async () => {
@@ -311,8 +324,8 @@ test("A3: a partyId on onboard_agent is REFUSED — declared so it cannot be sil
   // before the handler runs, so a model that had just called `create_formation_party` and passed
   // the handle here would have got back an entity id with nothing filed — and no way to tell.
   const app = buildTestApp({ required: true });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   await withClient(app, key, async (c) => {
     const tool = (await c.listTools()).tools.find((t) => t.name === "onboard_agent")!;
     expect(Object.keys(tool.inputSchema.properties ?? {})).toContain("partyId");
@@ -328,13 +341,13 @@ test("A3: a partyId on onboard_agent is REFUSED — declared so it cannot be sil
     expect((res as { isError?: boolean }).isError).toBe(true);
     expect(textOf(res)).toMatch(/partyId is not accepted here/);
   });
-  expect(repo.listByTenant(TENANT)).toHaveLength(0);
+  expect(repo.listByTenant(caller.accountId)).toHaveLength(0);
 });
 
 test("REQUIRED: create_company then onboard_agent — and the party is single-use at the CREATE", async () => {
   const app = buildTestApp({ required: true });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
       textOf(await c.callTool({ name: "create_formation_party", arguments: REAL_PARTY })),
@@ -362,13 +375,13 @@ test("REQUIRED: create_company then onboard_agent — and the party is single-us
     });
     expect(textOf(second)).toMatch(/unknown, not yours, or already bound/);
   });
-  expect(repo.listByTenant(TENANT)).toHaveLength(1);
+  expect(repo.listByTenant(caller.accountId)).toHaveLength(1);
 });
 
 test("a FOREIGN party is refused at the CREATE door, as if it did not exist", async () => {
   const app = buildTestApp({ required: true });
   const foreign = parties.create({
-    tenantId: OTHER,
+    tenantId: otherCaller.accountId,
     legalFirstName: "Grace",
     legalLastName: "Hopper",
     email: "grace@example.com",
@@ -381,18 +394,18 @@ test("a FOREIGN party is refused at the CREATE door, as if it did not exist", as
     country: "USA",
     synthetic: false,
   });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "create_company", arguments: { partyId: foreign, ...MCP_INTAKE } }),
   );
   expect(textOf(res)).toMatch(/unknown, not yours, or already bound/);
-  expect(repo.listByTenant(TENANT)).toHaveLength(0);
+  expect(repo.listByTenant(caller.accountId)).toHaveLength(0);
 });
 
 test("NOT required: onboard_agent without a partyId succeeds", async () => {
   const app = buildTestApp({ required: false });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "onboard_agent", arguments: { spec: VALID_SPEC, passkeyId: handle } }),
   );
@@ -404,8 +417,8 @@ test("MIRROR: custody is refused BEFORE formation, exactly as on REST", async ()
   // surfaces — that ordering is what makes the two doors interchangeable, and if it ever
   // diverges this test and its REST twin disagree.
   const app = buildTestApp({ required: true });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({
       name: "onboard_agent",
@@ -433,7 +446,7 @@ test("the quota refuses create_company, which is the door that spends", async ()
   // It used to be asserted on onboard_agent, because A1's shim made that the spending door. A3
   // moved the money to `create_company` and the quota went with it.
   const app = buildTestApp({ required: true, maxPerTenant: 1 });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   await withClient(app, key, async (c) => {
     const first = JSON.parse(
       textOf(await c.callTool({ name: "create_formation_party", arguments: REAL_PARTY })),
@@ -455,7 +468,7 @@ test("the quota refuses create_company, which is the door that spends", async ()
     });
     expect(textOf(res)).toMatch(/formation quota exhausted/);
   });
-  expect(new SqliteCompanyRepository(db).listByTenant(TENANT)).toHaveLength(1);
+  expect(new SqliteCompanyRepository(db).listByTenant(caller.accountId)).toHaveLength(1);
 });
 
 // ── COMPANIES over MCP (design 2026-08-26 §7) ───────────────────────────────────────────────
@@ -486,7 +499,7 @@ const COMPANY_DETAIL_ONLY_KEYS = ["status", "synthetic", "formationStatus", "pay
 
 test("create_company is gated on FORMATION; list_companies on the company store, like REST", async () => {
   const on = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const tools = await withClient(on, key, async (c) => (await c.listTools()).tools);
   const create = tools.find((t) => t.name === "create_company")!;
   expect(create).toBeDefined();
@@ -519,7 +532,7 @@ test("create_company is gated on FORMATION; list_companies on the company store,
   expect(create.description).toMatch(/…and \d+ more\)/);
 
   const off = buildTestApp(undefined);
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(caller, { capability: "provision" });
   const offNames = await withClient(off, key2, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -539,7 +552,7 @@ test("an `ssn` argument is REFUSED, loudly, and NOTHING is created", async () =>
   // indication the field had been thrown away — and with the number still sitting in the client's
   // context window and its logs, which is the entire harm §4.1 exists to prevent.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
 
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -571,8 +584,8 @@ test("an `ssn` argument is REFUSED, loudly, and NOTHING is created", async () =>
 
 test("MCP and REST mint the SAME company — one domain function, one set of refusals", async () => {
   const app = buildTestApp({ required: true });
-  const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const handle = passkeys.store(caller, VALID_PASSKEY);
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
 
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -651,8 +664,7 @@ test("PARITY: get_company and GET /companies/:companyId answer with the SAME bod
   // browser one. Both doors now render through ONE function over ONE dependency object, and this
   // asserts the result rather than the wiring, on the same app and the same row.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
-  const { token } = await signSession(TENANT, "s", 3600, Math.floor(Date.now() / 1000));
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
 
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -697,9 +709,9 @@ test("PARITY: get_company and GET /companies/:companyId answer with the SAME bod
 
 test("PARITY: get_company is tenant-scoped, and unknown reads exactly like not-yours", async () => {
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const otherApp = buildTestApp({ required: true });
-  const { key: otherKey } = apiKeys.mint(OTHER, { capability: "provision" });
+  const { key: otherKey } = apiKeys.mint(otherCaller, { capability: "provision" });
 
   const companyId = await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -741,7 +753,7 @@ test("the party-edit door exists on MCP too, takes no ssn, and is gated on forma
   // A park with a browser-only exit is a park an agent-first caller cannot leave — and they can
   // reach it, because `create_formation_party` is theirs.
   const on = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   const tools = await withClient(on, key, async (c) => (await c.listTools()).tools);
   const tool = tools.find((t) => t.name === "update_company_party");
   expect(tool).toBeDefined();
@@ -769,7 +781,7 @@ test("the party-edit door exists on MCP too, takes no ssn, and is gated on forma
   expect(tool!.description).toMatch(/awaitingPartyEdit/);
 
   const off = buildTestApp(undefined);
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(caller, { capability: "provision" });
   const offNames = await withClient(off, key2, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -778,8 +790,7 @@ test("the party-edit door exists on MCP too, takes no ssn, and is gated on forma
 
 test("MCP and REST edit through ONE function: same refusals, same strictness, same result", async () => {
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
-  const { token } = await signSession(TENANT, "s", 3600, Math.floor(Date.now() / 1000));
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
 
   await withClient(app, key, async (c) => {
     const { partyId, companyId } = await mcpCompanyWithParty(c);
@@ -790,7 +801,7 @@ test("MCP and REST edit through ONE function: same refusals, same strictness, sa
       arguments: { companyId, ...corrected },
     });
     expect(JSON.parse(textOf(ok))).toEqual({ partyId });
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe("grace@example.com");
+    expect(parties.findOwned(caller.accountId, partyId)!.email).toBe("grace@example.com");
 
     // A name is never edited: the edit schema REST parses refuses it by name, here too.
     const named = await c.callTool({
@@ -799,7 +810,7 @@ test("MCP and REST edit through ONE function: same refusals, same strictness, sa
     });
     expect((named as { isError?: boolean }).isError).toBe(true);
     expect(textOf(named)).toContain("legalFirstName");
-    expect(parties.findOwned(TENANT, partyId)!.legalFirstName).toBe("Ada");
+    expect(parties.findOwned(caller.accountId, partyId)!.legalFirstName).toBe("Ada");
 
     // The SAME `.strict()` schema REST parses: an `ssn` key is refused by the schema itself
     // rather than by a check somebody has to remember to write on each surface.
@@ -811,7 +822,7 @@ test("MCP and REST edit through ONE function: same refusals, same strictness, sa
     expect(textOf(withSsn)).toBe(ssnNotOnThisDoorMessage());
     expect(textOf(withSsn)).not.toMatch(/\d{3}-\d{2}-\d{4}/);
     // The refusal is the WHOLE answer: the identity is untouched.
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe("grace@example.com");
+    expect(parties.findOwned(caller.accountId, partyId)!.email).toBe("grace@example.com");
 
     // …and the ownership refusal is the same sentence every other company door gives.
     const foreign = await c.callTool({
@@ -854,7 +865,7 @@ test("ADDRESSING: two parked companies, one tenant — the edit cannot reach the
   // between a mistyped handle and an identity swap on the wrong Wyoming LLC was the freeze, and
   // an unopened filing passes it.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   await withClient(app, key, async (c) => {
     const a = await mcpCompanyWithParty(c, ["Alpha One", "Alpha Two", "Alpha Three"]);
     const b = await mcpCompanyWithParty(c, ["Beta One", "Beta Two", "Beta Three"]);
@@ -864,14 +875,14 @@ test("ADDRESSING: two parked companies, one tenant — the edit cannot reach the
       arguments: { companyId: a.companyId, ...PARTY_WITHOUT_NAMES, email: "grace@example.com" },
     });
     expect(JSON.parse(textOf(ok))).toEqual({ partyId: a.partyId });
-    expect(parties.findOwned(TENANT, a.partyId)!.email).toBe("grace@example.com");
-    expect(parties.findOwned(TENANT, b.partyId)!.email).toBe(REAL_PARTY.email);
+    expect(parties.findOwned(caller.accountId, a.partyId)!.email).toBe("grace@example.com");
+    expect(parties.findOwned(caller.accountId, b.partyId)!.email).toBe(REAL_PARTY.email);
   });
 });
 
 test("update_company_party needs the PROVISION rung — it decides whose name a filing carries", async () => {
   const app = buildTestApp({ required: true });
-  const { key: readKey } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key: readKey } = apiKeys.mint(caller, { capability: "read" });
   const res = await withClient(app, readKey, async (c) =>
     c.callTool({
       name: "update_company_party",
@@ -887,7 +898,7 @@ test("SYNTHETIC GATE: update_company_party refuses both directions, in the creat
   // neither half of the gate, so a sandbox deployment's agent-first caller could write a real
   // identity over the labeled fixture and have it filed to doola's development environment.
   const sandbox = buildTestApp({ required: true, syntheticPii: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(caller, { capability: "provision" });
   await withClient(sandbox, key, async (c) => {
     const { partyId } = JSON.parse(
       textOf(await c.callTool({ name: "create_formation_party", arguments: { synthetic: true } })),
@@ -906,11 +917,11 @@ test("SYNTHETIC GATE: update_company_party refuses both directions, in the creat
     });
     expect((refused as { isError?: boolean }).isError).toBe(true);
     expect(textOf(refused)).toMatch(/FORMATION_SANDBOX_SYNTHETIC_PII/);
-    expect(parties.findOwned(TENANT, partyId)!.email).not.toBe(REAL_PARTY.email);
+    expect(parties.findOwned(caller.accountId, partyId)!.email).not.toBe(REAL_PARTY.email);
   });
 
   const prod = buildTestApp({ required: true, syntheticPii: false });
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(caller, { capability: "provision" });
   await withClient(prod, key2, async (c) => {
     const { partyId, companyId } = await mcpCompanyWithParty(c);
     db.prepare("UPDATE formation_parties SET synthetic = 1 WHERE party_id = ?").run(partyId);
@@ -920,6 +931,6 @@ test("SYNTHETIC GATE: update_company_party refuses both directions, in the creat
     });
     expect((refused as { isError?: boolean }).isError).toBe(true);
     expect(textOf(refused)).toMatch(/synthetic formation parties are refused/);
-    expect(parties.findOwned(TENANT, partyId)!.email).toBe(REAL_PARTY.email);
+    expect(parties.findOwned(caller.accountId, partyId)!.email).toBe(REAL_PARTY.email);
   });
 });

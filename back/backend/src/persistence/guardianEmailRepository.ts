@@ -1,9 +1,10 @@
 import type Database from "better-sqlite3";
-import { LegalBodyInputError, checksummed, requireAddress, requireSeconds } from "./legalBodyInput";
+import { accountIdFromStored, accountIdLower, requireAccountId } from "../accounts/accountId";
+import { LegalBodyInputError, requireSeconds } from "./legalBodyInput";
 
 /**
- * THE GUARDIAN'S RECORDED EMAIL ADDRESS: one address per Guardian, the Guardian being the tenant's
- * wallet, stored in lower case. The notice sent before a grant is served for the Guardian Wallet's
+ * THE GUARDIAN'S RECORDED EMAIL ADDRESS: one address per account, kept under the account id, which
+ * is stored in lower case. The notice sent before a grant is served for the Guardian Wallet's
  * signature goes to it. The table, and the guards the database itself holds (a first row is
  * version 1, a change moves the version by one, a clear drops only the previous address, no row is
  * deleted), are `guardian_emails` in db.ts.
@@ -115,8 +116,11 @@ function toRecord(r: Row): GuardianEmail {
   };
 }
 
-/** The wallet in the spelling rows store it: lower case. Undefined when it is not a wallet. */
-const storedTenant = (tenantId: string): string | undefined => checksummed(tenantId)?.toLowerCase();
+/** The account id in the spelling rows store it: lower case. Undefined when it is not one. */
+const storedTenant = (tenantId: string): string | undefined => {
+  const id = accountIdFromStored(tenantId);
+  return id === null ? undefined : accountIdLower(id);
+};
 
 export class SqliteGuardianEmailRepository implements GuardianEmailRepository {
   private readonly stmts;
@@ -161,7 +165,7 @@ export class SqliteGuardianEmailRepository implements GuardianEmailRepository {
   }
 
   record(tenantId: string, email: string, at: number): { row: GuardianEmail; written: boolean } {
-    const tenant = requireAddress("tenantId", tenantId).toLowerCase();
+    const tenant = accountIdLower(requireAccountId("tenantId", tenantId));
     requireSeconds("at", at);
     if (typeof email !== "string") throw new LegalBodyInputError("email must be a string");
     // IMMEDIATE: the write lock is held from the read of the row, so no other writer can change the

@@ -11,11 +11,13 @@
  * company is an invention.
  */
 import type Database from "better-sqlite3";
+import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
-import { signSession } from "../../src/auth/session";
 import type { CreateCompanyDeps } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -33,10 +35,10 @@ import { SqliteFormationPaymentRepository } from "../../src/persistence/formatio
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
-  type Signer,
   customerCompanyDeps,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
@@ -68,7 +70,14 @@ let nowMs: number;
 /** How many transactions the entity repository, the formed door's deps, was asked for. */
 let opened: number;
 
-beforeEach(() => {
+/** The owner's account, opened by its sign-in before each test (`signInAs`); the stranger signs
+ *  in too, and holds no row. */
+let ownerAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) => (await signInAs(sessionDepsOf(db), who)).token;
+
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
@@ -82,7 +91,9 @@ beforeEach(() => {
   nowMs = Math.floor(Date.now() / 1000) * 1000;
   opened = 0;
   vi.spyOn(console, "log").mockImplementation(() => {});
-  recordHuman(store, owner.address, "1001", nowMs);
+  ownerAccount = (await signInAs(sessionDepsOf(db), owner)).accountId;
+  await signInAs(sessionDepsOf(db), stranger);
+  recordHuman(store, ownerAccount, "1001", nowMs);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -103,6 +114,7 @@ function makeApp(opts: { formation?: boolean } = {}) {
     parties,
     requests,
     pin,
+    guardianFacts: guardianFactsOf(db),
     legalBodyEnvironment: "production",
     sandboxSyntheticPii: false,
     maxPerTenant: 10,
@@ -120,6 +132,7 @@ function makeApp(opts: { formation?: boolean } = {}) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(db),
     chainId: customer.chainId,
     repo: counted,
     companies,
@@ -157,11 +170,6 @@ function makeApp(opts: { formation?: boolean } = {}) {
 }
 type App = ReturnType<typeof makeApp>;
 
-async function sessionOf(who: Signer): Promise<string> {
-  const { token } = await signSession(who.address, JWT_SECRET, 3600, Math.floor(Date.now() / 1000));
-  return token;
-}
-
 async function post(app: App, path: string, token: string, body?: object): Promise<Response> {
   return app.request(path, {
     method: "POST",
@@ -194,7 +202,7 @@ function doolaCompany(purposeKind: CompanyPurposeKind = "legal_body"): {
   partyId: string;
 } {
   const partyId = parties.create({
-    tenantId: owner.address,
+    tenantId: ownerAccount,
     legalFirstName: "Ada",
     legalLastName: "Example",
     email: "person@example.com",
@@ -208,7 +216,7 @@ function doolaCompany(purposeKind: CompanyPurposeKind = "legal_body"): {
     synthetic: false,
   });
   const companyId = companies.create({
-    tenantId: owner.address,
+    tenantId: ownerAccount,
     status: "ready",
     provider: "doola",
     environment: "production",
@@ -219,7 +227,7 @@ function doolaCompany(purposeKind: CompanyPurposeKind = "legal_body"): {
     intakeSynthesized: false,
     purposeKind,
   });
-  expect(parties.bindToCompany(partyId, companyId, owner.address)).toBe(true);
+  expect(parties.bindToCompany(partyId, companyId, ownerAccount)).toBe(true);
   return { companyId, partyId };
 }
 
@@ -231,7 +239,7 @@ async function errorOf(res: Response): Promise<{ status: number; code: string; m
 describe("the abandon door dispatches by provider", () => {
   test("a customer's own company still goes to the customer abandon: its declarant is erased", async () => {
     const app = makeApp();
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const companyId = await declared(app, token);
 
     const res = await abandon(app, companyId, token);
@@ -244,7 +252,7 @@ describe("the abandon door dispatches by provider", () => {
 
   test("a company formed for a legal body goes to the formed abandon, in the write lock's transaction", async () => {
     const app = makeApp();
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const { companyId, partyId } = doolaCompany();
 
     const res = await abandon(app, companyId, token);
@@ -252,13 +260,13 @@ describe("the abandon door dispatches by provider", () => {
     expect(await res.text()).toBe("");
     expect(companies.find(companyId)!.status).toBe("abandoned");
     expect(parties.findByCompanyId(companyId)).toBeUndefined();
-    expect(parties.findOwned(owner.address, partyId)).toBeUndefined();
+    expect(parties.findOwned(ownerAccount, partyId)).toBeUndefined();
     expect(opened).toBe(1);
   });
 
   test("the formed abandon's refusals reach the caller: a filing being sent is a 409", async () => {
     const app = makeApp();
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const { companyId } = doolaCompany();
     requests.claimAllSteps(companyId);
     requests.transition(companyId, "create_provider", "pending", "submitted");
@@ -273,7 +281,7 @@ describe("the abandon door dispatches by provider", () => {
 
   test("a doola company for agents is a 409, and nothing moves", async () => {
     const app = makeApp();
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const { companyId } = doolaCompany("agent");
     expect(await errorOf(await abandon(app, companyId, token))).toEqual({
       status: 409,
@@ -287,8 +295,8 @@ describe("the abandon door dispatches by provider", () => {
   test("an unknown company and another tenant's get one 404, whatever their provider", async () => {
     const app = makeApp();
     const { companyId } = doolaCompany();
-    const theirs = await errorOf(await abandon(app, companyId, await sessionOf(stranger)));
-    const unknown = await errorOf(await abandon(app, "no-such-company", await sessionOf(owner)));
+    const theirs = await errorOf(await abandon(app, companyId, await tokenOf(stranger)));
+    const unknown = await errorOf(await abandon(app, "no-such-company", await tokenOf(owner)));
     expect(theirs).toMatchObject({ status: 404, code: "not_found" });
     expect(theirs).toEqual(unknown);
     expect(companies.find(companyId)!.status).toBe("ready");
@@ -296,7 +304,7 @@ describe("the abandon door dispatches by provider", () => {
 
   test("a deployment that forms nothing answers 503 for a formed company, and moves nothing", async () => {
     const app = makeApp({ formation: false });
-    const token = await sessionOf(owner);
+    const token = await tokenOf(owner);
     const { companyId } = doolaCompany();
     const refused = await errorOf(await abandon(app, companyId, token));
     expect(refused).toMatchObject({ status: 503, code: "unavailable" });

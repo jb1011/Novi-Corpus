@@ -14,12 +14,14 @@ import type Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { createCompany } from "../../src/formation/company";
 import { PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
+import { guardianFactsOf } from "../../src/founder/wiring";
 import type { IdentityDeps } from "../../src/identity/state";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -34,6 +36,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   NAMES_OF_RECORD,
   identityOver,
@@ -93,11 +96,16 @@ const COMPANY_INTAKE = {
 let db: Database.Database;
 let repo: SqliteEntityRepository;
 let parties: SqliteFormationPartyRepository;
-beforeEach(() => {
+/** The accounts `account` and `other` signed in to: every row of theirs is under these. */
+let accountId: AccountId;
+let otherAccountId: AccountId;
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
   repo = new SqliteEntityRepository(db);
   parties = new SqliteFormationPartyRepository(db);
+  accountId = (await signInAs(sessionDepsOf(db), account, "s")).accountId;
+  otherAccountId = (await signInAs(sessionDepsOf(db), other, "s")).accountId;
 });
 afterEach(() => {
   db.close();
@@ -106,7 +114,7 @@ afterEach(() => {
 /** The guardian as a real human, with a World row: the formed door's World gate met. */
 function realHuman(): WorldIdDeps {
   const store = new SqliteWorldStore(db);
-  recordHuman(store, account.address, "1001", Date.now());
+  recordHuman(store, accountId, "1001", Date.now());
   return worldFor(store);
 }
 
@@ -141,6 +149,7 @@ function makeApp(
     world: formation?.world,
     identity: formation?.identity,
     legalTexts: formation?.legalTexts,
+    guardianFacts: guardianFactsOf(db),
   };
   const runner = new OnboardingRunner({
     repo,
@@ -156,6 +165,7 @@ function makeApp(
     siweDomain: DOMAIN,
     chainId: CHAIN,
     jwtSecret: "s",
+    ...sessionDepsOf(db),
     jwtTtlSec: 3600,
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: "turnkey",
@@ -247,7 +257,7 @@ test("real PII in, an opaque handle out — and NOTHING else in the response", a
   // Exactly one key: echoing the stored identity back would put PII in a response body, a log,
   // and any client that persists API responses.
   expect(Object.keys(body)).toEqual(["partyId"]);
-  expect(parties.findOwned(account.address, body.partyId)!.legalFirstName).toBe("Ada");
+  expect(parties.findOwned(accountId, body.partyId)!.legalFirstName).toBe("Ada");
 });
 
 test("C6: a real party with NO PHONE is refused at intake (400), not at the filing", async () => {
@@ -273,7 +283,7 @@ test("C6: the SYNTHETIC fixture still passes — it supplies a phone of its own"
   const res = await post(app, "/formation-party", token, { synthetic: true });
   expect(res.status).toBe(201);
   const { partyId } = await res.json();
-  expect(parties.findOwned(account.address, partyId)!.phone).toBe("+13075550142");
+  expect(parties.findOwned(accountId, partyId)!.phone).toBe("+13075550142");
 });
 
 test("it requires auth, and the party belongs to the AUTHENTICATED tenant only", async () => {
@@ -291,7 +301,7 @@ test("it requires auth, and the party belongs to the AUTHENTICATED tenant only",
   const mine = await login(app);
   const theirs = await login(app, other);
   const { partyId } = await (await post(app, "/formation-party", mine, REAL_PARTY)).json();
-  expect(parties.findOwned(other.address, partyId)).toBeUndefined();
+  expect(parties.findOwned(otherAccountId, partyId)).toBeUndefined();
   // …and the other tenant cannot SPEND it: the create door refuses it as if it did not exist.
   // (It used to be onboard that proved this. A3 removed the party handle from that door, so the
   // rule is asserted where the party is now actually consumed.)
@@ -317,7 +327,7 @@ test("the body is validated as PII, not as a spec: unknown keys and bad fields a
       address: { ...REAL_PARTY.address, country: "usa" },
     })
   ).json();
-  expect(parties.findOwned(account.address, partyId)!.country).toBe("USA");
+  expect(parties.findOwned(accountId, partyId)!.country).toBe("USA");
 });
 
 test("a deployment that forms nothing has no PII surface at all (503)", async () => {
@@ -343,7 +353,7 @@ test("SANDBOX synthetic mode: real PII is REFUSED, and { synthetic: true } store
   const { partyId } = await (
     await post(app, "/formation-party", token, { synthetic: true })
   ).json();
-  const rec = parties.findOwned(account.address, partyId)!;
+  const rec = parties.findOwned(accountId, partyId)!;
   expect(rec.synthetic).toBe(true);
   expect(rec.legalFirstName).toBe("Novi Sandbox");
   expect(rec.email).toBe(`sandbox+${partyId}@novicorpus.com`);
@@ -367,7 +377,7 @@ test("REQUIRED: onboard without a partyId is refused, and NOTHING is claimed", a
   const res = await post(app, "/onboard", token, { spec: SPEC, guardianPasskey: PASSKEY });
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/formation is required on this deployment/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(accountId)).toHaveLength(0);
 });
 
 test("A3: a partyId at the onboard door is REFUSED, and NOTHING is claimed", async () => {
@@ -382,9 +392,9 @@ test("A3: a partyId at the onboard door is REFUSED, and NOTHING is claimed", asy
   const message = (await res.json()).error.message as string;
   expect(message).toMatch(/partyId is not accepted here/);
   expect(message).toMatch(/POST \/companies/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(accountId)).toHaveLength(0);
   // The party is untouched, and still spendable at the door that takes it.
-  expect(parties.findOwned(account.address, partyId)!.companyId).toBeNull();
+  expect(parties.findOwned(accountId, partyId)!.companyId).toBeNull();
 });
 
 test("REQUIRED: create-then-onboard is the whole flow, and the party is bound by the CREATE", async () => {
@@ -463,7 +473,7 @@ test("ABSENT: a partyId sent to a deployment that forms nothing is refused, neve
   });
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/formation is not available/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(accountId)).toHaveLength(0);
 });
 
 test("the tenant QUOTA refuses the CREATE, which is the door that spends", async () => {
@@ -488,9 +498,9 @@ test("the tenant QUOTA refuses the CREATE, which is the door that spends", async
   expect((await res.json()).error.message).toMatch(/formation quota exhausted/);
   // Read through a repository of its own over the SAME database — `makeApp` keeps its stores
   // private, exactly as the composition root does.
-  expect(new SqliteCompanyRepository(db).listByTenant(account.address)).toHaveLength(1);
+  expect(new SqliteCompanyRepository(db).listByTenant(accountId)).toHaveLength(1);
   // The refused party is still unbound — a refused create consumes nothing.
-  expect(parties.findOwned(account.address, second.partyId)!.companyId).toBeNull();
+  expect(parties.findOwned(accountId, second.partyId)!.companyId).toBeNull();
 });
 
 test("gate ORDER: custody is refused before formation (the REST↔MCP mirror)", async () => {
@@ -516,7 +526,7 @@ test("gate ORDER: custody is refused before formation (the REST↔MCP mirror)", 
   // …and with custody fine, the formation gate is what refuses.
   const ok = await post(app, "/onboard", token, { spec: SPEC, guardianPasskey: PASSKEY });
   expect((await ok.json()).error.message).toMatch(/formation is required on this deployment/);
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(accountId)).toHaveLength(0);
 });
 
 test("no PII reaches the entity record or its spec_json", async () => {
@@ -629,14 +639,14 @@ test("POST /companies with `for: legal_body` mints a legal-body company; without
     expect(res.status).toBe(400);
     expect((await res.json()).error.message).toMatch(/^for: /);
   }
-  expect(companies.listByTenant(account.address)).toHaveLength(2);
+  expect(companies.listByTenant(accountId)).toHaveLength(2);
 });
 
 test("PRODUCTION: POST /companies with `for: legal_body` is refused, 403 formed_door_not_offered, and nothing is written", async () => {
   // Every earlier gate of the formed door met, so the refusal is its last: a real human, the
   // guardian identity record, and the agreement of the door's pair read as approved.
   const identityRepo = new SqliteIdentityRepository(db);
-  recordIdentity(identityRepo, account.address, {
+  recordIdentity(identityRepo, accountId, {
     at: Date.now() - 24 * 60 * 60 * 1000,
     expiresAt: Date.now() + 365 * 24 * 60 * 60 * 1000,
     nullifier: "1001",
@@ -665,8 +675,8 @@ test("PRODUCTION: POST /companies with `for: legal_body` is refused, 403 formed_
     code: "formed_door_not_offered",
     message: LEGAL_BODY_SENTENCES.formed_door_not_offered,
   });
-  expect(companies.listByTenant(account.address)).toHaveLength(0);
-  expect(parties.findOwned(account.address, partyId)!.companyId).toBeNull();
+  expect(companies.listByTenant(accountId)).toHaveLength(0);
+  expect(parties.findOwned(accountId, partyId)!.companyId).toBeNull();
 
   // Without `for`, the same production deployment creates a company for agents as before.
   const agent = await post(app, "/companies", token, { partyId, ...COMPANY_INTAKE });
@@ -859,7 +869,7 @@ test("ATTACH: onboard takes a companyId, and a second agent joins the SAME filin
     });
   }
   // Billing is per COMPANY: the second agent is free, and there is still ONE party bound.
-  expect(repo.listByTenant(account.address)).toHaveLength(2);
+  expect(repo.listByTenant(accountId)).toHaveLength(2);
 });
 
 test("A3: a partyId BESIDE a valid companyId is refused too — one handle, one meaning", async () => {
@@ -909,7 +919,7 @@ test("a FOREIGN company id is refused with the same message as an unknown one", 
   // Identical: the door is not an existence oracle over another tenant's company ids.
   expect((await foreign.json()).error.message).toBe((await unknown.json()).error.message);
   // …and the OTHER tenant's company is untouched.
-  expect(repo.listByTenant(account.address)).toHaveLength(0);
+  expect(repo.listByTenant(accountId)).toHaveLength(0);
 });
 
 // ── PATCH /companies/:companyId/party (design §7, A3) ───────────────────────────────────────
@@ -933,7 +943,7 @@ test("the party-edit door rewrites the identity and answers with the handle alon
   // Exactly one key, for the reason the create gives: echoing the stored identity back would put
   // PII in a response body and in every client that caches one.
   expect(await res.json()).toEqual({ partyId });
-  expect(parties.findOwned(account.address, partyId)).toMatchObject({
+  expect(parties.findOwned(accountId, partyId)).toMatchObject({
     email: "grace@example.com",
     phone: "+13075550142",
     // The names the party was created with stay: this door never rewrites them.
@@ -965,7 +975,7 @@ test("it requires a session, and another tenant's company is refused as if it di
   expect([foreign.status, unknown.status]).toEqual([400, 400]);
   // One answer for both, or the door is an existence oracle over another tenant's company ids.
   expect((await foreign.json()).error.message).toBe((await unknown.json()).error.message);
-  expect(parties.findOwned(account.address, partyId)!.email).toBe("ada@example.com");
+  expect(parties.findOwned(accountId, partyId)!.email).toBe("ada@example.com");
 });
 
 /**
@@ -985,8 +995,8 @@ test("a tenant with two companies cannot cross-edit: the party is resolved, neve
   expect((await patch(app, `/companies/${a.companyId}/party`, token, CORRECTED_PARTY)).status).toBe(
     200,
   );
-  expect(parties.findOwned(account.address, a.partyId)!.email).toBe("grace@example.com");
-  expect(parties.findOwned(account.address, b.partyId)!.email).toBe("ada@example.com");
+  expect(parties.findOwned(accountId, a.partyId)!.email).toBe("grace@example.com");
+  expect(parties.findOwned(accountId, b.partyId)!.email).toBe("ada@example.com");
   // …and there is no door left that takes a party handle at all.
   expect((await patch(app, `/formation-party/${b.partyId}`, token, CORRECTED_PARTY)).status).toBe(
     404,
@@ -1008,7 +1018,7 @@ test("it parses the SAME .strict() schema the create does — an `ssn` key is re
   expect(res.status).toBe(400);
   // …and no digits of it come back in the refusal.
   expect(await res.text()).not.toMatch(/\d{3}-\d{2}-\d{4}/);
-  expect(parties.findOwned(account.address, partyId)!.email).toBe("ada@example.com");
+  expect(parties.findOwned(accountId, partyId)!.email).toBe("ada@example.com");
 
   // The same body WITHOUT it is accepted, so the refusal is about that key alone.
   expect((await patch(app, `/companies/${companyId}/party`, token, CORRECTED_PARTY)).status).toBe(
@@ -1038,7 +1048,7 @@ test("SANDBOX: the edit door refuses a real identity, in the create door's own w
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/FORMATION_SANDBOX_SYNTHETIC_PII/);
   // Nothing was written: the fixture is intact.
-  expect(parties.findOwned(account.address, partyId)!.email).not.toBe("grace@example.com");
+  expect(parties.findOwned(accountId, partyId)!.email).not.toBe("grace@example.com");
 });
 
 test("PRODUCTION: the edit door refuses a SYNTHETIC party row, in the create door's own words", async () => {
@@ -1053,7 +1063,7 @@ test("PRODUCTION: the edit door refuses a SYNTHETIC party row, in the create doo
   const res = await patch(app, `/companies/${companyId}/party`, token, CORRECTED_PARTY);
   expect(res.status).toBe(400);
   expect((await res.json()).error.message).toMatch(/synthetic formation parties are refused/);
-  expect(parties.findOwned(account.address, partyId)!.email).toBe("ada@example.com");
+  expect(parties.findOwned(accountId, partyId)!.email).toBe("ada@example.com");
 });
 
 test("a deployment that forms nothing has no party-edit door either (503)", async () => {
@@ -1076,7 +1086,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function productionApp(opts: { world?: boolean; record?: boolean; blocked?: string[] } = {}) {
   const identityRepo = new SqliteIdentityRepository(db);
   if (opts.record !== false)
-    recordIdentity(identityRepo, account.address, {
+    recordIdentity(identityRepo, accountId, {
       at: Date.now() - DAY_MS,
       expiresAt: Date.now() + 365 * DAY_MS,
       nullifier: "1001",
@@ -1171,7 +1181,7 @@ test("PRODUCTION: without names the row holds the record's names, and marketingC
   const body = await consented.json();
   // The handle and nothing else, as on every deployment.
   expect(Object.keys(body)).toEqual(["partyId"]);
-  const row = parties.findOwned(account.address, body.partyId)!;
+  const row = parties.findOwned(accountId, body.partyId)!;
   expect(row).toMatchObject({
     legalFirstName: NAMES_OF_RECORD.first,
     legalLastName: NAMES_OF_RECORD.last,
@@ -1182,7 +1192,7 @@ test("PRODUCTION: without names the row holds the record's names, and marketingC
   expect(row.marketingConsentAt).toBeLessThanOrEqual(Date.now());
 
   const silent = await (await post(app, "/formation-party", token, PARTY_WITHOUT_NAMES)).json();
-  expect(parties.findOwned(account.address, silent.partyId)!.marketingConsentAt).toBeNull();
+  expect(parties.findOwned(accountId, silent.partyId)!.marketingConsentAt).toBeNull();
 });
 
 test("PRODUCTION: PATCH /companies/:id/party with a name is refused; without one the other fields move and the names stay", async () => {
@@ -1204,12 +1214,12 @@ test("PRODUCTION: PATCH /companies/:id/party with a name is refused; without one
     code: "party_name_is_written_by_novi",
     message: LEGAL_BODY_SENTENCES.party_name_is_written_by_novi,
   });
-  expect(parties.findOwned(account.address, partyId)!.email).toBe(REAL_PARTY.email);
+  expect(parties.findOwned(accountId, partyId)!.email).toBe(REAL_PARTY.email);
 
   const res = await patch(app, `/companies/${companyId}/party`, token, CORRECTED_PARTY);
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ partyId });
-  expect(parties.findOwned(account.address, partyId)).toMatchObject({
+  expect(parties.findOwned(accountId, partyId)).toMatchObject({
     email: CORRECTED_PARTY.email,
     phone: CORRECTED_PARTY.phone,
     legalFirstName: NAMES_OF_RECORD.first,
@@ -1233,7 +1243,7 @@ test("PRODUCTION: PATCH /companies/:id/party without a World row answers 403 gua
   const res = await patch(app, `/companies/${companyId}/party`, token, CORRECTED_PARTY);
   expect(res.status).toBe(403);
   expect((await res.json()).error.code).toBe("guardian_not_verified");
-  expect(parties.findOwned(account.address, partyId)!.email).toBe(REAL_PARTY.email);
+  expect(parties.findOwned(accountId, partyId)!.email).toBe(REAL_PARTY.email);
 });
 
 test("a deployment that takes test bodies refuses a name or a consent on the edit door, naming the key, and moves nothing", async () => {
@@ -1254,7 +1264,7 @@ test("a deployment that takes test bodies refuses a name or a consent on the edi
     expect(body.error.code).toBe("validation_error");
     expect(JSON.stringify(body.error)).toContain(Object.keys(extra)[0] as string);
   }
-  expect(parties.findOwned(account.address, partyId)).toMatchObject({
+  expect(parties.findOwned(accountId, partyId)).toMatchObject({
     legalFirstName: "Ada",
     email: "ada@example.com",
   });

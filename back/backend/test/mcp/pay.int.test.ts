@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Caller } from "../../src/accounts/caller";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -8,6 +9,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { sessionDepsOf, signInAs, signedInAccountOf } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -20,20 +22,24 @@ interface RecordedPayCall {
 }
 
 let db: Database.Database;
+/** The accounts the wallets signed in to, as the callers of their sessions. */
+let caller: Caller;
+let otherCaller: Caller;
 let repo: SqliteEntityRepository;
 let apiKeys: SqliteApiKeyStore;
 let app: ReturnType<typeof buildApiApp>;
 let payCalls: RecordedPayCall[];
 let payReceipt: { ok: boolean; txOrTransferId: string | null; reason?: string };
 
-function repoSeed(tenantId: string, userKey: string) {
+function repoSeed(wallet: string, userKey: string) {
+  const tenantId = signedInAccountOf(db, wallet);
   const entityId = `${tenantId}:${userKey}`;
   repo.upsert({
     idempotencyKey: entityId,
     name: "TestAgent",
     status: "bound",
     manager: "0x000000000000000000000000000000000000000A",
-    guardian: tenantId as `0x${string}`,
+    guardian: wallet as `0x${string}`,
     operator: "0x000000000000000000000000000000000000000B",
     amendmentDelay: "86400",
     ein: "12-3456789",
@@ -59,9 +65,18 @@ function repoSeed(tenantId: string, userKey: string) {
   return entityId;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = openDatabase(":memory:");
   migrate(db);
+  // The wallets sign in first: their agents are under the accounts they open.
+  caller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: TENANT }, "s")).accountId,
+    wallet: TENANT,
+  };
+  otherCaller = {
+    accountId: (await signInAs(sessionDepsOf(db), { address: OTHER_TENANT }, "s")).accountId,
+    wallet: OTHER_TENANT,
+  };
   repo = new SqliteEntityRepository(db);
   apiKeys = new SqliteApiKeyStore(db);
   payCalls = [];
@@ -97,13 +112,13 @@ afterEach(() => db.close());
 
 test("pay with a read-capability key is denied and never reaches the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key } = apiKeys.mint(caller, { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "pay",
       arguments: {
-        id: `${TENANT}:agent1`,
+        id: `${caller.accountId}:agent1`,
         to: "https://example.com/resource",
         amountUsdc: "100000",
         idempotencyKey: "idem-1",
@@ -119,13 +134,13 @@ test("pay with a read-capability key is denied and never reaches the payment ser
 
 test("pay with a spend-capability key proceeds to the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "pay",
       arguments: {
-        id: `${TENANT}:agent1`,
+        id: `${caller.accountId}:agent1`,
         to: "https://example.com/resource",
         amountUsdc: "100000",
         idempotencyKey: "idem-2",
@@ -140,13 +155,13 @@ test("pay with a spend-capability key proceeds to the payment service", async ()
 
 test("pay on a cross-tenant entity id is uniform not-found and never calls the payment service", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(caller);
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "pay",
       arguments: {
-        id: `${OTHER_TENANT}:secret`,
+        id: `${otherCaller.accountId}:secret`,
         to: "https://example.com/resource",
         amountUsdc: "100000",
         idempotencyKey: "idem-3",
@@ -162,13 +177,16 @@ test("pay on a cross-tenant entity id is uniform not-found and never calls the p
 
 test("pay with an entity-scoped key calling a DIFFERENT entity is uniform not-found and never calls the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { entityId: `${TENANT}:other`, capability: "spend" });
+  const { key } = apiKeys.mint(caller, {
+    entityId: `${caller.accountId}:other`,
+    capability: "spend",
+  });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "pay",
       arguments: {
-        id: `${TENANT}:agent1`,
+        id: `${caller.accountId}:agent1`,
         to: "https://example.com/resource",
         amountUsdc: "100000",
         idempotencyKey: "idem-4",
@@ -194,13 +212,13 @@ test.each([
   "pay rejects amountUsdc=%s without calling the payment service (%s)",
   async (amountUsdc, expectedText) => {
     repoSeed(TENANT, "agent1");
-    const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+    const { key } = apiKeys.mint(caller, { capability: "spend" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const res = await client.callTool({
         name: "pay",
         arguments: {
-          id: `${TENANT}:agent1`,
+          id: `${caller.accountId}:agent1`,
           to: "https://example.com/resource",
           amountUsdc,
           idempotencyKey: "idem-invalid",
@@ -217,14 +235,14 @@ test.each([
 
 test("pay happy path delegates the RESOLVED entity record and args to the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   const to = "https://example.com/resource";
   try {
     const res = await client.callTool({
       name: "pay",
       arguments: {
-        id: `${TENANT}:agent1`,
+        id: `${caller.accountId}:agent1`,
         to,
         amountUsdc: "100000",
         idempotencyKey: "idem-happy",
@@ -233,12 +251,14 @@ test("pay happy path delegates the RESOLVED entity record and args to the paymen
     expect(res.isError).toBe(false);
     expect(payCalls).toHaveLength(1);
     const call = payCalls[0]!;
-    expect((call.entity as { idempotencyKey: string }).idempotencyKey).toBe(`${TENANT}:agent1`);
+    expect((call.entity as { idempotencyKey: string }).idempotencyKey).toBe(
+      `${caller.accountId}:agent1`,
+    );
     expect(call.args).toEqual({
       url: to,
       amountUsdc: 100000n,
       idempotencyKey: "idem-happy",
-      tenantId: TENANT,
+      tenantId: caller.accountId,
     });
     const out = JSON.parse((res.content as { text: string }[])[0]!.text);
     expect(out).toEqual(payReceipt);
@@ -250,13 +270,13 @@ test("pay happy path delegates the RESOLVED entity record and args to the paymen
 test("pay surfaces a failed receipt as isError with the reason in the JSON body", async () => {
   repoSeed(TENANT, "agent1");
   payReceipt = { ok: false, txOrTransferId: null, reason: "over-cap" };
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(caller, { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
       name: "pay",
       arguments: {
-        id: `${TENANT}:agent1`,
+        id: `${caller.accountId}:agent1`,
         to: "https://example.com/resource",
         amountUsdc: "100000",
         idempotencyKey: "idem-fail",

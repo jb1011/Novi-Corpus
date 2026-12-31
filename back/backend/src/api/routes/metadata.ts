@@ -5,12 +5,11 @@ import { formationSummary } from "../../formation/status";
 import { attestorAddress } from "../../hedera/attestation";
 import { HEDERA_IDENTITY_REGISTRY } from "../../hedera/registry";
 import type { EntityRecord } from "../../types";
+import { UUID } from "../../util/uuid";
 import { usesManifestScheme } from "../../workflow/onboarding";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
 import { publicHumanVerified } from "./worldId";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** CAIP-2 for Hedera testnet, where the second ERC-8004 registry lives. A literal, and only
  *  because it is HEDERA's chain id: this deployment's own chain is always `deps.chainId`. */

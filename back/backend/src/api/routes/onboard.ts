@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
-import { getAddress } from "viem";
+import { assertListed } from "../../access/access";
+import { callerOf } from "../../accounts/caller";
 import type { GuardianPasskey } from "../../adapters/turnkey/provisioner";
 import type { AuthVars } from "../../auth/middleware";
 import { custodyUnavailableMessage, fullProductUnavailableMessage } from "../../custody";
@@ -11,14 +12,18 @@ import {
   truncateTenant,
 } from "../../formation";
 import {
+  type CompanyAccounts,
+  type CreateCompanyDeps,
+  companyAccountOwner,
   createCompany,
   createFormationParty,
   refuseTypedPartyNames,
   updateCompanyIntake,
   updateCompanyParty,
 } from "../../formation/company";
-import { FORMATION_PRODUCT, guardianOf, paymentView } from "../../formation/payment";
+import { FORMATION_PRODUCT, paymentView } from "../../formation/payment";
 import { deriveFormationStatus, hasLivePayment } from "../../formation/status";
+import { writeForOwners } from "../../founder/guardianAccounts";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
 import {
@@ -39,6 +44,7 @@ import {
 import type { ApiDeps } from "../app";
 import { ApiError, readJson, requireOwnedCompany } from "../errors";
 import { listCompanyViews, toCompanyDetailView, toEntityView, toEntityViews } from "../views";
+import { founderDoor } from "./founder";
 import { assertGuardianAllowed } from "./worldId";
 
 export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
@@ -101,13 +107,15 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // No-op when World isn't configured / WORLD_REQUIRE_GUARDIAN is false.
     assertGuardianAllowed(deps.worldId, tenantId);
 
-    // Server owns the guardian + manager: force guardian to the authenticated tenant and manager
-    // to the platform manager address before validation (audit fix C — the caller can't discover
-    // or misconfigure the on-chain manager, which must equal the wallet the saga signs txs as).
+    // Server owns the guardian + manager: force guardian to the wallet the session was made with
+    // and manager to the platform manager address before validation (audit fix C — the caller
+    // can't discover or misconfigure the on-chain manager, which must equal the wallet the saga
+    // signs txs as).
+    const caller = callerOf(c);
     const rawSpec = (body.spec ?? {}) as Record<string, unknown>;
     const roles = {
       ...((rawSpec.roles as object) ?? {}),
-      guardian: tenantId,
+      guardian: caller.wallet,
       manager: deps.platformManagerAddress,
     };
     const spec = AgentSpecSchema.parse({ ...rawSpec, roles }); // throws ZodError → 400
@@ -119,7 +127,8 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const { id, status } = deps.runner.start({
       spec,
       userKey,
-      tenantId: getAddress(tenantId),
+      tenantId,
+      guardian: caller.wallet,
       guardianPasskey: body.guardianPasskey as GuardianPasskey,
       custody,
       companyId,
@@ -159,7 +168,8 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // Run through the door checks' two passes (`withScreening`): a legal-body create whose
     // wallet or names have no verdict younger than a day asks the screeners, then runs again.
     const companyDeps = deps.formation.companyDeps;
-    const result = await withScreening(companyDeps.screening, tenantId, () =>
+    const caller = callerOf(c);
+    const create = (own: Pick<CreateCompanyDeps, "afterCommit"> = {}) =>
       createCompany(
         // The composition root's ONE dependency set; this door supplies only its transaction, the
         // entity repository's, an IMMEDIATE one: the mint reads (the total cap's re-check) before
@@ -170,8 +180,9 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           ...companyDeps,
           transaction: (fn) => deps.repo.transaction(fn),
           fullProductAvailable: deps.fullProductAvailable,
+          ...own,
         },
-        tenantId,
+        caller,
         {
           partyId: body.data.partyId,
           names: body.data.names,
@@ -181,17 +192,48 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           synthetic: body.data.synthetic === true ? true : undefined,
           for: body.data.for,
         },
-      ),
-    );
+      );
+    const accounts = body.data.for === "legal_body" ? companyDeps.guardianAccounts : undefined;
+    /**
+     * Where the company is born with a guardian account, the wallet that will own it is checked
+     * before the transaction and compared again inside it: another request of the same founder may
+     * take it meanwhile, and the door then starts over with the next one (`writeForOwners`). That
+     * transaction is around the mint's own, so what the mint says of the company waits for it. A
+     * failure nobody foresaw is a founder door's: a rule of the accounts' tables refuses here.
+     */
+    const createWithAccount = async (accounts: CompanyAccounts) => {
+      const lines: (() => void)[] = [];
+      const made = await writeForOwners(accounts.founder, caller, {
+        owners: () => {
+          // The formed door's first gate, before anything of an account is read.
+          assertListed(companyDeps.access, tenantId);
+          return [companyAccountOwner(accounts, caller)];
+        },
+        write: () => create({ afterCommit: (write) => lines.push(write) }),
+      });
+      for (const write of lines) write();
+      return made;
+    };
+    const { screening } = companyDeps;
+    const result =
+      accounts === undefined
+        ? await withScreening(screening, tenantId, () => create())
+        : await founderDoor("company_create", () =>
+            withScreening(screening, tenantId, () => createWithAccount(accounts)),
+          );
     if ("error" in result) throw new ApiError("validation_error", 400, result.error);
     // The companyId and — when payment is on — the QUOTE (§6.1). Never the intake: echoing it
     // back would put the SSN in a response body, in any client that persists responses, and in
     // any proxy log along the way. A quote is the opposite kind of thing: an amount, a payee, a
-    // nonce and an expiry, all of which the guardian is about to publish by signing them.
+    // nonce and an expiry, all of which the guardian is about to publish by signing them. So is
+    // the address of the guardian account bound to the company, where one is.
+    const { companyId, guardianAccount, quote } = result;
     return c.json(
-      result.quote
-        ? { companyId: result.companyId, payment: result.quote }
-        : { companyId: result.companyId },
+      {
+        companyId,
+        ...(guardianAccount === undefined ? {} : { guardianAccount }),
+        ...(quote ? { payment: quote } : {}),
+      },
       201,
     );
   });
@@ -226,7 +268,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const row = payment.payments.findCurrent(company.companyId, FORMATION_PRODUCT);
     if (!row) throw new ApiError("not_found", 404, "payment not found");
     const now = Math.floor((deps.now ? deps.now() : Date.now()) / 1000);
-    return c.json(paymentView(row, guardianOf(company), payment, now));
+    return c.json(paymentView(row, payment, now));
   });
 
   /**
@@ -260,7 +302,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
       throw new ApiError("validation_error", 400, "signature is required");
     if (typeof from !== "string") throw new ApiError("validation_error", 400, "from is required");
     const result = await withKeyedLock(`payment:${company.companyId}`, () =>
-      settleFormationPayment(runner, company, {
+      settleFormationPayment(runner, company, callerOf(c), {
         signature: signature as `0x${string}`,
         from: from as `0x${string}`,
       }),
@@ -302,7 +344,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
   app.post("/companies/:companyId/payment/requote", (c) => {
     const company = requireOwnedCompany(deps, c);
     const runner = paymentRunner();
-    const result = requoteFormationPayment(runner, company);
+    const result = requoteFormationPayment(runner, company, callerOf(c));
     if (!result.ok) throw new ApiError("validation_error", 400, result.reason);
     return c.json(result.quote, 201);
   });

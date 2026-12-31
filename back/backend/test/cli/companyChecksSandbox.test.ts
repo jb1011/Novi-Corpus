@@ -47,6 +47,7 @@ import { SqliteDocumentIndexRepository } from "../../src/persistence/documentInd
 import { FileDocumentStore } from "../../src/persistence/documentStore";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -377,7 +378,8 @@ describe("the automatic operator's name", () => {
     const { companyId, automatic, revoked } = await revokedSandboxCompany();
     const control = uploadControl(companyId);
     const body = legalBodies.create({
-      tenantId: owner.address,
+      tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -522,7 +524,7 @@ describe("company:reinstate on a sandbox deployment", () => {
   test("an abandoned sandbox customer company is reinstated alone: no automatic pass, no flag", async () => {
     const companyId = await declare(sandboxDoors(), owner, SANDBOX_A);
     const automatic = latestOf(companyId);
-    abandonCustomerCompany(sandboxDoors(), owner.address, companyId);
+    abandonCustomerCompany(sandboxDoors(), acct(owner.address), companyId);
     expect(companies.find(companyId)?.status).toBe("abandoned");
     const revoked = await run<Recorded>(revokeCompany(companyId, String(automatic.checkId)));
     const id = String(revoked.output.check.checkId);

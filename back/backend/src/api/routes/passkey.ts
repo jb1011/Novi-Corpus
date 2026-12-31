@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { z } from "zod";
-import { type AuthVars, requireAuth } from "../../auth/middleware";
+import { callerOf } from "../../accounts/caller";
+import { type AuthVars, requireAuth, sessionAuthOf } from "../../auth/middleware";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
 import { requireListed } from "../requireListed";
@@ -20,12 +21,13 @@ export const GuardianPasskeySchema = z.object({
  *  Where the access list is required, an account not on it gets no challenge and stores no passkey
  *  (`requireListed`, right after the session); listing and revoking passkeys stay open. */
 export function mountPasskeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
-  app.get("/passkey/challenge", requireAuth(deps.jwtSecret), requireListed(deps.access), (c) => {
+  const auth = requireAuth(sessionAuthOf(deps));
+  app.get("/passkey/challenge", auth, requireListed(deps.access), (c) => {
     const challenge = deps.challenges.issue(c.get("tenantId"), Date.now(), 10 * 60_000);
     return c.json({ challenge, rpId: deps.passkeyRpId });
   });
 
-  app.post("/passkey", requireAuth(deps.jwtSecret), requireListed(deps.access), async (c) => {
+  app.post("/passkey", auth, requireListed(deps.access), async (c) => {
     let raw: unknown;
     try {
       raw = await c.req.json();
@@ -37,15 +39,15 @@ export function mountPasskeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     if (!deps.challenges.consume(tenantId, pk.challenge, Date.now()))
       throw new ApiError("validation_error", 400, "unknown or expired passkey challenge");
     verifyClientData(pk.attestation.clientDataJson, pk.challenge, deps.passkeyRpId); // throws ApiError on mismatch
-    const id = deps.passkeys.store(tenantId, pk);
+    const id = deps.passkeys.store(callerOf(c), pk);
     return c.json({ id }, 201);
   });
 
-  app.get("/passkeys", requireAuth(deps.jwtSecret), (c) => {
+  app.get("/passkeys", auth, (c) => {
     return c.json(deps.passkeys.list(c.get("tenantId")));
   });
 
-  app.delete("/passkeys/:id", requireAuth(deps.jwtSecret), (c) => {
+  app.delete("/passkeys/:id", auth, (c) => {
     if (!deps.passkeys.revoke(c.get("tenantId"), c.req.param("id")))
       throw new ApiError("not_found", 404, "passkey not found"); // uniform (no exists-but-not-yours leak)
     return c.body(null, 204);
@@ -53,7 +55,7 @@ export function mountPasskeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
 }
 
 /** Defense-in-depth clientDataJSON check: type, bound challenge, and rpId-matching origin host. */
-function verifyClientData(
+export function verifyClientData(
   clientDataJsonB64: string,
   expectedChallenge: string,
   rpId: string,

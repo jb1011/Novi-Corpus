@@ -105,8 +105,8 @@ abstract contract ControllerRelayHarness is Test {
     }
 
     /// @dev The legal-body factory ceremony, pins first, then grants: pin every Minimal selector
-    ///      to the factory, then grant the executor its two. The release selectors are pinned and
-    ///      granted to no one.
+    ///      to the factory, then grant the executor its two. The release selectors and the
+    ///      take-back selector are pinned and granted to no one.
     function _minimalCeremony(address factory_) internal {
         (bytes4[] memory s, address[] memory t) = ControllerSelectors.minimalPins(factory_);
         for (uint256 i = 0; i < s.length; i++) {

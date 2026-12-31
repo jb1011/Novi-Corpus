@@ -17,6 +17,7 @@ import { join } from "node:path";
 import type { Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
@@ -28,6 +29,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { sessionDepsOf, signInAs } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
@@ -44,7 +46,6 @@ import {
   call,
   legalBodyOrderDeps,
   openLegalBodyStores,
-  sessionOf,
 } from "../helpers/legalBodyFixtures";
 import {
   A,
@@ -75,9 +76,16 @@ let chain: ReturnType<typeof fakePotChain>;
 let offered: boolean;
 /** The clock every door reads: NOW_MS, unless a test moves it. */
 let clock: number;
-/** G's session: G is the real run's guardian, whose key no test holds, so its token is signed
- *  directly over its address. */
+/** G's session: G is the real run's guardian, whose key no test holds, so it signs in by its
+ *  address (`signInAs`); and the account that sign-in opened, under which G's bodies are seeded. */
 let guardianToken: string;
+let guardianAccount: AccountId;
+/** The stranger's account, opened by its sign-in before each test. */
+let strangerAccount: AccountId;
+
+/** A session of `who`, signed in as the API signs a wallet in. */
+const tokenOf = async (who: { address: Address }) =>
+  (await signInAs(sessionDepsOf(s.db), who)).token;
 
 beforeEach(async () => {
   const db = openDatabase(":memory:");
@@ -88,8 +96,11 @@ beforeEach(async () => {
   offered = true;
   clock = NOW_MS;
   vi.spyOn(console, "log").mockImplementation(() => {});
-  recordHuman(s.store, stranger.address, "pot-stranger", NOW_MS - 60_000);
-  guardianToken = await sessionOf({ address: G } as never);
+  strangerAccount = (await signInAs(sessionDepsOf(db), stranger)).accountId;
+  recordHuman(s.store, strangerAccount, "pot-stranger", NOW_MS - 60_000);
+  const signedIn = await signInAs(sessionDepsOf(db), { address: G });
+  guardianToken = signedIn.token;
+  guardianAccount = signedIn.accountId;
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -103,6 +114,7 @@ function makeApp(o: { orders?: Partial<LegalBodyOrderDeps>; pot?: boolean } = {}
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
+    ...sessionDepsOf(s.db),
     chainId: CHAIN_ID,
     now: () => clock,
     repo: new SqliteEntityRepository(s.db),
@@ -136,7 +148,7 @@ type App = ReturnType<typeof makeApp>;
 
 /** A linked body of G whose agent's wallet the registry names as A. */
 function linkedBody(): LegalBodyRecord {
-  const row = potBody(s, { nowMs: NOW_MS });
+  const row = potBody(s, { account: guardianAccount, nowMs: NOW_MS });
   registry.wallets.set(row.agentId as string, A);
   return row;
 }
@@ -213,7 +225,7 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
 
   test("a body that is not linked: 409 order_closed; a row of another factory: 409 other_deployment; neither reads the chain", async () => {
     const app = makeApp();
-    const deployed = potBody(s, { nowMs: NOW_MS, state: "deployed" });
+    const deployed = potBody(s, { account: guardianAccount, nowMs: NOW_MS, state: "deployed" });
     expect(await post(app, deployed.legalBodyId, V3_INPUT)).toMatchObject(
       refused(409, "order_closed"),
     );
@@ -232,7 +244,7 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
   test("another tenant's body and an unknown id: one 404 on both doors", async () => {
     const row = linkedBody();
     const app = makeApp();
-    const token = await sessionOf(stranger);
+    const token = await tokenOf(stranger);
     for (const id of [row.legalBodyId, `lb_${"0".repeat(36)}`]) {
       expect(await post(app, id, V3_INPUT, token), id).toMatchObject(refused(404, "not_found"));
       expect(await read(app, id, token), id).toMatchObject(refused(404, "not_found"));
@@ -255,7 +267,7 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
     const take = vi.fn(() => tokens-- > 0);
     const app = makeApp({ orders: { tenantBucket: () => ({ take }) } });
     // A tenant with no verification is refused first, and spends nothing.
-    const unverified = await sessionOf(ANVIL_ACCOUNT_4);
+    const unverified = await tokenOf(ANVIL_ACCOUNT_4);
     expect(await post(app, row.legalBodyId, V3_INPUT, unverified)).toMatchObject({
       status: 403,
       body: { error: { code: "guardian_not_verified" } },
@@ -276,7 +288,7 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
     const app = makeApp({ orders: { tenantBucket: () => ({ take }) } });
     expect(await read(app, row.legalBodyId)).toMatchObject({ status: 200, body: { pot: null } });
     expect(take).not.toHaveBeenCalled();
-    const unverified = await sessionOf(ANVIL_ACCOUNT_4);
+    const unverified = await tokenOf(ANVIL_ACCOUNT_4);
     expect(await read(app, row.legalBodyId, unverified)).toMatchObject({
       status: 403,
       body: { error: { code: "guardian_not_verified" } },
@@ -343,11 +355,11 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
     expect(chain.port.codeHash).not.toHaveBeenCalled();
     expect(chain.port.readPot).not.toHaveBeenCalled();
     // The real-human check still comes first, and one 404 for a body that is not the tenant's.
-    expect(await read(app, row.legalBodyId, await sessionOf(ANVIL_ACCOUNT_4))).toMatchObject({
+    expect(await read(app, row.legalBodyId, await tokenOf(ANVIL_ACCOUNT_4))).toMatchObject({
       status: 403,
       body: { error: { code: "guardian_not_verified" } },
     });
-    expect(await read(app, row.legalBodyId, await sessionOf(stranger))).toMatchObject(
+    expect(await read(app, row.legalBodyId, await tokenOf(stranger))).toMatchObject(
       refused(404, "not_found"),
     );
     expect(await read(app, `lb_${"0".repeat(36)}`)).toMatchObject(refused(404, "not_found"));
@@ -393,13 +405,15 @@ describe("the ceiling under the grant as it stands: the Guardian's narrowing or 
   /** A linked body of `keyed` under `grant` (grant A unless told otherwise), whose agent's wallet
    *  the registry names as A, and the Guardian's session. */
   async function keyedBody(grant: GrantChoices = GRANT_A) {
+    const { token, accountId } = await signInAs(sessionDepsOf(s.db), keyed);
     const row = potBody(s, {
       tenant: keyed.address,
+      account: accountId,
       grant: structuredClone(grant),
       nowMs: NOW_MS,
     });
     registry.wallets.set(row.agentId as string, A);
-    return { row, token: await sessionOf(keyed) };
+    return { row, token };
   }
   /** The note door's body for a pot of `keyed` with a ceiling in whole USDC and a salt number (1
    *  unless told otherwise), its address recomputed to match. */
@@ -657,6 +671,19 @@ describe("the ceiling under the grant as it stands: the Guardian's narrowing or 
     ]);
   });
 
+  test("a 503 chain_unavailable of the pot's note carries Retry-After: 2, and nothing is noted; a refusal of another code carries none", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    registry.getAgentWallet.mockRejectedValueOnce(new Error("the node did not answer"));
+    const res = await call(app, "POST", potPath(row.legalBodyId), token, keyedInput(50n));
+    expect(res.headers.get("retry-after")).toBe("2");
+    expect(await answerOf(res)).toMatchObject(refused(503, "chain_unavailable"));
+    expect(rows()).toEqual([]);
+    const above = await call(app, "POST", potPath(row.legalBodyId), token, keyedInput(3_001n));
+    expect(above.headers.get("retry-after")).toBeNull();
+    expect(await answerOf(above)).toMatchObject(refused(409, "ceiling_above_grant"));
+  });
+
   test("an address declared before, under a grant row that no longer checks: 500 grant_unreadable before any chain read, and nothing is written; the take off the record still answers", async () => {
     const { row, token } = await keyedBody();
     const app = makeApp();
@@ -866,7 +893,7 @@ describe("POST /legal-body-orders/:id/pot/off-record", () => {
     const row = linkedBody();
     const app = makeApp();
     await post(app, row.legalBodyId, V3_INPUT);
-    const token = await sessionOf(stranger);
+    const token = await tokenOf(stranger);
     for (const id of [row.legalBodyId, `lb_${"0".repeat(36)}`])
       expect(await takeOff(app, id, token), id).toMatchObject(refused(404, "not_found"));
     expect(acts()).toEqual(["declared"]);
@@ -879,7 +906,7 @@ describe("POST /legal-body-orders/:id/pot/off-record", () => {
     await post(app, row.legalBodyId, V3_INPUT);
     take.mockClear();
     take.mockImplementation(() => false);
-    const unverified = await sessionOf(ANVIL_ACCOUNT_4);
+    const unverified = await tokenOf(ANVIL_ACCOUNT_4);
     expect(await takeOff(app, row.legalBodyId, unverified)).toMatchObject({
       status: 403,
       body: { error: { code: "guardian_not_verified" } },
@@ -919,7 +946,7 @@ describe("POST /legal-body-orders/:id/pot/off-record", () => {
     expect(chain.port.codeHash).not.toHaveBeenCalled();
     expect(chain.port.readPot).not.toHaveBeenCalled();
     // The real-human check still comes first, flag or not.
-    expect(await takeOff(app, row.legalBodyId, await sessionOf(ANVIL_ACCOUNT_4))).toMatchObject({
+    expect(await takeOff(app, row.legalBodyId, await tokenOf(ANVIL_ACCOUNT_4))).toMatchObject({
       status: 403,
       body: { error: { code: "guardian_not_verified" } },
     });

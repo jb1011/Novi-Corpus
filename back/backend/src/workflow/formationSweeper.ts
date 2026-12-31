@@ -703,10 +703,7 @@ export class FormationSweeper {
       .filter((r) => !this.flaggedWriteOffs.has(r.paymentId));
     if (rows.length === 0) return;
     try {
-      const flagged = await flagMineableTerminalRows(
-        { ...payment, companies: this.d.companies, entities: this.d.repo },
-        rows,
-      );
+      const flagged = await flagMineableTerminalRows({ ...payment, entities: this.d.repo }, rows);
       // In memory, like `warned`: this de-duplicates a CRITICAL LINE, not state anything depends
       // on. A restart re-flags, which is the direction to fail in.
       for (const id of flagged) this.flaggedWriteOffs.add(id);

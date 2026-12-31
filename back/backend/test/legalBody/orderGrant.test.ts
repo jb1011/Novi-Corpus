@@ -29,6 +29,7 @@ import type { FieldProblem } from "../../src/legalBody/textRules";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import { seedCompany } from "../helpers/formationFakes";
 import { A, B } from "../helpers/grantFixtures";
@@ -119,7 +120,7 @@ function storedTermsOf(view: LegalBodyOrderView) {
 
 describe("an order on the Charter", () => {
   test("an order on the Charter freezes a Charter that states its grant, and keeps the grant", () => {
-    const view = createOrder(charterDeps(), guardian, {
+    const view = createOrder(charterDeps(), legacyCaller(guardian), {
       companyId: company({ wordingVersion: "2026-11-draft-3" }),
       grant: structuredClone(A),
     });
@@ -144,13 +145,15 @@ describe("an order on the Charter", () => {
       },
     ]);
 
-    const october = createOrder(legalBodyOrderDeps(s), guardian, { companyId: company() });
+    const october = createOrder(legalBodyOrderDeps(s), legacyCaller(guardian), {
+      companyId: company(),
+    });
     expect(Object.keys(view)).toEqual(Object.keys(october));
   });
 
   test("an order on the Charter with no grant is refused, and nothing is written", () => {
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, {
+      createOrder(charterDeps(), legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
       }),
     );
@@ -164,7 +167,7 @@ describe("an order on the Charter", () => {
     // On a fixed day, so the end day of fixture B stays after today.
     const deps = charterDeps({ now: () => NOON_14_NOVEMBER });
     const err = refusedWith(() =>
-      createOrder(deps, guardian, {
+      createOrder(deps, legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: structuredClone(none),
       }),
@@ -181,7 +184,7 @@ describe("an order on the Charter", () => {
       const choices = structuredClone(A);
       choices.heavyActs[act] = { mode: "alone", perAct: 100 };
       const err = refusedWith(() =>
-        createOrder(charterDeps(), guardian, {
+        createOrder(charterDeps(), legacyCaller(guardian), {
           companyId: company({ wordingVersion: "2026-11-draft-3" }),
           grant: choices,
         }),
@@ -199,7 +202,7 @@ describe("an order on the Charter", () => {
     (act) => {
       const choices = structuredClone(A);
       choices.heavyActs[act] = { mode: "alone", perAct: 100 };
-      const view = createOrder(charterDeps(), guardian, {
+      const view = createOrder(charterDeps(), legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: choices,
       });
@@ -215,7 +218,7 @@ describe("an order on the Charter", () => {
       heavyActs: { ...structuredClone(A.heavyActs), employ: { mode: "alone", perAct: 100 } },
     };
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, {
+      createOrder(charterDeps(), legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: raw,
       }),
@@ -235,7 +238,7 @@ describe("an order on the Charter", () => {
     choices.heavyActs.transferProperty = { mode: "alone", perAct: 100 };
     choices.heavyActs.employ = { mode: "alone", perAct: 100 };
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, {
+      createOrder(charterDeps(), legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: choices,
       }),
@@ -254,7 +257,7 @@ describe("an order on the Charter", () => {
   test("an end today is refused at the order", () => {
     const deps = charterDeps({ now: () => NOON_14_NOVEMBER });
     const err = refusedWith(() =>
-      createOrder(deps, guardian, {
+      createOrder(deps, legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: { ...structuredClone(A), endsOn: "2026-11-14" },
       }),
@@ -263,7 +266,7 @@ describe("an order on the Charter", () => {
       notValid([{ field: "endsOn", problem: "must be after today (UTC)" }]),
     );
 
-    const view = createOrder(deps, guardian, {
+    const view = createOrder(deps, legacyCaller(guardian), {
       companyId: company({ wordingVersion: "2026-11-draft-3" }),
       grant: { ...structuredClone(A), endsOn: "2026-11-15" },
     });
@@ -275,7 +278,7 @@ describe("an order on the Charter", () => {
     const raw: Record<string, unknown> = structuredClone(A);
     for (let i = 0; i < 50; i++) raw[`unknown${i}`] = i;
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, {
+      createOrder(charterDeps(), legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: raw,
       }),
@@ -290,7 +293,9 @@ describe("where the agreement takes no grant", () => {
     const deps = legalBodyOrderDeps(s);
     const companyId = company();
     for (const grant of [structuredClone(A), null]) {
-      const err = refusedWith(() => createOrder(deps, guardian, { companyId, grant }));
+      const err = refusedWith(() =>
+        createOrder(deps, legacyCaller(guardian), { companyId, grant }),
+      );
       expect(answerOf(err)).toEqual({
         code: "grant_not_taken",
         status: 400,
@@ -300,7 +305,7 @@ describe("where the agreement takes no grant", () => {
     }
     expect(s.repo.listByTenant(guardian)).toEqual([]);
 
-    const view = createOrder(deps, guardian, { companyId });
+    const view = createOrder(deps, legacyCaller(guardian), { companyId });
     expect(view.state).toBe("draft");
     expect(storedTermsOf(view).terms.textVersion).toBe("2026-10-draft-1");
     expect(grantRows()).toEqual({ n: 0 });
@@ -311,18 +316,22 @@ describe("when the grant is read", () => {
   test("the grant is read only for a caller who could order", () => {
     for (const deps of [charterDeps(), legalBodyOrderDeps(s)]) {
       expect(
-        refusedWith(() => createOrder(deps, guardian, { companyId: "co_unknown", grant: "x" })),
+        refusedWith(() =>
+          createOrder(deps, legacyCaller(guardian), { companyId: "co_unknown", grant: "x" }),
+        ),
       ).toMatchObject({ code: "not_found", status: 404 });
       const failed = company({ checks: ["failed"] });
       expect(
-        refusedWith(() => createOrder(deps, guardian, { companyId: failed, grant: "x" })),
+        refusedWith(() =>
+          createOrder(deps, legacyCaller(guardian), { companyId: failed, grant: "x" }),
+        ),
       ).toMatchObject({ code: "company_not_eligible", status: 409 });
     }
   });
 
   test("a refusal inside the transaction leaves no grant", () => {
     const err = refusedWith(() =>
-      createOrder(charterDeps({ maxOpenPerTenant: 0 }), guardian, {
+      createOrder(charterDeps({ maxOpenPerTenant: 0 }), legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: structuredClone(A),
       }),
@@ -345,7 +354,7 @@ describe("when the grant is read", () => {
       },
     });
     expect(() =>
-      createOrder(deps, guardian, {
+      createOrder(deps, legacyCaller(guardian), {
         companyId: company({ wordingVersion: "2026-11-draft-3" }),
         grant: structuredClone(A),
       }),
@@ -365,7 +374,7 @@ describe("the declaration of a declared company", () => {
   };
 
   test("a company declared under the pair's declaration is ordered on the Charter", () => {
-    const view = createOrder(charterDeps(), guardian, {
+    const view = createOrder(charterDeps(), legacyCaller(guardian), {
       companyId: company({ wordingVersion: "2026-11-draft-3" }),
       grant: structuredClone(A),
     });
@@ -376,7 +385,10 @@ describe("the declaration of a declared company", () => {
 
   test("a company declared under another wording is refused, and nothing is written", () => {
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, { companyId: company(), grant: structuredClone(A) }),
+      createOrder(charterDeps(), legacyCaller(guardian), {
+        companyId: company(),
+        grant: structuredClone(A),
+      }),
     );
     expect(answerOf(err)).toEqual(outdated);
     expect(orderRows()).toEqual({ n: 0 });
@@ -386,20 +398,22 @@ describe("the declaration of a declared company", () => {
 
   test("the declaration is read before the grant", () => {
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, { companyId: company(), grant: "x" }),
+      createOrder(charterDeps(), legacyCaller(guardian), { companyId: company(), grant: "x" }),
     );
     expect(answerOf(err)).toEqual(outdated);
 
     // The same grant, for a company declared under the pair's declaration, is the grant's refusal.
     const declared = company({ wordingVersion: "2026-11-draft-3" });
     expect(
-      refusedWith(() => createOrder(charterDeps(), guardian, { companyId: declared, grant: "x" })),
+      refusedWith(() =>
+        createOrder(charterDeps(), legacyCaller(guardian), { companyId: declared, grant: "x" }),
+      ),
     ).toMatchObject({ code: "grant_not_valid", status: 400 });
   });
 
   test("eligibility is read before the declaration", () => {
     const err = refusedWith(() =>
-      createOrder(charterDeps(), guardian, {
+      createOrder(charterDeps(), legacyCaller(guardian), {
         companyId: company({ checks: ["failed"] }),
         grant: structuredClone(A),
       }),
@@ -424,10 +438,10 @@ describe("the declaration of a declared company", () => {
     expect(s.declarations.find(companyId)).toBeUndefined();
 
     const onOctober = refusedWith(() =>
-      createOrder(legalBodyOrderDeps(s), guardian, { companyId }),
+      createOrder(legalBodyOrderDeps(s), legacyCaller(guardian), { companyId }),
     );
     const onCharter = refusedWith(() =>
-      createOrder(charterDeps(), guardian, { companyId, grant: structuredClone(A) }),
+      createOrder(charterDeps(), legacyCaller(guardian), { companyId, grant: structuredClone(A) }),
     );
     for (const err of [onOctober, onCharter])
       expect(err).toMatchObject({ code: "company_not_eligible", status: 409 });
@@ -437,12 +451,14 @@ describe("the declaration of a declared company", () => {
   test("the rule is the same on the October pair", () => {
     const deps = legalBodyOrderDeps(s);
     const err = refusedWith(() =>
-      createOrder(deps, guardian, { companyId: company({ wordingVersion: "2026-11-draft-3" }) }),
+      createOrder(deps, legacyCaller(guardian), {
+        companyId: company({ wordingVersion: "2026-11-draft-3" }),
+      }),
     );
     expect(answerOf(err)).toEqual(outdated);
     expect(orderRows()).toEqual({ n: 0 });
 
-    const view = createOrder(deps, guardian, { companyId: company() });
+    const view = createOrder(deps, legacyCaller(guardian), { companyId: company() });
     expect(view.state).toBe("draft");
     expect(storedTermsOf(view).terms.textVersion).toBe("2026-10-draft-1");
   });
@@ -472,7 +488,7 @@ describe("the declaration of a declared company", () => {
     });
     expect(s.declarations.find(companyId)).toBeUndefined();
 
-    const view = createOrder(legalBodyOrderDeps(s), guardian, { companyId });
+    const view = createOrder(legalBodyOrderDeps(s), legacyCaller(guardian), { companyId });
     expect(view.state).toBe("draft");
     expect(view.companyName).toBe("Lantern Works LLC");
   });
