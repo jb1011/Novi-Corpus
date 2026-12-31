@@ -52,11 +52,20 @@ export interface LocalSendClient {
  * `parameters` is viem's default list MINUS `nonce`: picking the nonce is the locked step, and
  * asking for it here would both waste a call and pick it in the wrong place. An explicit `gas`
  * (the Arc `USDC_TRANSFER_GAS` footgun fix, and the relay's estimate) is passed straight through,
- * so viem skips the estimate exactly as it did before.
+ * so viem skips the estimate exactly as it did before. The two fees work the same way: given,
+ * they are passed to viem; absent, the request has no key for them and viem finds the fees.
  */
 export function prepareLocalTx(
   wallet: WalletClient,
-  p: { account: Account; to: Address; data?: Hex; value?: bigint; gas?: bigint },
+  p: {
+    account: Account;
+    to: Address;
+    data?: Hex;
+    value?: bigint;
+    gas?: bigint;
+    maxFeePerGas?: bigint;
+    maxPriorityFeePerGas?: bigint;
+  },
 ): Promise<PreparedLocalTx> {
   const w = wallet as LocalWallet;
   return w.prepareTransactionRequest({
@@ -66,6 +75,10 @@ export function prepareLocalTx(
     data: p.data,
     value: p.value,
     gas: p.gas,
+    ...(p.maxFeePerGas !== undefined && { maxFeePerGas: p.maxFeePerGas }),
+    ...(p.maxPriorityFeePerGas !== undefined && {
+      maxPriorityFeePerGas: p.maxPriorityFeePerGas,
+    }),
     parameters: ["blobVersionedHashes", "chainId", "fees", "gas", "type"],
   }) as Promise<PreparedLocalTx>;
 }

@@ -20,6 +20,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import {
   type LocalSendClient,
   localSigner,
+  prepareLocalTx,
   sendFromLocalAccount,
 } from "../../../src/adapters/arc/localSend";
 import { resetSenderNonces, senderLockHeld } from "../../../src/adapters/arc/senderLock";
@@ -133,4 +134,31 @@ test("an in-process key is accepted, and its window is the two calls", async () 
     }),
   ).resolves.toBe(HASH);
   expect(calls).toEqual(["eth_getTransactionCount", "eth_sendRawTransaction"]);
+});
+
+test("the two fees are asked for only when they are given; without them the request is as before", async () => {
+  const asked: unknown[] = [];
+  const wallet = {
+    account: local,
+    chain: { id: 31_337 },
+    prepareTransactionRequest: async (request: unknown) => {
+      asked.push(request);
+      return request;
+    },
+  } as unknown as WalletClient;
+  const call = { account: local, to: local.address, data: "0x01" as Hex, gas: 90_000n };
+  await prepareLocalTx(wallet, call);
+  await prepareLocalTx(wallet, { ...call, maxFeePerGas: 100n, maxPriorityFeePerGas: 5n });
+
+  // `toStrictEqual`: a fee that is absent leaves no key behind, not one set to undefined.
+  const before = {
+    ...call,
+    chain: { id: 31_337 },
+    value: undefined,
+    parameters: ["blobVersionedHashes", "chainId", "fees", "gas", "type"],
+  };
+  expect(asked).toStrictEqual([
+    before,
+    { ...before, maxFeePerGas: 100n, maxPriorityFeePerGas: 5n },
+  ]);
 });

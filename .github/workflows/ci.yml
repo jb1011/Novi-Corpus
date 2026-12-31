@@ -8,7 +8,7 @@ on:
   pull_request:
     # `hedera` is the integration branch the Hedera-rail pull requests target (D29); without
     # it here, none of these jobs runs on them and "CI green" would say nothing.
-    branches: [main, hedera]
+    branches: [main, hedera, novi-2]
   push:
     branches: [main]
 

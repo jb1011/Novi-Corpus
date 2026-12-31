@@ -263,17 +263,15 @@ function readRoot(raw, todayUtc, problems) {
     return void 0;
   return { acts, heavyActs, counterparties, endsOn };
 }
+function listedProblems(problems) {
+  if (problems.length <= GRANT_PROBLEMS_MAX) return problems;
+  return [...problems.slice(0, GRANT_PROBLEMS_MAX), { field: "grant", problem: MORE_PROBLEMS }];
+}
 function readChoices(raw, todayUtc) {
   const problems = [];
   const choices = readRoot(raw, todayUtc, problems);
   if (choices !== void 0 && problems.length === 0) return { choices };
-  if (problems.length <= GRANT_PROBLEMS_MAX) return { problems };
-  return {
-    problems: [
-      ...problems.slice(0, GRANT_PROBLEMS_MAX),
-      { field: "grant", problem: MORE_PROBLEMS }
-    ]
-  };
+  return { problems: listedProblems(problems) };
 }
 function checkGrantChoices(raw) {
   return readChoices(raw, void 0);

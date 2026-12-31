@@ -1,0 +1,32 @@
+Grant under section 5 of the Legal Body Charter
+
+This is the full text of a grant that the Company gives to the agent of a Legal Body under section 5 of that Legal Body's Charter. Words defined in that Charter mean the same here, and section numbers are that Charter's. This text states no Legal Body, no number, no start and no end: the Treasury Record holds them with it. What this text does not name is not granted.
+
+1. Paying from the Treasury. Each limit of this part is enforced (section 5.5): the Company states that the Treasury Rules carry it. The agent pays from the Treasury in USDC.
+
+- (a) the most in one payment: USD 200;
+- (b) the most in each period: USD 1,000, in periods of 30 days;
+- (c) who may be paid: only these addresses: 0x1111111111111111111111111111111111111111, 0x2222222222222222222222222222222222222222;
+- (d) small payments (the Pocket, section 7.4): up to USD 20 in each period of 7 days, moved to the Agent Key or to its balance at the payment service, on top of (b); once there, no rule on chain limits what the Agent Key does with it.
+
+2. Other acts of section 5.2. Each limit of this part is declared (section 5.5): it is the Company's instruction to the agent and its notice to counterparties, and no contract stops the agent from exceeding it. The amount of an act is its whole value. No limit adds these acts up: in total, the agent can commit the Company to more than it may pay in a period. A payment from the Treasury that settles one of these acts is also held to part 1.
+
+- (e) entering agreements for services the Company provides: the agent alone, up to USD 5,000 per agreement; above that amount, only with the Guardian Wallet's signature beside the agent's;
+- (f) accepting engagements: the agent alone, up to USD 5,000 per engagement; above that amount, not allowed;
+- (g) issuing invoices in the Company's name: the agent alone, up to USD 5,000 per invoice, payable only to the Treasury or to the Receiving Address; above that amount, only with the Guardian Wallet's signature beside the agent's;
+- (h) receiving payment at the Treasury or at the Receiving Address: allowed;
+- (i) buying goods or services: the agent alone, up to USD 1,000 per purchase; above that amount, not allowed;
+- (j) engaging a contractor for work: not allowed.
+
+3. Acts of section 5.6. Each limit of this part is declared (section 5.5).
+
+- (k) employing a person: not allowed;
+- (l) borrowing: not allowed;
+- (m) guaranteeing anyone's obligation: not allowed;
+- (n) transferring or encumbering the Company's property, other than paying within this grant: only with the Guardian Wallet's signature beside the agent's.
+
+4. Counterparties. For the acts of parts 2 and 3: anyone. Who may be paid from the Treasury is said in part 1 alone.
+
+Amounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2).
+
+Data: {"acts":{"acceptEngagement":{"above":"not_allowed","allowed":true,"perAct":5000},"buy":{"above":"not_allowed","allowed":true,"perAct":1000},"engageContractor":{"allowed":false},"issueInvoice":{"above":"guardian_signature","allowed":true,"perAct":5000},"provideServices":{"above":"guardian_signature","allowed":true,"perAct":5000},"receivePayment":{"allowed":true}},"counterparties":"anyone","heavyActs":{"borrow":{"mode":"not_allowed"},"employ":{"mode":"not_allowed"},"guarantee":{"mode":"not_allowed"},"transferProperty":{"mode":"guardian_signature"}},"payments":{"allowed":true,"budgetMicroUsd":1000000000,"capMicroUsd":200000000,"payees":["0x1111111111111111111111111111111111111111","0x2222222222222222222222222222222222222222"],"periodDays":30,"pocket":{"budgetMicroUsd":20000000,"periodDays":7}},"schema":"novi.legal-body-grant/2","wording":"2026-12-draft-2"}

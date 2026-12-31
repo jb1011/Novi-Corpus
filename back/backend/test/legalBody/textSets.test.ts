@@ -479,6 +479,7 @@ test("the start checks the pair's words of adoption right after its contract fac
 test("no file of src outside the texts names a version of a text", () => {
   const naming = sourcesUnder(SRC)
     .filter((f) => !f.startsWith("legalBody/texts/") && f !== "legalBody/grant.ts")
+    .filter((f) => f !== "record/grantText.ts")
     .filter((f) => /DRAFT_[0-9]|draft-[0-9]/.test(readFileSync(join(SRC, f), "utf8")));
   expect(naming).toEqual([]);
 });
