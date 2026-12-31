@@ -14,9 +14,10 @@ import type { AgreementFields } from "./operatingAgreement";
  * This is the text a legal body is created with (its section 13.1(a)). A legal body that takes it
  * by an amendment adopts a longer text, which ends with a section 14 and is not here.
  *
- * The template is the approved file byte for byte, its last line feed included. Filled in, it is
- * published on chain for good, and the manifest commits to its hash. So no word, space or line is
- * ever changed here, not even to correct one: a changed text is a new version under a new name.
+ * The template is the approved file byte for byte, its last line feed included: approved as this
+ * draft, not yet for a real company. Filled in, it is published on chain for good, and the manifest
+ * commits to its hash. So no word, space or line is ever changed here, not even to correct one: a
+ * changed text is a new version under a new name.
  */
 export interface RecordCharterFields extends AgreementFields {
   treasuryRecord: Address;

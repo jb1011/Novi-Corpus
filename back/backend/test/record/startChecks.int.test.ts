@@ -25,10 +25,14 @@ import {
   zeroHash,
 } from "viem";
 import { type PrivateKeyAccount, privateKeyToAccount } from "viem/accounts";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { anvilChain } from "../../src/chains";
 import { RECORD_CODE_PINS } from "../../src/record/codePins";
-import { type RecordContracts, gatewayOf } from "../../src/record/contracts";
+import {
+  type RecordContracts,
+  TREASURY_RECORD_DOMAIN,
+  gatewayOf,
+} from "../../src/record/contracts";
 import { assertRecordContracts } from "../../src/record/startChecks";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import {
@@ -227,6 +231,25 @@ describe("a deployed code with 32 bytes changed", () => {
     /** Put `word` at `start` in the record's code, where the record is. */
     const change = (start: number, word: Hex) =>
       node.setCode({ address: own.treasuryRecord, bytecode: withWord(code, start, word) });
+
+    test("the check compares it with the one a signature is built from", async () => {
+      expect(TREASURY_RECORD_DOMAIN).toEqual({ name: "Novi Corpus Treasury Record", version: "1" });
+      vi.resetModules();
+      vi.doMock("../../src/record/contracts", () => ({
+        TREASURY_RECORD_DOMAIN: { ...TREASURY_RECORD_DOMAIN, version: "9" },
+      }));
+      const { assertRecordContracts: onAnother } = await import("../../src/record/startChecks");
+      vi.doUnmock("../../src/record/contracts");
+      await expect(
+        onAnother(pub, {
+          contracts: records,
+          legalBodyFactory: stack.factory,
+          chainId: anvilChain.id,
+          usdc: USDC,
+          gateway: GATEWAY,
+        }),
+      ).rejects.toThrow('has typed-data domain version "1", not "9"');
+    });
 
     test("another name, or another version: refused", async () => {
       await change(PLACE.name, kept("Another Record"));

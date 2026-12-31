@@ -142,7 +142,7 @@ describe("what is sent", () => {
     expectPublished(world, text);
   });
 
-  test("83,500 bytes: 11 parts in order and a seal, each hash kept before its send", async () => {
+  test("83,500 bytes: 11 parts in order and a seal, each hash and nonce kept before its send", async () => {
     const [world, store] = [new FakeWorld(), new FakeProgressStore()];
     expect(await onePass(world.server(), store)).toEqual({
       status: "published",
@@ -154,6 +154,7 @@ describe("what is sent", () => {
       Array.from({ length: 12 }, (_, i) => FIRST_NONCE + i),
     );
     expect(store.hashes).toEqual(world.mined.map(({ hash }) => hash));
+    expect(store.nonces).toEqual(world.mined.map(({ nonce }) => nonce));
     expect(store.told).toEqual(Array.from({ length: 11 }, (_, i) => ({ ...START, staged: i + 1 })));
     expectPublished(world, CHARTER);
   });
@@ -190,9 +191,9 @@ describe("what is sent", () => {
     const store = new FakeProgressStore();
     const { beforeSend } = store;
     const publishing = Object.assign(store, {
-      beforeSend: (hash: Hex) => {
+      beforeSend: (hash: Hex, nonce: number) => {
         if (store.hashes.length === 3) world.publishedByAnother(CHARTER);
-        return beforeSend(hash);
+        return beforeSend(hash, nonce);
       },
     });
     expect(await onePass(world.server(), publishing)).toMatchObject({
@@ -403,9 +404,9 @@ describe("why nothing more is sent", () => {
       const chain = world.server();
       const { beforeSend } = store;
       const failing = Object.assign(store, {
-        beforeSend: (hash: Hex) => {
+        beforeSend: (hash: Hex, nonce: number) => {
           if (store.hashes.length === 2) throw fault;
-          return beforeSend(hash);
+          return beforeSend(hash, nonce);
         },
       });
       await expect(onePass(chain, failing)).rejects.toBe(fault);
@@ -435,15 +436,17 @@ describe("why nothing more is sent", () => {
   });
 
   test("another send of the key between the state and each of ours: the pass reads again and goes on", async () => {
-    const world = new FakeWorld();
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
     const chain = world.server();
     let estimates = 0;
     world.before = async (asked) => {
       if (asked === "estimate" && estimates++ % 2 === 0) await chain.otherSend();
     };
-    expect(await onePass(chain)).toMatchObject({ status: "published", sent: 12 });
+    expect(await onePass(chain, store)).toMatchObject({ status: "published", sent: 12 });
     const ours = sendsOf(1, 11);
     expect(inShort(world.mined, CHARTER)).toEqual(ours.flatMap((send) => ["other", send]));
+    // Each send names its own nonce, not a place in the text.
+    expect(store.nonces).toEqual(ours.map((_, i) => FIRST_NONCE + 2 * i + 1));
   });
 
   test("a transaction of the key that stays unmined: unmined, and nothing is signed", async () => {
@@ -563,19 +566,34 @@ describe("why nothing more is sent", () => {
     expect(inShort(world.mined, CHARTER)).toEqual(["1:1!", ...sendsOf(1, 11)]);
   });
 
-  test("the time is up after part 2, or while part 3 is not mined yet", async () => {
-    for (const [forMs, sent] of [
-      [20_000, 2],
-      [25_000, 3],
+  test("the time is up after part 2: time. While part 3 is not mined yet: not_mined", async () => {
+    for (const [forMs, sent, why] of [
+      [20_000, 2, "time"],
+      [25_000, 3, "not_mined"],
     ] as const) {
       const [world, store] = [new FakeWorld({ blockMs: 10_000 }), new FakeProgressStore()];
       expect(await onePass(world.server(), store, CHARTER, forMs)).toEqual({
         status: "pending",
-        why: "time",
+        why,
         at: { attempt: 1, staged: 2, of: 12 },
       });
       expect(store.hashes).toHaveLength(sent);
     }
+  });
+
+  test("our own send stays unmined: not_mined, the caller has its nonce, and the key's next send waits", async () => {
+    const [world, store] = [new FakeWorld(), new FakeProgressStore()];
+    const chain = world.server();
+    world.next = "stuck";
+    expect(await onePass(chain, store, textOfLength(900), 20_000)).toMatchObject({
+      status: "pending",
+      why: "not_mined",
+    });
+    expect(store.nonces).toEqual([FIRST_NONCE]);
+    await world.run(chain.otherSend());
+    await world.run(world.sleep(60_000));
+    expect(world.texts()).toEqual([]);
+    expect(world.mined).toEqual([]);
   });
 });
 
@@ -621,13 +639,13 @@ describe("a transaction the node forgot", () => {
     const chain = world.server();
     const { beforeSend } = store;
     const losing = Object.assign(store, {
-      beforeSend: (hash: Hex) => {
+      beforeSend: (hash: Hex, nonce: number) => {
         if (store.hashes.length === 1) world.next = "lost";
-        return beforeSend(hash);
+        return beforeSend(hash, nonce);
       },
     });
     expect(await onePass(chain, losing, CHARTER, 20_000)).toMatchObject({
-      why: "time",
+      why: "not_mined",
       at: { staged: 1 },
     });
     Object.assign(store, { beforeSend });

@@ -796,7 +796,7 @@ describe("texts", () => {
     for (const multicall3 of [MULTICALL3_ADDRESS, undefined]) {
       const { requests, reader } = recorded(multicall3);
       const expected = new Map<Hex, unknown>([
-        [keccak256(long), { status: "not_shown", parts: 2 }],
+        [keccak256(long), { status: "not_shown", reason: "too_long", parts: 2 }],
         [keccak256(short), { status: "read", bytes: short }],
         [keccak256(longest), { status: "read", bytes: longest }],
         [A, { status: "read", bytes: TEXT_A }],
@@ -822,7 +822,7 @@ describe("texts", () => {
     for (let i = 0; i < 2; i++)
       expect(await reader.texts([keccak256(text), A], await headNumber())).toEqual(
         new Map<Hex, unknown>([
-          [keccak256(text), { status: "not_shown", parts: 16 }],
+          [keccak256(text), { status: "not_shown", reason: "too_long", parts: 16 }],
           [A, { status: "read", bytes: TEXT_A }],
         ]),
       );
@@ -836,7 +836,8 @@ describe("texts", () => {
     const at = await headNumber();
     const asked = texts.map((text) => keccak256(text));
     const read = texts.map((text) => [keccak256(text), { status: "read", bytes: text }] as const);
-    const left = asked.slice(20).map((text) => [text, { status: "not_shown", parts: 2 }] as const);
+    const later = { status: "not_shown", reason: "later", parts: 2 } as const;
+    const left = asked.slice(20).map((text) => [text, later] as const);
     expect(await reader.texts(asked, at)).toEqual(
       new Map<Hex, unknown>([...read.slice(0, 20), ...left]),
     );

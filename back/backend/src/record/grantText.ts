@@ -202,6 +202,8 @@ const PAYEES_WORDS = Object.freeze({
   anyone: "any address",
   listed: "only these addresses",
 });
+const NO_POCKET = "none";
+const ALLOWED = "allowed";
 const COUNTERPARTY_WORDS: Readonly<Record<RecordGrantChoices["counterparties"], string>> =
   Object.freeze({
     anyone: "anyone.",
@@ -218,6 +220,10 @@ export interface RecordGrantFormWords {
   readonly settings: Readonly<Record<GrantHeavyMode, string>>;
   /** Who may be paid: anyone, or the addresses listed after these words. */
   readonly payees: Readonly<Record<"anyone" | "listed", string>>;
+  /** What `payments.pocket` says when there is none. */
+  readonly noPocket: string;
+  /** What `acts.receivePayment` says when it is allowed. When it is not, `settings.not_allowed`. */
+  readonly allowed: string;
   /** Whole sentences, each with its full stop. */
   readonly counterparties: Readonly<Record<RecordGrantChoices["counterparties"], string>>;
 }
@@ -226,6 +232,8 @@ const FORM_WORDS: RecordGrantFormWords = Object.freeze({
   lines: LINE_WORDS,
   settings: SETTING_WORDS,
   payees: PAYEES_WORDS,
+  noPocket: NO_POCKET,
+  allowed: ALLOWED,
   counterparties: COUNTERPARTY_WORDS,
 });
 
@@ -274,7 +282,7 @@ function part1(payments: Payments): string[] {
     payees === "anyone" ? PAYEES_WORDS.anyone : `${PAYEES_WORDS.listed}: ${payees.join(", ")}`;
   const small =
     pocket === null
-      ? "none"
+      ? NO_POCKET
       : `up to ${usdOfMicro(pocket.budgetMicroUsd)} in each period of ${pocket.periodDays} days, moved to the Agent Key or to its balance at the payment service, on top of (b); once there, no rule on chain limits what the Agent Key does with it`;
   return [
     PART_1,
@@ -305,7 +313,7 @@ function writeWords(choices: RecordGrantChoices, canonical: string): string {
       `- (e) ${name["acts.provideServices"]}: ${actWords(acts.provideServices, "agreement")}`,
       `- (f) ${name["acts.acceptEngagement"]}: ${actWords(acts.acceptEngagement, "engagement")}`,
       `- (g) ${name["acts.issueInvoice"]}: ${actWords(acts.issueInvoice, "invoice", ", payable only to the Treasury or to the Receiving Address")}`,
-      `- (h) ${name["acts.receivePayment"]}: ${acts.receivePayment.allowed ? "allowed" : SETTING_WORDS.not_allowed}`,
+      `- (h) ${name["acts.receivePayment"]}: ${acts.receivePayment.allowed ? ALLOWED : SETTING_WORDS.not_allowed}`,
       `- (i) ${name["acts.buy"]}: ${actWords(acts.buy, "purchase")}`,
       `- (j) ${name["acts.engageContractor"]}: ${actWords(acts.engageContractor, "engagement")}`,
     ]),

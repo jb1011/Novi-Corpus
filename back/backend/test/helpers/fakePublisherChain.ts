@@ -391,16 +391,18 @@ export class FakePublisherChain implements PublisherChain {
   }
 }
 
-/** What the caller of `publishText` keeps, in memory: the hash of each send it let go, and what it
- *  was last told. `limit`: the most sends it allows. */
+/** What the caller of `publishText` keeps, in memory: the hash and the nonce of each send it let go,
+ *  and what it was last told. `limit`: the most sends it allows. */
 export class FakeProgressStore {
   readonly hashes: Hex[] = [];
+  readonly nonces: number[] = [];
   readonly told: PublishProgress[] = [];
   constructor(public limit = Number.POSITIVE_INFINITY) {}
 
-  readonly beforeSend = (hash: Hex): boolean => {
+  readonly beforeSend = (hash: Hex, nonce: number): boolean => {
     if (this.hashes.length >= this.limit) return false;
     this.hashes.push(hash);
+    this.nonces.push(nonce);
     return true;
   };
   readonly onProgress = (at: PublishProgress): void => {

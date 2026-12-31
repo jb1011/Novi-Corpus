@@ -720,6 +720,17 @@ describe("the words the form shows", () => {
     });
   });
 
+  test("no Pocket, and payments that may be received, as the text writes them", () => {
+    expect(words).toMatchObject({ noPocket: "none", allowed: "allowed" });
+    const { text } = buildRecordGrantText({
+      ...CHOICES,
+      payments: { ...CHOICES.payments, pocket: null } as RecordGrantChoices["payments"],
+    });
+    const lines = text.split("\n");
+    expect(lines).toContain(`- (d) ${words.lines["payments.pocket"]}: ${words.noPocket}.`);
+    expect(lines).toContain(`- (h) ${words.lines["acts.receivePayment"]}: ${words.allowed};`);
+  });
+
   test("nobody can change them", () => {
     expect(Object.isFrozen(words)).toBe(true);
     for (const group of Object.values(words)) expect(Object.isFrozen(group)).toBe(true);

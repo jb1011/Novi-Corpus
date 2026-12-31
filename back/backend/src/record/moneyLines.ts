@@ -14,9 +14,10 @@ import type { FieldProblem } from "../legalBody/textRules";
 
 /**
  * THE MONEY LINES of a 2.0 grant: what the agent may pay from the Treasury, how much and to whom.
- * Amounts are whole millionths of a US dollar, one base unit of USDC: the unit the Treasury Rules
- * count in, so the grant's words and the rules compare number for number. A value is refused, never
- * cleaned or converted, so the same limits always have the same spelling.
+ * Amounts are whole millionths of a US dollar, the unit of the USDC token (6 decimals) and the one
+ * the Treasury Rules count in, so the grant's words and the rules compare number for number. A
+ * native transfer on Arc moves the same USDC in units 10^12 times smaller (18 decimals). A value is
+ * refused, never cleaned or converted, so the same limits always have the same spelling.
  */
 
 /** The length of a period, in days. */

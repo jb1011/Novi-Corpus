@@ -6,10 +6,11 @@ import type { StatementFields } from "./statementOfAuthority";
  * founder makes before the order, the words of adoption, and the words by which a Guardian gives,
  * pauses and resumes a grant.
  *
- * Each is the approved file byte for byte. The four sentences are written on chain for good with
- * the approval they belong to, and a contract takes 2,048 bytes of words at most
- * (`MAX_STATEMENT_BYTES`). A changed word is a new constant under a new name, and what was signed
- * keeps the words it was signed with. Each is a draft, like the Charter it goes with.
+ * Each is the approved file byte for byte: approved as this draft, like the Charter it goes with,
+ * not yet for a real company. The four sentences are written on chain for good with the approval
+ * they belong to, and a contract takes 2,048 bytes of words at most (`MAX_STATEMENT_BYTES`). A
+ * changed word is a new constant under a new name, and what was signed keeps the words it was
+ * signed with.
  */
 
 /** The declaration of authority that goes with the 2.0 Charter. It has the fields of the earlier

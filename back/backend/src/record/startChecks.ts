@@ -12,7 +12,7 @@ import { agentReceiverFactoryAbi, companyRecordAbi, treasuryRecordAbi } from "..
 import { contractRefusal, unreadable } from "../adapters/arc/bootVerify";
 import { withoutMetadataTrailer } from "../adapters/arc/legalBodyProxyCode";
 import { type CodePin, type CodePlace, RECORD_CODE_PINS } from "./codePins";
-import type { GatewayPins, RecordContracts } from "./contracts";
+import { type GatewayPins, type RecordContracts, TREASURY_RECORD_DOMAIN } from "./contracts";
 
 /**
  * Whether `code` is the pinned build's. Three things are left out of the comparison, because two
@@ -32,10 +32,6 @@ export function matchesPin(code: Hex | undefined, pin: CodePin): boolean {
     hex = hex.slice(0, start * 2) + "00".repeat(length) + hex.slice((start + length) * 2);
   return keccak256(`0x${hex}`) === pin.hash;
 }
-
-/** The typed-data domain of the Treasury Record, with its chain and its address: what a Guardian
- *  Wallet signs for it is made under this one. */
-const TREASURY_RECORD_DOMAIN = { name: "Novi Corpus Treasury Record", version: "1" } as const;
 
 /** What `treasuryNamingDigest` is asked about, to compare the domain it signs under. Any values
  *  would do. */

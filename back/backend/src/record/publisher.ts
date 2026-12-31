@@ -16,6 +16,7 @@ import { treasuryRecordAbi } from "../abis/generated";
 import type { ArcAdapter } from "../adapters/arc/arcAdapter";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
+import { classOf } from "./errorClass";
 
 /**
  * PUBLISHING A TEXT ON CHAIN, part by part, in the Treasury Record. The platform's key pays for
@@ -90,6 +91,9 @@ export interface PublisherChain {
 /** Why a pass stopped before the text was published. */
 export type PublishWait =
   | "time"
+  /** Our own send has no receipt by `until`: unlike `time`, which holds nothing, it holds every
+   *  later send of the platform's key until it is mined or the node forgets it. */
+  | "not_mined"
   | "gas_price"
   | "unmined"
   | "node_behind"
@@ -169,15 +173,19 @@ export async function publishText(
   chain: PublisherChain,
   text: Uint8Array,
   p: {
-    /** The caller stores the hash and counts the send, before the bytes leave. False: its ceiling
-     *  is reached, and they never do. When it throws they never do either, the nonce stays free, and
-     *  `publishText` rejects with that error. */
-    beforeSend: (hash: Hex) => boolean;
+    /** The caller stores the hash and the nonce and counts the send, before the bytes leave. False:
+     *  its ceiling is reached, and they never do. When it throws they never do either, the nonce
+     *  stays free, and `publishText` rejects with that error. */
+    beforeSend: (hash: Hex, nonce: number) => boolean;
     /** For the order's view and the operator; never read back to decide a send. When it throws,
      *  `publishText` rejects with that error; what was sent stays, and a next pass goes on. */
     onProgress: (at: PublishProgress) => void;
+    /** In milliseconds, on the clock of `now`: from then on no send is started, and no receipt is
+     *  waited for. */
     until: number;
+    /** That clock, in milliseconds. */
     now: () => number;
+    /** Waits this many milliseconds. */
     sleep: (ms: number) => Promise<void>;
   },
 ): Promise<PublishOutcome> {
@@ -226,9 +234,9 @@ export async function publishText(
 
     /** `beforeSend`, asked in the middle of a call to the chain: what it throws is kept apart from
      *  what the chain throws. */
-    const leaves = (hash: Hex): boolean => {
+    const leavesWith = (nonce: number) => (hash: Hex) => {
       try {
-        return p.beforeSend(hash);
+        return p.beforeSend(hash, nonce);
       } catch (error) {
         callersOwn = { error };
         throw error;
@@ -252,7 +260,7 @@ export async function publishText(
           opsLog("record_text_send_reverted", { level: "error", fingerprint, txHash: hash });
           throw new Stop("reverted");
         }
-        if (p.now() >= p.until) throw new Stop("time");
+        if (p.now() >= p.until) throw new Stop("not_mined");
         await p.sleep(ONE_SECOND_MS);
       }
     };
@@ -295,7 +303,7 @@ export async function publishText(
             // would hold every later send of the same key.
             maxFeePerGas: PUBLISH_MAX_GAS_PRICE_WEI,
             maxPriorityFeePerGas: PUBLISH_TIP_WEI,
-            leaves,
+            leaves: leavesWith(state.nonce),
           }),
         );
         if (send.status === "held") throw new Stop("sends");
@@ -328,16 +336,6 @@ function beginningsOf(
   for (let k = 1; k <= parts; k++)
     beginnings.set(k === parts ? fingerprint : keccak256(bytes.subarray(0, k * MAX_PART_BYTES)), k);
   return beginnings;
-}
-
-/** The class of what was thrown. Of viem's errors the innermost: the outer ones only repeat which
- *  call failed. */
-export function classOf(err: unknown): string {
-  if (err instanceof BaseError) {
-    const inner = err.walk((e) => !((e as BaseError).cause instanceof BaseError));
-    return (inner ?? err).name;
-  }
-  return err instanceof Error ? err.name : typeof err;
 }
 
 /** The chain production publishes on: reads over `client`, sends over the platform's key. */

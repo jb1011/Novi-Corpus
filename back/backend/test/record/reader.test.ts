@@ -217,8 +217,12 @@ function answerTo(chain: FakeChain, to: Address, data: Hex): NodeAnswer {
   };
 }
 
-/** A node over `chain`. `ethCall`, when it answers, is asked before the contracts. */
-function nodeOver(chain: FakeChain, ethCall?: () => NodeAnswer): FakeRpcNode {
+/** A node over `chain`, or over what it held at each block. `ethCall`, when it answers, is asked
+ *  before the contracts. */
+function nodeOver(
+  chain: FakeChain | ((block: bigint) => FakeChain),
+  ethCall?: () => NodeAnswer,
+): FakeRpcNode {
   return fakeRpcNode({
     answer: (method, params) => {
       if (method === "eth_getBlockByNumber")
@@ -232,7 +236,8 @@ function nodeOver(chain: FakeChain, ethCall?: () => NodeAnswer): FakeRpcNode {
         };
       if (method !== "eth_call") return undefined;
       const { to, data } = params[0] as { to: Address; data: Hex };
-      return ethCall?.() ?? answerTo(chain, to, data);
+      const then = typeof chain === "function" ? chain(BigInt(params[1] as Hex)) : chain;
+      return ethCall?.() ?? answerTo(then, to, data);
     },
   });
 }
@@ -285,20 +290,33 @@ function viewsAsked(node: FakeRpcNode): string[][] {
     });
 }
 
-/** `node`'s transport, counting the most requests it had in flight at once. */
-function countingInFlight(node: FakeRpcNode): { transport: Transport; peak: () => number } {
-  let inFlight = 0;
-  let peak = 0;
-  const transport: Transport = (params) => {
+/** `node`'s transport, where each request waits for `before` first. */
+function slowed(node: FakeRpcNode, before: (to: Address) => Promise<unknown>): Transport {
+  return (params) => {
     const inner = node.transport(params);
     const send = inner.request as (args: unknown) => Promise<unknown>;
-    const request = async (args: unknown) => {
-      peak = Math.max(peak, ++inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      return send(args).finally(() => inFlight--);
+    const request = async (args: { params: [{ to: Address }] }) => {
+      await before(args.params[0].to);
+      return send(args);
     };
     return { ...inner, request: request as typeof inner.request };
   };
+}
+
+/** `node`'s transport, counting the most requests it had in flight at once: all of them, or those
+ *  made straight to the contract at `to`. */
+function countingInFlight(
+  node: FakeRpcNode,
+  to?: Address,
+): { transport: Transport; peak: () => number } {
+  let inFlight = 0;
+  let peak = 0;
+  const transport = slowed(node, async (asked) => {
+    const counts = to === undefined || asked === to;
+    if (counts) peak = Math.max(peak, ++inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    if (counts) inFlight--;
+  });
   return { transport, peak: () => peak };
 }
 
@@ -331,6 +349,15 @@ const WAYS = [
   ["through Multicall3", MULTICALL3_ADDRESS],
   ["with single reads", undefined],
 ] as const;
+
+test("a process that only reads does not load the code that sends", async () => {
+  vi.resetModules();
+  vi.doMock("../../src/record/publisher", () => {
+    throw new Error("the publisher was loaded");
+  });
+  await expect(import("../../src/record/reader")).resolves.toBeDefined();
+  vi.doUnmock("../../src/record/publisher");
+});
 
 describe("how much one read asks", () => {
   test("an empty record: the head and at most 3 more requests", async () => {
@@ -452,11 +479,14 @@ describe("a read that fails is never an answer", () => {
     expectOurWordsOnly(await failureOf(readerOver(node).texts([fingerprint], HEAD.number)));
   });
 
-  test("a node that is down: it throws, and the message has the class of the error", async () => {
-    const node = fakeRpcNode({ everyCall: { httpStatus: 503, body: FOREIGN_WORDS } });
-    const failed = await failureOf(readerOver(node).read(BODY));
-    expect(failed.message).toContain("HttpRequestError");
-    expectOurWordsOnly(failed);
+  test("a node that is down: it throws, and the message has the innermost class of the error", async () => {
+    const down = { httpStatus: 503, body: FOREIGN_WORDS };
+    // At the head, and at a call, whose error viem puts in others.
+    for (const node of [fakeRpcNode({ everyCall: down }), nodeOver(emptyRecord(), () => down)]) {
+      const failed = await failureOf(readerOver(node).read(BODY));
+      expect(failed.message).toContain("HttpRequestError");
+      expectOurWordsOnly(failed);
+    }
   });
 
   test.each(WAYS)("an address the factory does not know is never called, %s", async (_, way) => {
@@ -616,6 +646,33 @@ describe("texts", () => {
     },
   );
 
+  test("a fingerprint in upper case is the same text, and each is answered as it was given", async () => {
+    const upper = (fingerprint: Hex): Hex => `0x${fingerprint.slice(2).toUpperCase()}`;
+    const known = [textOf("one part"), textOf("two parts", 2n), textOf("l".repeat(8_193), 2n)];
+    const node = nodeOver(emptyRecord({ texts: new Map(known) }));
+    const reader = readerOver(node);
+    const [one, two, long] = known.map(([fingerprint]) => fingerprint) as [Hex, Hex, Hex];
+    const nowhere = keccak256(toHex("nowhere"));
+    // Both spellings of the first, in one call.
+    const asked = [upper(one), one, upper(two), upper(long), upper(nowhere)];
+    for (let i = 0; i < 2; i++) {
+      const read = await reader.texts(asked, at);
+      expect([...read]).toEqual([
+        [upper(one), { status: "read", bytes: bytesOf("one part") }],
+        [one, { status: "read", bytes: bytesOf("one part") }],
+        [upper(two), { status: "read", bytes: bytesOf("two parts") }],
+        [upper(long), { status: "not_shown", reason: "too_long", parts: 2 }],
+        [upper(nowhere), { status: "not_published" }],
+      ]);
+      const [first, second] = [read.get(upper(one)), read.get(one)];
+      if (first?.status !== "read" || second?.status !== "read") throw new Error("not read");
+      first.bytes.fill(0);
+      expect(second.bytes).toEqual(bytesOf("one part"));
+    }
+    // The second time, only the one that is not published.
+    expect(viewsAsked(node).map((views) => views.length)).toEqual([4, 1, 1, 1, 1]);
+  });
+
   test("a text not published yet is asked about again", async () => {
     const [fingerprint, text] = textOf("published later");
     const texts = new Map<Hex, { parts: bigint; bytes: Hex }>();
@@ -649,6 +706,125 @@ describe("texts", () => {
     expect(node.requests).toHaveLength(before + 2);
   });
 
+  /** How many times a text was asked for. */
+  const textsRead = (node: FakeRpcNode) =>
+    viewsAsked(node)
+      .flat()
+      .filter((view) => view === "record.textOf").length;
+
+  describe("calls at the same time", () => {
+    test.each([1n, 2n])(
+      "30 for the same 20 texts of %d part(s): each is read once, and each caller has its own bytes",
+      async (parts) => {
+        const texts = manyTexts(20, parts, 900);
+        const node = nodeOver(emptyRecord({ texts }));
+        const { transport, peak } = countingInFlight(node, CONTRACTS.treasuryRecord);
+        const reader = readerOver(node, { transport });
+        const reads = await Promise.all(
+          Array.from({ length: 30 }, () => reader.texts([...texts.keys()], at)),
+        );
+        expect(textsRead(node)).toBe(20);
+        expect(peak()).toBe(parts === 1n ? 0 : 4);
+        for (const read of reads)
+          for (const [i, text] of [...read.values()].entries()) {
+            if (text.status !== "read") throw new Error("not read");
+            expect(text.bytes).toEqual(bytesOf(`text ${i}`.padEnd(900, ".")));
+            text.bytes.fill(0);
+          }
+      },
+    );
+
+    test("for other texts: 4 of several parts at once in all, and every one is read", async () => {
+      const texts = manyTexts(60, 2n, 900);
+      const node = nodeOver(emptyRecord({ texts }));
+      const { transport, peak } = countingInFlight(node, CONTRACTS.treasuryRecord);
+      const reader = readerOver(node, { transport });
+      const calls = [0, 20, 40].map((from) => [...texts.keys()].slice(from, from + 20));
+      const reads = await Promise.all(calls.map((asked) => reader.texts(asked, at)));
+      expect(reads.flatMap(statusesOf)).toEqual(Array(60).fill("read"));
+      expect(peak()).toBe(4);
+    });
+
+    test.each([1n, 2n])(
+      "a read that fails, of a text of %d part(s): every call that waits for it fails, and the next reads again",
+      async (parts) => {
+        const [fingerprint, text] = textOf("the words of a grant", parts);
+        const texts = new Map([[fingerprint, text]]);
+        const chain = emptyRecord({ texts, failing: "record.textOf" });
+        const node = nodeOver(chain);
+        const reader = readerOver(node);
+        const ask = () => reader.texts([fingerprint], at);
+        for (const failed of await Promise.all([failureOf(ask()), failureOf(ask())]))
+          expectOurWordsOnly(failed);
+        expect(textsRead(node)).toBe(1);
+        chain.failing = undefined;
+        expect((await ask()).get(fingerprint)?.status).toBe("read");
+        expect(textsRead(node)).toBe(2);
+      },
+    );
+
+    test("a read that fails does not fail a call that only waits for its place", async () => {
+      const texts = manyTexts(8, 2n, 900);
+      const [good, failing] = [
+        emptyRecord({ texts }),
+        emptyRecord({ texts, failing: "record.textOf" }),
+      ];
+      const node = nodeOver((block) => (block === 70n ? failing : good));
+      const reader = readerOver(node);
+      const fingerprints = [...texts.keys()];
+      const [failed, read] = await Promise.all([
+        failureOf(reader.texts(fingerprints.slice(0, 4), 70n)),
+        reader.texts(fingerprints.slice(4), at),
+      ]);
+      expectOurWordsOnly(failed);
+      expect(statusesOf(read)).toEqual(Array(4).fill("read"));
+      expect(textsRead(node)).toBe(8);
+    });
+
+    test.each([1n, 2n])(
+      "at other blocks, a text of %d part(s): the bytes are shared, never a not published",
+      async (parts) => {
+        const [fingerprint, text] = textOf("published at block 76", parts);
+        const [before, after] = [
+          emptyRecord(),
+          emptyRecord({ texts: new Map([[fingerprint, text]]) }),
+        ];
+        for (const blocks of [
+          [75n, 76n, 77n],
+          [77n, 76n, 75n],
+        ]) {
+          const node = nodeOver((block) => (block < 76n ? before : after));
+          const reader = readerOver(node);
+          const reads = await Promise.all(
+            blocks.map((block) => reader.texts([fingerprint], block)),
+          );
+          expect(reads.map((read) => read.get(fingerprint)?.status)).toEqual(
+            blocks.map((block) => (block < 76n ? "not_published" : "read")),
+          );
+          expect(textsRead(node)).toBe(1);
+        }
+      },
+    );
+
+    test("a text another call has read meanwhile is not read again", async () => {
+      const [fingerprint, text] = textOf("the words of a grant");
+      const node = nodeOver(emptyRecord({ texts: new Map([[fingerprint, text]]) }));
+      let requests = 0;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // The second request is the second call's first: which texts are published.
+      const transport = slowed(node, async () => (++requests === 2 ? held : undefined));
+      const reader = readerOver(node, { transport });
+      const [first, second] = [reader.texts([fingerprint], at), reader.texts([fingerprint], at)];
+      await first;
+      release();
+      expect(await second).toEqual(await first);
+      expect(textsRead(node)).toBe(1);
+    });
+  });
+
   describe("of several parts", () => {
     test("read word for word, alone in its request, and asked for once", async () => {
       const words = "the details of a company ".repeat(36);
@@ -675,7 +851,7 @@ describe("texts", () => {
       for (let i = 0; i < 2; i++)
         expect(await reader.texts([long[0], shown[0]], at)).toEqual(
           new Map<Hex, unknown>([
-            [long[0], { status: "not_shown", parts: 3 }],
+            [long[0], { status: "not_shown", reason: "too_long", parts: 3 }],
             [shown[0], { status: "read", bytes: bytesOf("s".repeat(8_192)) }],
           ]),
         );
@@ -694,7 +870,7 @@ describe("texts", () => {
         expect(first.get(fingerprint)).toEqual(
           i < 20
             ? { status: "read", bytes: expect.any(Uint8Array) }
-            : { status: "not_shown", parts: 2 },
+            : { status: "not_shown", reason: "later", parts: 2 },
         );
       expect(peak()).toBe(4);
       expect(node.requests).toHaveLength(1 + 20);
@@ -711,6 +887,21 @@ describe("texts", () => {
       const before = node.requests.length;
       expect((await reader.texts([good[0]], at)).get(good[0])?.status).toBe("read");
       expect(node.requests).toHaveLength(before);
+    });
+
+    test("a call that fails asks for no more, and the next call reads them all", async () => {
+      const chain = emptyRecord({ texts: manyTexts(20, 2n, 900), failing: "record.textOf" });
+      const node = nodeOver(chain);
+      const reader = readerOver(node);
+      expectOurWordsOnly(await failureOf(reader.texts([...chain.texts.keys()], at)));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // The four in flight.
+      expect(textsRead(node)).toBe(4);
+      chain.failing = undefined;
+      expect(statusesOf(await reader.texts([...chain.texts.keys()], at))).toEqual(
+        Array(20).fill("read"),
+      );
+      expect(textsRead(node)).toBe(4 + 20);
     });
 
     test("501 long ones: the last 500 are remembered", async () => {

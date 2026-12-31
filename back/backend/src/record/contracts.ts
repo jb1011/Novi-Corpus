@@ -42,6 +42,13 @@ export function recordContractsOf(e: {
   );
 }
 
+/** The typed-data domain of the Treasury Record, with its chain and its address: what a Guardian
+ *  Wallet signs for it is made under this one. */
+export const TREASURY_RECORD_DOMAIN = {
+  name: "Novi Corpus Treasury Record",
+  version: "1",
+} as const;
+
 /** Circle Gateway on one chain: its two contracts and the chain's number there. */
 export interface GatewayPins {
   wallet: Address;

@@ -27,7 +27,7 @@ import {
   mapInFlight,
 } from "../adapters/arc/legalBodyChain";
 import type { RecordContracts } from "./contracts";
-import { classOf } from "./publisher";
+import { classOf } from "./errorClass";
 
 /**
  * WHAT THE CHAIN HOLDS FOR ONE LEGAL BODY, read at one block and in bounded work.
@@ -84,7 +84,8 @@ export interface GrantRead {
   /** The text whose date has not come. On a removed grant it will never apply. */
   waiting: number | null;
   versionsTotal: number;
-  /** Newest first. */
+  /** Newest first, {MAX_VERSIONS_READ} at the most. The text `current` or `waiting` names is the one
+   *  with that `index`, never the one at that place here. */
   versions: readonly GrantVersionRead[];
 }
 
@@ -116,11 +117,12 @@ export interface RecordRead {
   grants: readonly GrantRead[];
 }
 
-/** A text by its fingerprint. `not_shown`: it is longer than {MAX_TEXT_BYTES_READ}, or this call had
- *  read {MAX_SEVERAL_PARTS_READ} texts of several parts already. */
+/** A text by its fingerprint. `too_long`: it is longer than {MAX_TEXT_BYTES_READ}, and is never
+ *  shown. `later`: this call reads {MAX_SEVERAL_PARTS_READ} texts of several parts already, and a
+ *  later call reads this one. */
 export type TextRead =
   | { status: "read"; bytes: Uint8Array }
-  | { status: "not_shown"; parts: number }
+  | { status: "not_shown"; reason: "too_long" | "later"; parts: number }
   | { status: "not_published" };
 
 /** The most texts kept in memory, 4 MB at the most, and the most long ones remembered as such. */
@@ -131,8 +133,8 @@ const MAX_TEXTS_KEPT = 500;
  * 113 of them, about 70 million, and Arc's nodes give one call 30 million.
  */
 const TEXTS_BATCH_BYTES = 16 * 36;
-/** The most texts of several parts asked for at once: each can cost a node 15 million gas and
- *  answer 131,072 bytes. */
+/** The most texts of several parts one reader asks for at once, whatever the calls: each can cost a
+ *  node 15 million gas and answer 131,072 bytes. */
 const SEVERAL_PARTS_IN_FLIGHT = 4;
 const ONE_SECOND_MS = 1_000;
 
@@ -193,6 +195,11 @@ export class RecordReader {
   private readonly kept = new Map<Hex, Uint8Array>();
   /** The parts of each text found longer than {MAX_TEXT_BYTES_READ}, so that it is read once. */
   private readonly long = new Map<Hex, number>();
+  /** The reads of published texts under way. Calls share them, whatever block each names: a
+   *  published text never changes. Whether it is published yet, each call asks at its own block. */
+  private readonly reading = new Map<Hex, Promise<TextRead>>();
+  /** The requests in flight for a text of several parts, each alone in its request. */
+  private readonly alone = new Set<Promise<Hex>>();
 
   constructor(
     private readonly d: {
@@ -328,8 +335,9 @@ export class RecordReader {
    *
    * How a text was cut says nothing of its length: anyone can publish a short one in two parts
    * before us, and the first copy stays for life. So a text of several parts is read too, at most
-   * {MAX_SEVERAL_PARTS_READ} in one call, in the order given. The others are `not_shown` this time,
-   * and a later call reads them.
+   * {MAX_SEVERAL_PARTS_READ} in one call, in the order given. The others are for a `later` call.
+   *
+   * Each fingerprint is answered as it was given, in capitals or not.
    */
   async texts(fingerprints: readonly Hex[], at: bigint): Promise<ReadonlyMap<Hex, TextRead>> {
     const record = { address: this.d.contracts.treasuryRecord, abi: treasuryRecordAbi } as const;
@@ -337,11 +345,10 @@ export class RecordReader {
       ({ ...record, functionName: "textOf", args: [fingerprint] }) as const;
     const found = new Map<Hex, TextRead>();
     const asked: Hex[] = [];
-    for (const fingerprint of new Set(fingerprints)) {
-      const bytes = this.kept.get(fingerprint);
-      const parts = this.long.get(fingerprint);
-      if (bytes) found.set(fingerprint, { status: "read", bytes: bytes.slice() });
-      else if (parts) found.set(fingerprint, { status: "not_shown", parts });
+    const inLowerCase = (fingerprint: Hex) => fingerprint.toLowerCase() as Hex;
+    for (const fingerprint of new Set(fingerprints.map(inLowerCase))) {
+      const text = this.inMemory(fingerprint);
+      if (text) found.set(fingerprint, text);
       else asked.push(fingerprint);
     }
 
@@ -356,10 +363,10 @@ export class RecordReader {
       if (parts === 0) found.set(fingerprint, { status: "not_published" });
       else if (parts === 1) inOnePart.push(fingerprint);
       else if (inSeveral.length < MAX_SEVERAL_PARTS_READ) inSeveral.push({ fingerprint, parts });
-      else found.set(fingerprint, { status: "not_shown", parts });
+      else found.set(fingerprint, { status: "not_shown", reason: "later", parts });
     });
 
-    const take = (fingerprint: Hex, parts: number, words: Hex) => {
+    const take = (fingerprint: Hex, parts: number, words: Hex): TextRead => {
       const bytes = hexToBytes(words);
       if (keccak256(bytes) !== fingerprint)
         throw new Error(
@@ -367,26 +374,59 @@ export class RecordReader {
         );
       if (bytes.length > MAX_TEXT_BYTES_READ) {
         remember(this.long, fingerprint, parts);
-        found.set(fingerprint, { status: "not_shown", parts });
-        return;
+        return { status: "not_shown", reason: "too_long", parts };
       }
       remember(this.kept, fingerprint, bytes);
-      // A copy, as above: the caller may change what it is given.
-      found.set(fingerprint, { status: "read", bytes: bytes.slice() });
+      return { status: "read", bytes };
     };
-    const words = (await this.answers(inOnePart.map(textOf), at, TEXTS_BATCH_BYTES)) as Hex[];
-    inOnePart.forEach((fingerprint, i) => take(fingerprint, 1, words[i]!));
-    // Each is taken as it comes, so a call that fails later does not lose it.
-    await mapInFlight(inSeveral, SEVERAL_PARTS_IN_FLIGHT, async ({ fingerprint, parts }) =>
-      take(
-        fingerprint,
-        parts,
-        await inOurWords(() =>
-          this.d.client.readContract({ ...textOf(fingerprint), blockNumber: at }),
-        ),
-      ),
+    /** Finds a published text in memory, in the read of it under way, or by `read`, which every call
+     *  that needs the text meanwhile waits for too. */
+    const share = async (fingerprint: Hex, read: () => Promise<TextRead>) => {
+      let text = this.inMemory(fingerprint) ?? this.reading.get(fingerprint);
+      if (!text) {
+        text = read().finally(() => this.reading.delete(fingerprint));
+        this.reading.set(fingerprint, text);
+      }
+      found.set(fingerprint, await text);
+    };
+    // The texts of one part this call reads itself: all are in it before its requests leave.
+    const batch: Hex[] = [];
+    const answers = Promise.resolve().then(() =>
+      this.answers(batch.map(textOf), at, TEXTS_BATCH_BYTES),
     );
-    return found;
+    const readInBatch = async (fingerprint: Hex) => {
+      const place = batch.push(fingerprint) - 1;
+      return take(fingerprint, 1, (await answers)[place] as Hex);
+    };
+    const readAlone = async (fingerprint: Hex, parts: number) => {
+      while (this.alone.size >= SEVERAL_PARTS_IN_FLIGHT)
+        await Promise.race(this.alone).catch(() => {});
+      const words = inOurWords(() =>
+        this.d.client.readContract({ ...textOf(fingerprint), blockNumber: at }),
+      ).finally(() => this.alone.delete(words));
+      this.alone.add(words);
+      return take(fingerprint, parts, await words);
+    };
+    await Promise.all(inOnePart.map((one) => share(one, () => readInBatch(one))));
+    // Each is taken as it comes, so a call that fails later does not lose it; and a call asks for
+    // four at once at the most, so one that failed starts no more.
+    await mapInFlight(inSeveral, SEVERAL_PARTS_IN_FLIGHT, ({ fingerprint, parts }) =>
+      share(fingerprint, () => readAlone(fingerprint, parts)),
+    );
+    return new Map(
+      fingerprints.map((given) => {
+        const text = found.get(inLowerCase(given))!;
+        // A copy for each: the caller may change what it is given.
+        return [given, text.status === "read" ? { ...text, bytes: text.bytes.slice() } : text];
+      }),
+    );
+  }
+
+  private inMemory(fingerprint: Hex): TextRead | undefined {
+    const bytes = this.kept.get(fingerprint);
+    if (bytes) return { status: "read", bytes };
+    const parts = this.long.get(fingerprint);
+    return parts === undefined ? undefined : { status: "not_shown", reason: "too_long", parts };
   }
 
   /** The head, asked for once more after a second when it is below `notBelow`. */
