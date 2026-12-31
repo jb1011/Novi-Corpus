@@ -91,8 +91,9 @@ export interface PublisherChain {
 /** Why a pass stopped before the text was published. */
 export type PublishWait =
   | "time"
-  /** Our own send has no receipt by `until`: unlike `time`, which holds nothing, it holds every
-   *  later send of the platform's key until it is mined or the node forgets it. */
+  /** Our own send has no receipt by `until`: it holds every later send of the platform's key until
+   *  it is mined or the node forgets it. After `time`, this pass left nothing out; an earlier send
+   *  of the key can still be. */
   | "not_mined"
   | "gas_price"
   | "unmined"
@@ -180,8 +181,8 @@ export async function publishText(
     /** For the order's view and the operator; never read back to decide a send. When it throws,
      *  `publishText` rejects with that error; what was sent stays, and a next pass goes on. */
     onProgress: (at: PublishProgress) => void;
-    /** In milliseconds, on the clock of `now`: from then on no send is started, and no receipt is
-     *  waited for. */
+    /** In milliseconds, on the clock of `now`: from then on no send is prepared, and no receipt is
+     *  waited for. One already being prepared may still leave. */
     until: number;
     /** That clock, in milliseconds. */
     now: () => number;
