@@ -2,11 +2,10 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { newJourney, ownsCompany, type JourneyState, type Screen } from "@/lib/journey/state";
-import { isStill, placeOf, screensOf } from "@/lib/journey/steps";
+import { isStill, screensOf } from "@/lib/journey/steps";
 import { readSaved } from "@/lib/journey/storage";
 import { CARD, LIVE, PATH } from "@/lib/journey/words";
 import { BodyCard, CardStrip, WhatIsPublic, leanTowards } from "./BodyCard";
-import { Backdrop, lightBackdrop } from "./Engraving";
 import { MapAbove, MapBeside } from "./LiveMap";
 import { FoldedPath, Path } from "./Path";
 import { ArriveScreen } from "./screens/ArriveScreen";
@@ -139,7 +138,6 @@ export function JourneyRoom({ initial }: { initial?: JourneyState }) {
       data-still={still}
       onPointerMove={(event) => {
         if (still) return;
-        lightBackdrop(event);
         if (layout === "arrive") leanTowards(event);
       }}
     >
@@ -157,7 +155,6 @@ export function JourneyRoom({ initial }: { initial?: JourneyState }) {
           <ScreenOf journey={journey} />
         </Stage>
         <aside className="j-side" aria-label={layout === "live" ? LIVE.map : CARD.heading}>
-          <Backdrop notch={placeOf(state)} />
           {layout === "live" && <MapAbove state={state} />}
           <Mover at={layout} hold={layout === "live"} className="j-side-in">
             <BodyCard state={state} onOpen={journey.go} />

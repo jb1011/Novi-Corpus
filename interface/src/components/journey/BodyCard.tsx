@@ -7,11 +7,9 @@ import { ownsCompany, type JourneyState, type Screen } from "@/lib/journey/state
 import { canOpen } from "@/lib/journey/steps";
 import { CARD } from "@/lib/journey/words";
 import { Engraving, Seal, SmallMark } from "./Engraving";
-import { CheckIcon, Courthouse, PenIcon, ShieldIcon, TickIcon } from "./icons";
+import { CheckIcon, CloseIcon, Courthouse, PenIcon, ShieldIcon, TickIcon } from "./icons";
 import { isOpening } from "./Stage";
 
-/** The mark on the arrival, before there is a name: any weave, with no letter in it. */
-const UNNAMED = "legal body";
 /** How far the card leans, in degrees. */
 const LEAN = 3.5;
 
@@ -19,8 +17,7 @@ const LEAN = 3.5;
 const held = (n: number): number => Math.max(-1, Math.min(1, n));
 
 /**
- * The card leans towards the pointer, and the engraving takes a second colour around it. On the
- * card itself the lean is measured from its edges; from the page around it, as on the arrival, it
+ * The card leans towards the pointer. On the card itself the lean is measured from its edges; from the page around it, as on the arrival, it
  * is measured across the window.
  */
 export function leanTowards(event: PointerEvent<HTMLElement>) {
@@ -33,14 +30,6 @@ export function leanTowards(event: PointerEvent<HTMLElement>) {
   const y = held((event.clientY - box.top - box.height / 2) / ((over ? box.height : innerHeight) / 2));
   card.style.setProperty("--lean-x", `${(-y * LEAN).toFixed(2)}deg`);
   card.style.setProperty("--lean-y", `${(x * LEAN).toFixed(2)}deg`);
-  const engraving = card.querySelector<SVGSVGElement>(".j-engraving");
-  const head = engraving?.getBoundingClientRect();
-  if (!engraving || !head) return;
-  const scale = engraving.viewBox.baseVal.width / head.width;
-  for (const foil of engraving.querySelectorAll("[data-foil]")) {
-    foil.setAttribute("cx", ((event.clientX - head.left) * scale).toFixed(1));
-    foil.setAttribute("cy", ((event.clientY - head.top) * scale).toFixed(1));
-  }
 }
 
 function settle(event: PointerEvent<HTMLElement>) {
@@ -58,7 +47,6 @@ export function BodyCard({
 }) {
   const card = cardOf(state);
   const opening = isOpening(state.screen);
-  const engraved = card.name ?? (opening ? UNNAMED : "");
   const line = (key: CardLine, filled: boolean, children: ReactNode, className = "") => {
     const screen = opensFrom(state, key);
     const goes =
@@ -111,7 +99,7 @@ export function BodyCard({
 
         {card.of === "agent" ? (
           <>
-            <Engraving name={engraved} letter={initialOf(card.name ?? "")} filled={card.filled} />
+            <Engraving letter={initialOf(card.name ?? "")} filled={card.filled} />
             <div className="j-card-who">
               {line(
                 "name",
@@ -199,7 +187,6 @@ export function BodyCard({
         <footer className="j-card-foot">
           <span>{CARD.foot[card.foot]}</span>
           <Seal
-            name={engraved}
             closed={card.sealed}
             label={card.sealed ? CARD.seal : CARD.sealEmpty}
           />
@@ -209,9 +196,10 @@ export function BodyCard({
   );
 }
 
-/** What the agent may do, as a table: one line an act, its amounts in columns. Each line lands as it
- *  is turned on, and its amounts when its whole limit is given. It is made of spans, because the
- *  line of the card around it is a button. */
+/** What the agent may do, as a table: one line an act, its amounts in labelled columns, in dollars.
+ *  What holds over the amounts is one sentence under the table, or, when the acts differ, a line
+ *  under each act. Each line lands as it is turned on, and its amounts when its whole limit is given.
+ *  It is made of spans, because the line of the card around it is a button. */
 function MayTable({ may }: { may: CardMay }) {
   const limited = may.rows.some((row) => row.limited);
   return (
@@ -223,10 +211,7 @@ function MayTable({ may }: { may: CardMay }) {
       </span>
       {may.rows.map(({ of, says, limited: takes, perAct, per30Days, words, signed }) => (
         <span key={of} className="j-may-row j-word">
-          <span className="j-may-says">
-            {says}
-            {may.above === "some" && signed && <PenIcon size={13} />}
-          </span>
+          <span className="j-may-says">{says}</span>
           {words !== null ? (
             <span key={words} className="j-may-words j-word">
               {words}
@@ -248,12 +233,22 @@ function MayTable({ may }: { may: CardMay }) {
               <span className="j-sr">{CARD.allowed}</span>
             </span>
           )}
+          {/* The limits go different ways over their amounts: each act says its own. */}
+          {may.above === "some" && takes && perAct !== null && (
+            <span
+              key={`${signed}`}
+              className="j-may-over j-word"
+              data-signed={signed}
+            >
+              {signed ? <PenIcon size={12} /> : <CloseIcon size={10} />}
+              {CARD.over[signed ? "guardian_signature" : "not_allowed"]}
+            </span>
+          )}
         </span>
       ))}
-      {may.above !== null && (
+      {may.above !== null && may.above !== "some" && (
         <span key={may.above} className="j-may-foot j-word">
-          {may.above === "some" && <PenIcon size={13} />}
-          {CARD.unit} {CARD.above[may.above]}
+          {CARD.above[may.above]}
         </span>
       )}
     </span>

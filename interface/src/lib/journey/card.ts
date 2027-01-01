@@ -57,7 +57,7 @@ export type CardMay = {
   rows: MayRow[];
   /** Some of the acts have an amount over thirty days: the table takes a third column. */
   thirty: boolean;
-  /** What holds above the amounts, once all of them are given. "some": the lines are marked. */
+  /** What holds over the amounts, once all of them are given. "some": each line says its own. */
   above: Above | "some" | null;
 };
 
@@ -135,7 +135,10 @@ export function dayInWords(day: string): string {
   return `${date} ${MONTHS[month - 1]} ${year}`;
 }
 
-const amount = (typed: string): string => groupDigits(wholeDollars(typed)!);
+/** 1250000 as "$1,250,000": the currency on the amount itself, where it is read. */
+export const dollars = (amount: number): string => `$${groupDigits(amount)}`;
+
+const amount = (typed: string): string => dollars(wholeDollars(typed)!);
 
 export function mayOf(permissions: Permissions): CardMay | null {
   const row = (of: PermissionsLine, says: string, more: Partial<MayRow> = {}): MayRow => ({
@@ -166,7 +169,7 @@ export function mayOf(permissions: Permissions): CardMay | null {
     const whole = wholeDollars(perAct);
     return row(act, CARD.acts[act], {
       limited: true,
-      perAct: whole === null ? null : groupDigits(whole),
+      perAct: whole === null ? null : dollars(whole),
     });
   });
   const rows = [...acts, ...heavier];
@@ -208,7 +211,7 @@ export function mayInShort(permissions: Permissions): string {
     ? ""
     : shared === null
       ? BUILT.mayOwn
-      : BUILT.mayUpTo(groupDigits(shared.perAct));
+      : BUILT.mayUpTo(dollars(shared.perAct));
   return `${BUILT.mayCount(acts.length + heavierOn(permissions).length)}${limits}`;
 }
 

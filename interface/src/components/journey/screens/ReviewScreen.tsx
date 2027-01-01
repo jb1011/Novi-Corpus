@@ -9,6 +9,7 @@ import { PAY_METHODS } from "@/lib/journey/state";
 import { charterIsRead } from "@/lib/journey/steps";
 import { ARRIVE, BUILT, LOCKS, NAV, PATH, PRICE, REVIEW, TAX_NUMBER } from "@/lib/journey/words";
 import { placeInWords } from "@/lib/legalBody/residence";
+import { Edit } from "../Edit";
 import { BankCardIcon, TickIcon, WalletIcon } from "../icons";
 import { Question, type Act } from "../Question";
 import { Recap, type RecapLine } from "../Recap";
@@ -123,16 +124,12 @@ export function ReviewScreen({ journey }: { journey: JourneyActions }) {
               onChange={setNumber}
             />
           ) : (
-            <p className="j-chosen">
+            <p className="j-chosen j-editable">
               <strong>{state.taxNumber === "given" ? TAX_NUMBER.given : TAX_NUMBER.declined}</strong>
-              <button
-                type="button"
-                className="j-quiet"
-                aria-label={`${TAX_NUMBER.change}: ${TAX_NUMBER.title}`}
+              <Edit
+                label={TAX_NUMBER.change(TAX_NUMBER.title)}
                 onClick={() => journey.send({ type: "taxNumber", value: "asked" })}
-              >
-                {TAX_NUMBER.change}
-              </button>
+              />
             </p>
           )}
         </section>

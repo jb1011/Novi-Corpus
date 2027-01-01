@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { PREVIEW } from "@/lib/journey/words";
+import { CloseIcon } from "./icons";
 
 /** Does by hand what somebody else does in the product. It looks like the preview's own controls. */
 export function SampleButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
@@ -61,13 +62,13 @@ export function StripeWindow({
         onClose();
       }}
     >
+      <button type="button" className="j-sheet-close" aria-label={PREVIEW.stripeClose} onClick={onClose}>
+        <CloseIcon />
+      </button>
       <h2 id={id}>{PREVIEW.stripe}</h2>
       <p>{says}</p>
       <div className="j-window-ways">
         <SampleButton onClick={onDone}>{done}</SampleButton>
-        <button type="button" className="j-quiet" onClick={onClose}>
-          {PREVIEW.stripeClose}
-        </button>
       </div>
     </dialog>
   );

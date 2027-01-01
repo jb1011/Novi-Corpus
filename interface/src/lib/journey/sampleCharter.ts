@@ -7,7 +7,7 @@
 import { mayLine, mayOf } from "./card";
 import type { Draft } from "./server";
 
-const PLACE = "Sample line. The words of the Charter on this subject stand here.";
+const PLACE = "Sample line. The real Charter text for this part goes here.";
 /** In the place of everything about an agent that comes later. */
 export const LATER = "You choose this when you add your agent";
 const parts = (title: string, lines: readonly string[]): string =>
@@ -21,7 +21,7 @@ export function sampleCharter(
   return [
     "Sample text for this preview. It is not the Charter, and it binds nobody.",
     filed === null ? "# The Charter, as a preview" : "# The Charter, final text",
-    "Below are the parts of the Charter, with the answers you gave. The real text is written in full.",
+    "Below are the parts of the Charter, with your answers filled in. The real Charter has the full text.",
     parts("The agent", [
       `Its name: ${alone ? LATER : draft.agentName.trim()}`,
       `What it does: ${alone ? LATER : draft.agentDoes.trim()}`,

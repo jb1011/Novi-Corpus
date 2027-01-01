@@ -8,8 +8,8 @@ import { emptyPermissions } from "@/lib/journey/permissions";
 import { SAMPLE, SAMPLE_INDUSTRIES, samplePermissions } from "@/lib/journey/samples";
 import { newJourney, type Account } from "@/lib/journey/state";
 import { CHAPTERS } from "@/lib/journey/steps";
-import { BUILT, COMPANY, DOES, LOCKS, MAY, NAV, OWN, PATH, SAVE } from "@/lib/journey/words";
-import { count, drawn, locked } from "./journeyDrawn";
+import { BUILT, CARD, COMPANY, DOES, LOCKS, MAY, NAV, OWN, PATH, SAVE } from "@/lib/journey/words";
+import { count, drawn, locked, page } from "./journeyDrawn";
 
 describe("the arrival", () => {
   test("shows the three chapters in order, each with its mark", () => {
@@ -42,7 +42,7 @@ describe("what the agent may do", () => {
   const permissions = samplePermissions();
   const { acts } = permissions;
 
-  /** What each of the three more settings says it is, and whether the founder changed it. */
+  /** What each of the limits and safeguards says it is, and whether the founder changed it. */
   const settings = (html: string) =>
     [...html.matchAll(/class="j-setting-now j-word" data-changed="(\w+)">([^<]*)</g)].map(
       ([, changed, now]) => [now, changed],
@@ -52,12 +52,12 @@ describe("what the agent may do", () => {
     const html = drawn("may");
     expect(count(html, /role="switch"/g)).toBe(7);
     expect(html).not.toContain('aria-checked="true"');
-    // What is chosen at the start is in the three more settings, closed, and each says what it is.
+    // What starts with a value is in the limits and safeguards, closed, and each says what it is.
     const more = html.indexOf('class="j-more"');
     expect(more).toBeGreaterThan(0);
     expect(html.slice(0, more)).not.toContain('checked=""');
     expect(settings(html)).toEqual([
-      [MAY.modes.not_allowed, "false"],
+      [MAY.more.noneHeavier, "false"],
       [MAY.counterparties.anyone, "false"],
       [MAY.more.noEnd, "false"],
     ]);
@@ -105,13 +105,34 @@ describe("what the agent may do", () => {
       ["not", signs.other, signs.countsNot],
     ]);
     expect(lines(drawn("may", { permissions }))).toEqual([
-      ["counts", "An invoice up to 5,000", signs.counts],
-      ["beside", "An invoice above 5,000", signs.countsBeside],
+      ["counts", "An invoice up to $5,000", signs.counts],
+      ["beside", "An invoice over $5,000", signs.countsBeside],
       ["not", "A loan", signs.notOn],
     ]);
     const issueInvoice = { ...acts.issueInvoice, above: "not_allowed" as const };
     const closed = drawn("may", { permissions: { ...permissions, acts: { ...acts, issueInvoice } } });
-    expect(lines(closed)[1]).toEqual(["not", "An invoice above 5,000", signs.countsNot]);
+    expect(lines(closed)[1]).toEqual(["not", "An invoice over $5,000", signs.countsNot]);
+  });
+
+  test("the card's table labels its columns, puts the dollar on each amount, and says plainly what holds over a limit", () => {
+    const table = (more: Parameters<typeof page>[1]) => {
+      const html = page("may", more);
+      return html.slice(html.indexOf('class="j-may-table"'), html.indexOf('class="j-card-foot"'));
+    };
+    const html = table({ permissions });
+    expect(html).toContain(`>${CARD.perAct}<`);
+    expect(html).toContain(`>${CARD.per30Days}<`);
+    expect(html).toContain(">$5,000<");
+    expect(html).not.toContain("In US dollars");
+    // Every limit goes the same way: one sentence under the table, nothing under each act.
+    expect(html).toContain(CARD.above.guardian_signature);
+    expect(count(html, /class="j-may-over/g)).toBe(0);
+    // They differ: each act says its own, and the sentence under the table goes.
+    const issueInvoice = { ...acts.issueInvoice, above: "not_allowed" as const };
+    const mixed = table({ permissions: { ...permissions, acts: { ...acts, issueInvoice } } });
+    expect(count(mixed, new RegExp(CARD.over.not_allowed, "g"))).toBe(1);
+    expect(count(mixed, new RegExp(CARD.over.guardian_signature, "g"))).toBe(3);
+    expect(mixed).not.toContain(CARD.above.guardian_signature);
   });
 
   test("says the three things that never change", () => {
@@ -212,7 +233,11 @@ describe("the company", () => {
 describe("the end of the chapter", () => {
   test("shows the four things made, each with a way to change it", () => {
     const html = drawn("built");
-    expect(count(html, new RegExp(`>${BUILT.changeShort}</button>`, "g"))).toBe(4);
+    // Each is a row with a pencil, and no word "Change" anywhere.
+    expect(count(html, /class="j-edit" aria-label="Edit: /g)).toBe(4);
+    for (const label of Object.values(BUILT.lines))
+      expect(html).toContain(`aria-label="${BUILT.change(label)}"`);
+    expect(html).not.toMatch(/>Change</);
     expect(html).toContain("5 things allowed, each with its own limit");
     expect(html).toContain("Then Atlas Shipping Desk DAO LLC, then Northline Freight DAO LLC");
     expect(html).not.toContain(SAVE.invitation);

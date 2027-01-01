@@ -17,9 +17,10 @@ import {
 } from "@/lib/legalBody/grantForm";
 import { LineProblem } from "../LineProblem";
 import { Amount, Reveal, Segments } from "../fields";
-import { ChevronIcon } from "../icons";
+import { EditIcon } from "../icons";
 
-/** Three settings that are already made: each says what it is now, and opens to be changed. */
+/** The limits and safeguards that start with a value: each says plainly what it is now, and opens
+ *  to be changed. */
 export function MoreSettings({
   permissions,
   onChange,
@@ -49,7 +50,7 @@ export function MoreSettings({
         {...more.heavier}
         now={
           heavier.length === 0
-            ? MAY.modes.not_allowed
+            ? more.noneHeavier
             : heavier.map((act) => CARD.acts[act]).join(", ")
         }
         changed={heavier.length > 0}
@@ -75,7 +76,7 @@ export function MoreSettings({
               {HEAVY_MODES_OFFERED[act].includes("alone") && (
                 <Reveal open={mode === "alone"}>
                   <p className="j-sentence">
-                    {MAY.upTo}{" "}
+                    {MAY.upTo}
                     <Amount
                       label={`${MAY.names[act]}: ${MAY.perActLabel}`}
                       value={perAct}
@@ -181,7 +182,9 @@ function Setting({
         <span key={now} className="j-setting-now j-word" data-changed={changed}>
           {now}
         </span>
-        <ChevronIcon />
+        <span className="j-edit" aria-hidden="true">
+          <EditIcon />
+        </span>
       </button>
       <div id={id}>
         <Reveal open={open}>{children}</Reveal>

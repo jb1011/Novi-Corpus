@@ -239,7 +239,8 @@ describe("the review", () => {
       REVIEW.final,
     ])
       expect(html).toContain(says);
-    expect(count(html, /aria-label="Change: /g)).toBe(3);
+    expect(count(html, /aria-label="Edit: /g)).toBe(3);
+    expect(html).not.toMatch(/>Change</);
   });
 
   test("the price is a placeholder, and the button says it", () => {
@@ -288,7 +289,7 @@ describe("the review", () => {
     ] as const) {
       const html = drawn("review", { ...read, taxNumber });
       expect(html).toContain(says);
-      expect(html).toContain(`aria-label="${TAX_NUMBER.change}: ${TAX_NUMBER.title}"`);
+      expect(html).toContain(`aria-label="${TAX_NUMBER.change(TAX_NUMBER.title)}"`);
       expect(html).not.toContain('type="password"');
       expect(lockOf({ ...read, taxNumber })).toBe(LOCKS.payMethod);
     }
@@ -319,8 +320,8 @@ describe("the review", () => {
     const text = sampleCharter(draftOf(journeyAt("review")));
     expect(text.split("\n")[0]).toMatch(/^Sample text.*not the Charter.*binds nobody/);
     expect(text).toContain(`Its name: ${SAMPLE.agentName}`);
-    expect(text).toContain("- Send invoices: up to 5,000 US dollars per act. Above that, with your signature.\n");
-    expect(text).toContain("- Buy: up to 300 US dollars per act, 2,000 over thirty days.");
+    expect(text).toContain("- Send invoices: up to $5,000 per act. Over the limit: with your signature.\n");
+    expect(text).toContain("- Buy: up to $300 per act and $2,000 per 30 days.");
     const final = sampleCharter(draftOf(journeyAt("sign")), { name: "X DAO LLC", number: "N-1" });
     expect(final.split("\n")[0]).toBe(text.split("\n")[0]);
     for (const says of ["Its filed name: X DAO LLC", "Its filing number: N-1"]) expect(final).toContain(says);
