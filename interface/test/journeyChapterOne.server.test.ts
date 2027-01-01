@@ -42,7 +42,7 @@ describe("what the agent may do", () => {
   const permissions = samplePermissions();
   const { acts } = permissions;
 
-  /** What each of the three more settings says it is, and whether the founder changed it. */
+  /** What each of the limits and safeguards says it is, and whether the founder changed it. */
   const settings = (html: string) =>
     [...html.matchAll(/class="j-setting-now j-word" data-changed="(\w+)">([^<]*)</g)].map(
       ([, changed, now]) => [now, changed],
@@ -52,12 +52,12 @@ describe("what the agent may do", () => {
     const html = drawn("may");
     expect(count(html, /role="switch"/g)).toBe(7);
     expect(html).not.toContain('aria-checked="true"');
-    // What is chosen at the start is in the three more settings, closed, and each says what it is.
+    // What starts with a value is in the limits and safeguards, closed, and each says what it is.
     const more = html.indexOf('class="j-more"');
     expect(more).toBeGreaterThan(0);
     expect(html.slice(0, more)).not.toContain('checked=""');
     expect(settings(html)).toEqual([
-      [MAY.modes.not_allowed, "false"],
+      [MAY.more.noneHeavier, "false"],
       [MAY.counterparties.anyone, "false"],
       [MAY.more.noEnd, "false"],
     ]);

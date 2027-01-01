@@ -12,7 +12,7 @@ import {
   type PermissionsProblem,
 } from "@/lib/journey/permissions";
 import { MAY } from "@/lib/journey/words";
-import { ABOVE_VALUES, type ActKey, type ActLineState } from "@/lib/legalBody/grantForm";
+import type { ActKey, ActLineState } from "@/lib/legalBody/grantForm";
 import { LineProblem } from "../LineProblem";
 import { ActSwitch, Amount, Reveal } from "../fields";
 import { LockIcon, NarrowIcon, RecordIcon, TickIcon } from "../icons";
@@ -83,16 +83,18 @@ export function MayScreen({ journey }: { journey: JourneyActions }) {
           </section>
         ))}
 
-        <WhatItSigns agent={agentName} permissions={permissions} />
         <MoreSettings permissions={permissions} onChange={change} />
+        {/* What the choices above add up to: after all of them, and before what never changes. */}
+        <WhatItSigns agent={agentName} permissions={permissions} />
         <FinePrint agent={agentName} />
       </div>
     </Question>
   );
 }
 
-/** The limit of one act, as a picture that is filled in: on the left what the agent does alone, on
- *  the right what is above it. */
+/** The limit of one act: what the agent does on its own, as a sentence to fill in, and one box for
+ *  what is above it. Unticked, nothing above the limit is allowed; the act's own switch already says
+ *  whether it is allowed at all. */
 function Limit({
   act,
   line,
@@ -106,59 +108,57 @@ function Limit({
 }) {
   const id = useId();
   const name = MAY.names[act];
+  const signed = line.above === "guardian_signature";
   return (
     <div className="j-limit" role="group" aria-label={MAY.limitOf(name)}>
-      <div>
-        <span className="j-label">{MAY.alone}</span>
-        <div className="j-limit-alone">
+      <div className="j-limit-alone">
+        <p>
+          {MAY.alone}{" "}
+          <Amount
+            label={`${name}: ${MAY.perActLabel}`}
+            value={line.perAct}
+            onChange={(perAct) => onChange({ perAct })}
+            placeholder={MAY.amount}
+            first={problem === "perAct" || problem === "tooMuch"}
+            invalid={amountIsWrong(line.perAct)}
+          />{" "}
+          {MAY.perAct}
+        </p>
+        {takesThirtyDays(act) && (
           <p>
-            {MAY.upTo}{" "}
+            {MAY.andUpTo}{" "}
             <Amount
-              label={`${name}: ${MAY.perActLabel}`}
-              value={line.perAct}
-              onChange={(perAct) => onChange({ perAct })}
+              label={`${name}: ${MAY.per30DaysLabel}`}
+              value={line.per30Days}
+              onChange={(per30Days) => onChange({ per30Days })}
               placeholder={MAY.amount}
-              first={problem === "perAct" || problem === "tooMuch"}
-              invalid={amountIsWrong(line.perAct)}
+              first={problem === "per30Days" || problem === "per30DaysBelowPerAct"}
+              invalid={amountIsWrong(line.per30Days) || problem === "per30DaysBelowPerAct"}
             />{" "}
-            {MAY.perAct}
+            {MAY.per30Days}
           </p>
-          {takesThirtyDays(act) && (
-            <p>
-              {MAY.andUpTo}{" "}
-              <Amount
-                label={`${name}: ${MAY.per30DaysLabel}`}
-                value={line.per30Days}
-                onChange={(per30Days) => onChange({ per30Days })}
-                placeholder={MAY.amount}
-                first={problem === "per30Days" || problem === "per30DaysBelowPerAct"}
-                invalid={amountIsWrong(line.per30Days) || problem === "per30DaysBelowPerAct"}
-              />{" "}
-              {MAY.per30Days}
-            </p>
-          )}
-        </div>
+        )}
       </div>
-      <div>
-        <span className="j-label" id={`${id}-above`}>
-          {MAY.aboveLead}
+      <label className="j-limit-sign" data-on={signed}>
+        <input
+          type="checkbox"
+          data-first={problem === "above" || undefined}
+          checked={signed}
+          aria-describedby={`${id}-note`}
+          onChange={(event) =>
+            onChange({ above: event.target.checked ? "guardian_signature" : "not_allowed" })
+          }
+        />
+        <span className="j-box" aria-hidden="true">
+          <TickIcon size={12} />
         </span>
-        <div className="j-limit-above" role="radiogroup" aria-labelledby={`${id}-above`}>
-          {ABOVE_VALUES.map((value, i) => (
-            <label key={value} data-above={value} data-on={line.above === value}>
-              <input
-                type="radio"
-                name={id}
-                data-first={(problem === "above" && i === 0) || undefined}
-                checked={line.above === value}
-                onChange={() => onChange({ above: value })}
-              />
-              <span>{MAY.above[value]}</span>
-              {line.above === value && <TickIcon size={14} />}
-            </label>
-          ))}
-        </div>
-      </div>
+        <span>
+          <span className="j-limit-sign-says">{MAY.withSignature}</span>
+          <span className="j-limit-sign-note" id={`${id}-note`}>
+            {MAY.aboveNote[signed ? "guardian_signature" : "not_allowed"]}
+          </span>
+        </span>
+      </label>
     </div>
   );
 }

@@ -5,7 +5,9 @@
  * paying and hiring also take an amount over thirty days. Then what the screen keeps closed until
  * somebody asks for it: the four heavier acts, who the agent may deal with, and an end date.
  *
- * No act is on at the start, no amount is filled in, and nothing here proposes a value. The lines
+ * No act is on at the start and no amount is filled in. Above its limit an act turned on is not
+ * allowed until the founder ticks "with your signature": there are only those two answers, so they
+ * are one box, and it starts unticked. Nothing else here proposes a value. The lines
  * and the kind of amount each takes are the server's (`ACT_LINES`). The rules are the server's too
  * (`legalBody/grant.ts` and `orderGrant.ts` in the backend), checked here so that the founder sees
  * them while choosing.
@@ -73,24 +75,27 @@ export function emptyPermissions(): Permissions {
 // The founder's answers
 // ---------------------------------------------------------------------------------------------
 
-/** Switches one act. Invoices bring payments with them, and leave with them. */
+/** Switches one act. Invoices bring payments with them, and leave with them. An act that takes a
+ *  limit is turned on with nothing allowed above it, until the founder ticks the box. */
 export function toggleAct(permissions: Permissions, act: ActKey): Permissions {
   const on = !permissions.acts[act].allowed;
-  const having = (acts: Permissions["acts"], key: ActKey, allowed: boolean) => ({
-    ...acts,
-    [key]: { ...acts[key], allowed },
-  });
+  const having = (acts: Permissions["acts"], key: ActKey, allowed: boolean) => {
+    const line = acts[key];
+    const above = allowed && takesAmount(key) && line.above === "" ? "not_allowed" : line.above;
+    return { ...acts, [key]: { ...line, allowed, above } };
+  };
   let acts = having(permissions.acts, act, on);
   if (act === "issueInvoice" && on) acts = having(acts, "receivePayment", true);
   if (act === "receivePayment" && !on) acts = having(acts, "issueInvoice", false);
   return { ...permissions, acts };
 }
 
-/** The acts that are on, take a limit, and have nothing of it yet. */
+/** The acts that are on, take a limit, and have no amount of it yet. The box above the limit
+ *  starts with a value, so it does not count as something the founder gave. */
 const withoutLimits = (permissions: Permissions): ActKey[] =>
   actsOn(permissions).filter((act) => {
-    const { perAct, per30Days, above } = permissions.acts[act];
-    return takesAmount(act) && [perAct, per30Days, above].every((part) => part.trim() === "");
+    const { perAct, per30Days } = permissions.acts[act];
+    return takesAmount(act) && [perAct, per30Days].every((part) => part.trim() === "");
   });
 
 /** The first act whose limits are whole, with the acts that still have none and could take the same

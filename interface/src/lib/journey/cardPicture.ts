@@ -1,6 +1,6 @@
 /** The card as a picture to keep or to show, drawn in the browser. */
 import type { Card } from "./card";
-import { bandLines, initialOf, pathData, ringLines } from "./mark";
+import { initialOf } from "./mark";
 import { CARD, LIVE, PREVIEW } from "./words";
 
 const WIDTH = 1200;
@@ -70,23 +70,25 @@ export async function cardPicture(card: Card, page: Element): Promise<Blob | nul
   write(CARD.title[card.of], 142, "ink");
   write(CARD.status[card.status], 142, "ink", "right");
 
-  // The engraving, as at the head of the card.
+  // The mark, as at the head of the card: the initial in a circle, on a thin rule.
   const name = card.name ?? "";
   draw.save();
   draw.translate(INNER, 400);
   draw.scale(wide / 320, wide / 320);
-  draw.lineWidth = 0.5;
-  draw.strokeStyle = colour("engrave");
-  bandLines(name, 320, 116).forEach((line) => draw.stroke(new Path2D(pathData(line, false))));
+  draw.lineWidth = 1;
+  draw.strokeStyle = colour("line-2");
+  draw.beginPath();
+  draw.moveTo(14, 0);
+  draw.lineTo(160 - 52, 0);
+  draw.moveTo(160 + 52, 0);
+  draw.lineTo(320 - 14, 0);
+  draw.stroke();
   draw.translate(160, 0);
   draw.scale(0.7, 0.7);
-  draw.fillStyle = colour("panel");
+  draw.lineWidth = 1.4;
   draw.beginPath();
-  draw.arc(0, 0, 96, 0, 2 * Math.PI);
-  draw.fill();
-  draw.lineWidth = 0.8;
-  draw.strokeStyle = colour("engrave-strong");
-  ringLines(name).forEach((line) => draw.stroke(new Path2D(pathData(line, true))));
+  draw.arc(0, 0, 58, 0, 2 * Math.PI);
+  draw.stroke();
   draw.fillStyle = colour("ink");
   draw.beginPath();
   draw.arc(0, 0, 38, 0, 2 * Math.PI);

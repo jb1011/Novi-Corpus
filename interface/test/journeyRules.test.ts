@@ -58,12 +58,22 @@ describe("what the agent may do", () => {
     expect(problemOf(having("receivePayment"))).toBeNull();
   });
 
-  test("every other act needs an amount per act and a choice above it", () => {
+  test("every other act needs an amount per act, and allows nothing above it until the box is ticked", () => {
     const jobs = having("acceptEngagement");
+    expect(jobs.acts.acceptEngagement.above).toBe("not_allowed");
     expect(problemOf(jobs)).toBe("perAct");
     const amount = giving(jobs, "acceptEngagement", { perAct: "500" });
-    expect(problemOf(amount)).toBe("above");
-    expect(problemOf(giving(amount, "acceptEngagement", { above: "not_allowed" }))).toBeNull();
+    expect(problemOf(amount)).toBeNull();
+    expect(problemOf(giving(amount, "acceptEngagement", { above: "guardian_signature" }))).toBeNull();
+    // A line with no answer above it, as an older preview kept it, is still asked about.
+    expect(problemOf(giving(amount, "acceptEngagement", { above: "" }))).toBe("above");
+  });
+
+  test("turning an act off and on again keeps the founder's answer above its limit", () => {
+    const signed = giving(having("acceptEngagement"), "acceptEngagement", { above: "guardian_signature" });
+    const again = toggleAct(toggleAct(signed, "acceptEngagement"), "acceptEngagement");
+    expect(again.acts.acceptEngagement.above).toBe("guardian_signature");
+    expect(having("receivePayment").acts.receivePayment.above).toBe("");
   });
 
   test.each(["buy", "pay", "engageContractor"] as const)(
@@ -127,7 +137,11 @@ describe("the same limit for the other acts", () => {
 
   test("is offered once one limit is whole and another act has none", () => {
     expect(limitsToRepeat(on)).toBeNull();
-    expect(limitsToRepeat(giving(on, "provideServices", { perAct: "500" }))).toBeNull();
+    // An amount is a whole limit: above it, nothing until the box is ticked.
+    expect(limitsToRepeat(giving(on, "provideServices", { perAct: "500" }))).toEqual({
+      from: "provideServices",
+      to: ["issueInvoice", "buy"],
+    });
     expect(limitsToRepeat(first)).toEqual({ from: "provideServices", to: ["issueInvoice", "buy"] });
   });
 

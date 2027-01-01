@@ -29,7 +29,8 @@ import {
 import { landing } from "./steps";
 
 export const STORAGE_NAME = "novi-journey-preview";
-const VERSION = 6;
+/** 7: an act turned on starts with nothing allowed above its limit, where 6 left it to choose. */
+const VERSION = 7;
 
 export const KEPT = [
   "screen",

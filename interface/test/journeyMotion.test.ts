@@ -27,8 +27,8 @@ const rest = css.slice(0, start) + css.slice(end);
  *  for. */
 const LONGER = /j-(stamp|draw|seal|wave|map|ring|spin)\b/;
 
-/** The large engraving behind the page turns by itself, all the time: far too slowly to pull the
- *  eye, and it stands wherever nothing may move. */
+/** The turning that once went on behind the page. There is no backdrop now, so nothing turns by
+ *  itself. */
 const SLOW = /j-turn\b/;
 
 describe("the movement in journey.css", () => {
@@ -53,13 +53,9 @@ describe("the movement in journey.css", () => {
     }
   });
 
-  test("only the engraving behind the page goes on by itself, slowly, and it can be stopped", () => {
-    const turns = moving.match(/animation:[^;]*j-turn[^;]*;/g) ?? [];
-    expect(turns).toHaveLength(1);
-    expect(Number(/([\d.]+)s\b/.exec(turns[0] ?? "")?.[1])).toBeGreaterThanOrEqual(240);
-    const paused = /([^{}]+)\{\s*animation-play-state: paused;/.exec(moving)?.[1] ?? "";
-    expect(paused).toContain('.journey[data-still="true"] .j-backdrop svg');
-    expect(paused).toContain(".journey:has(dialog[open]) .j-backdrop svg");
+  test("nothing behind the page turns by itself", () => {
+    expect(css).not.toMatch(SLOW);
+    expect(css).not.toContain("j-backdrop");
   });
 
   test("a screen where nothing moves takes no movement away: it would play again after it", () => {

@@ -404,14 +404,14 @@ export const ARRIVE = {
 export const NAME = {
   label: "The name of your agent",
   placeholder: "Atlas",
-  hint: "Watch the card: the lines of its mark weave as you type.",
+  hint: "Watch the card: its first letter goes on the mark as you type.",
   record: 'Its name goes on the public record, marked "given by the founder".',
   later: "Add my agent later",
 } as const;
 
 export const DOES = {
   label: "What your agent does",
-  placeholder: "Books freight for small shippers",
+  placeholder: "Describe what it does…",
   ideasLead: "Or start from one of these",
   ideas: [
     "Books freight for small shippers",
@@ -457,7 +457,7 @@ export const MAY = {
   } satisfies Record<ActKey | HeavyAct, string>,
   neededForInvoices: "Needed for invoices",
   limitOf: (line: string) => `${line}: its limit`,
-  alone: "On its own",
+  alone: "On its own, up to",
   upTo: "Up to",
   perAct: "US dollars per act",
   andUpTo: "and up to",
@@ -465,10 +465,11 @@ export const MAY = {
   perActLabel: "US dollars per act",
   per30DaysLabel: "US dollars over thirty days",
   amount: "amount",
-  aboveLead: "Above that",
-  above: {
-    guardian_signature: "With your signature",
-    not_allowed: "Not allowed",
+  /** One box under the limit: ticked, the agent may go above it with the founder's signature. */
+  withSignature: "Above that, allow it with your signature",
+  aboveNote: {
+    guardian_signature: "Each act above the limit waits for you to sign it.",
+    not_allowed: "Unticked, it cannot go above the limit.",
   } satisfies Record<Above, string>,
   repeat: (count: number) =>
     count === 1 ? "Use the same limit for the other one" : `Use the same limit for the other ${count}`,
@@ -510,16 +511,19 @@ export const MAY = {
   declared:
     "These limits are declared: they are written on a record anyone can read. Nothing of Novi Corpus's stops the agent from going over them.",
   more: {
-    title: "Three more settings",
-    line: "Already set. Leave them as they are, or open one to change it.",
+    title: "Limits and safeguards",
+    line: "Each one starts as shown. Change it only if you need to.",
     heavier: {
       title: "Riskier acts",
       note: "Employ, borrow, guarantee a debt, transfer property",
     },
-    counterparties: { title: "Who it may deal with", note: "The other side of what it agrees" },
-    ends: { title: "End date", note: "When these permissions end by themselves" },
-    noEnd: "None",
+    noneHeavier: "None allowed",
+    counterparties: { title: "Who it may deal with", note: "Who can be on the other side of a deal" },
+    ends: { title: "End date", note: "When these permissions stop by themselves" },
+    noEnd: "No end date",
     noDay: "Give the day",
+    change: "Change",
+    close: "Close",
   },
   modes: {
     not_allowed: "Not allowed",
@@ -1302,7 +1306,7 @@ export const LOCKS = {
     perAct: "Give the amount per act, in whole US dollars.",
     per30Days: "Give the amount over thirty days, in whole US dollars.",
     per30DaysBelowPerAct: "The thirty-day amount must be at least the amount per act.",
-    above: "Choose what happens above the amount.",
+    above: "Say whether it may go above the amount with your signature.",
     tooMuch: "The most a limit can say is 1,000,000,000.",
     counterparties: "Choose who it may deal with.",
     ends: "Choose whether there is an end date.",
