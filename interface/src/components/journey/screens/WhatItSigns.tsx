@@ -1,4 +1,4 @@
-import { groupDigits } from "@/lib/journey/card";
+import { dollars } from "@/lib/journey/card";
 import { signingExamples, type Permissions } from "@/lib/journey/permissions";
 import { MAY } from "@/lib/journey/words";
 import { CloseIcon, PenIcon, TickIcon } from "../icons";
@@ -8,7 +8,7 @@ import { CloseIcon, PenIcon, TickIcon } from "../icons";
 export function WhatItSigns({ agent, permissions }: { agent: string; permissions: Permissions }) {
   const { signs } = MAY;
   const { on, notOn } = signingExamples(permissions);
-  const amount = on === null ? "" : groupDigits(on.perAct);
+  const amount = on === null ? "" : dollars(on.perAct);
   const lines = [
     {
       kind: "counts",

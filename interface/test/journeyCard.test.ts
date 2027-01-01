@@ -37,11 +37,11 @@ describe("the card", () => {
   test("says what the agent may do as a table, each act with its own amounts", () => {
     const may = mayWith({})!;
     expect(may.rows.map(read)).toEqual([
-      ["Provide its services", "1,000"],
-      ["Accept jobs", "1,000"],
-      ["Send invoices", "5,000"],
+      ["Provide its services", "$1,000"],
+      ["Accept jobs", "$1,000"],
+      ["Send invoices", "$5,000"],
       ["Receive payments"],
-      ["Buy", "300", "2,000"],
+      ["Buy", "$300", "$2,000"],
     ]);
     expect([may.thirty, may.above]).toEqual([true, "guardian_signature"]);
     expect(mayWith({ acts: { ...acts, buy: { ...acts.buy, allowed: false } } })?.thirty).toBe(false);
@@ -56,7 +56,7 @@ describe("the card", () => {
     expect(may.above).toBeNull();
   });
 
-  test("marks the acts that may go above their limit, when only some may", () => {
+  test("says which acts may go over their limit, when only some may", () => {
     const closed = (act: "buy" | "issueInvoice") => ({ ...acts[act], above: "not_allowed" as const });
     const some = mayWith({ acts: { ...acts, buy: closed("buy"), issueInvoice: closed("issueInvoice") } })!;
     expect(some.above).toBe("some");
@@ -82,7 +82,7 @@ describe("the card", () => {
   test("says what the founder changed in the three more settings, a line each", () => {
     expect(mayWith(changed)?.rows.slice(5).map(read)).toEqual([
       ["Employ", CARD.withSignature],
-      ["Borrow", "1,000"],
+      ["Borrow", "$1,000"],
       [CARD.dealsWith, CARD.onlyLegalBodies],
       [CARD.until, "30 June 2999"],
     ]);
@@ -99,13 +99,13 @@ describe("the card", () => {
 
   test("the same lines are sentences in a text", () => {
     expect(mayWith(changed)?.rows.map(mayLine)).toEqual([
-      "Provide its services: up to 1,000 US dollars per act. Above that, with your signature.",
-      "Accept jobs: up to 1,000 US dollars per act. Above that, with your signature.",
-      "Send invoices: up to 5,000 US dollars per act. Above that, with your signature.",
+      "Provide its services: up to $1,000 per act. Over the limit: with your signature.",
+      "Accept jobs: up to $1,000 per act. Over the limit: with your signature.",
+      "Send invoices: up to $5,000 per act. Over the limit: with your signature.",
       "Receive payments",
-      "Buy: up to 300 US dollars per act, 2,000 over thirty days. Above that, with your signature.",
+      "Buy: up to $300 per act and $2,000 per 30 days. Over the limit: with your signature.",
       "Employ: With your signature",
-      "Borrow: up to 1,000 US dollars per act. Nothing above that.",
+      "Borrow: up to $1,000 per act. Over the limit: not allowed.",
       "Deals with: Active legal bodies",
       "Until: 30 June 2999",
     ]);

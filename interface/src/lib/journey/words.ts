@@ -75,23 +75,27 @@ export const CARD = {
     guarantee: "Guarantee debts",
     transferProperty: "Transfer property",
   } satisfies Record<ActKey | HeavyAct, string>,
-  perAct: "per act",
-  per30Days: "30 days",
+  perAct: "Per act",
+  per30Days: "Per 30 days",
   allowed: "Allowed",
-  unit: "In US dollars.",
+  /** Under the table, when every limit goes the same way over its amount. */
   above: {
-    guardian_signature: "More with your signature.",
-    not_allowed: "Nothing more.",
-    some: "Marked: more with your signature. The others: nothing more.",
-  } satisfies Record<Above | "some", string>,
+    guardian_signature: "Over any limit: with your signature.",
+    not_allowed: "Over any limit: not allowed.",
+  } satisfies Record<Above, string>,
+  /** Under one act, when the limits go different ways. */
+  over: {
+    guardian_signature: "Over the limit: with your signature",
+    not_allowed: "Over the limit: not allowed",
+  } satisfies Record<Above, string>,
   withSignature: "With your signature",
   dealsWith: "Deals with",
   onlyLegalBodies: "Active legal bodies",
   until: "Until",
   /** The limit of one act as a sentence. */
   limit: (perAct: string, per30Days: string | null, signed: boolean) =>
-    `up to ${perAct} US dollars per act${per30Days === null ? "" : `, ${per30Days} over thirty days`}. ` +
-    (signed ? "Above that, with your signature." : "Nothing above that."),
+    `up to ${perAct} per act${per30Days === null ? "" : ` and ${per30Days} per 30 days`}. ` +
+    (signed ? "Over the limit: with your signature." : "Over the limit: not allowed."),
   guardian: (passed: number, of: number) =>
     passed === 0
       ? "Not confirmed yet"
@@ -457,13 +461,14 @@ export const MAY = {
   } satisfies Record<ActKey | HeavyAct, string>,
   neededForInvoices: "Needed for invoices",
   limitOf: (line: string) => `${line}: its limit`,
-  alone: "On its own, up to",
-  upTo: "Up to",
-  perAct: "US dollars per act",
-  andUpTo: "and up to",
-  per30Days: "over thirty days",
+  /** The amounts are in US dollars: the sign sits right before each field, as on the card. */
+  alone: "On its own, up to $",
+  upTo: "Up to $",
+  perAct: "per act",
+  andUpTo: "and up to $",
+  per30Days: "per 30 days",
   perActLabel: "US dollars per act",
-  per30DaysLabel: "US dollars over thirty days",
+  per30DaysLabel: "US dollars per 30 days",
   amount: "amount",
   /** One box under the limit: ticked, the agent may go above it with the founder's signature. */
   withSignature: "Allow more with your signature",
@@ -762,7 +767,7 @@ export const BUILT = {
     company: "A company",
   },
   mayCount: (count: number) => `${count} ${count === 1 ? "thing" : "things"} allowed`,
-  mayUpTo: (amount: string) => `, up to ${amount} US dollars per act`,
+  mayUpTo: (amount: string) => `, up to ${amount} per act`,
   mayOwn: ", each with its own limit",
   backups: (second: string, third: string) => `Then ${second}, then ${third}`,
   change: (line: string) => `Edit: ${line}`,
@@ -1301,8 +1306,8 @@ export const LOCKS = {
     noAct: "Turn on at least one thing.",
     invoicesNeedPayments: "Invoices need payments switched on.",
     perAct: "Give the amount per act, in whole US dollars.",
-    per30Days: "Give the amount over thirty days, in whole US dollars.",
-    per30DaysBelowPerAct: "The thirty-day amount must be at least the amount per act.",
+    per30Days: "Give the amount per 30 days, in whole US dollars.",
+    per30DaysBelowPerAct: "The amount per 30 days must be at least the amount per act.",
     above: "Say whether it may do more with your signature.",
     tooMuch: "The most a limit can say is 1,000,000,000.",
     counterparties: "Choose who it may deal with.",

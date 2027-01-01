@@ -3551,10 +3551,19 @@ html[data-theme="dark"] .journey .j-brand img {
   font-size: 13px;
   color: var(--muted);
 }
-.journey .j-may-foot svg {
-  display: inline;
-  margin-right: 5px;
-  vertical-align: -2px;
+/* Under one act, when the acts differ over their amounts: small, in the act's own row. */
+.journey .j-may-row > .j-may-over {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 5px;
+  padding-top: 1px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: left;
+}
+.journey .j-may-over[data-signed="false"] svg {
+  color: var(--muted);
 }
 .journey .j-line-guardian .j-line-in,
 .journey .j-line-kit .j-line-in {

@@ -76,7 +76,7 @@ export function MoreSettings({
               {HEAVY_MODES_OFFERED[act].includes("alone") && (
                 <Reveal open={mode === "alone"}>
                   <p className="j-sentence">
-                    {MAY.upTo}{" "}
+                    {MAY.upTo}
                     <Amount
                       label={`${MAY.names[act]}: ${MAY.perActLabel}`}
                       value={perAct}

@@ -113,7 +113,7 @@ function Limit({
     <div className="j-limit" role="group" aria-label={MAY.limitOf(name)}>
       <div className="j-limit-alone">
         <p>
-          {MAY.alone}{" "}
+          {MAY.alone}
           <Amount
             label={`${name}: ${MAY.perActLabel}`}
             value={line.perAct}
@@ -126,7 +126,7 @@ function Limit({
         </p>
         {takesThirtyDays(act) && (
           <p>
-            {MAY.andUpTo}{" "}
+            {MAY.andUpTo}
             <Amount
               label={`${name}: ${MAY.per30DaysLabel}`}
               value={line.per30Days}
