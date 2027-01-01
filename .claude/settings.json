@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(**/*.keystore)",
+      "Read(**/keystores/**)",
+      "Read(**/*-recovery-file.json)",
+      "Read(**/recovery_file_*.dat)",
+      "Read(**/.secrets/**)",
+      "Read(./secrets/**)",
+      "Read(./back/secrets/**)",
+      "Read(./back/backend/secrets/**)",
+      "Read(./back/backend/recovery/**)",
+      "Read(./back/backend/.local-chain/**)",
+      "Read(./back/backend/data/**)",
+      "Read(./interface/secrets/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.foundry/keystores/**)",
+      "Read(~/.config/op/**)",
+      "Read(~/.npmrc)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Bash(printenv *)",
+      "Bash(op read *)",
+      "Bash(op item get *)",
+      "Bash(cast wallet private-key *)",
+      "Bash(cast wallet decrypt-keystore *)"
+    ],
+    "ask": [
+      "Bash(curl *)",
+      "Bash(wget *)",
+      "Bash(git push *)",
+      "Bash(git push)",
+      "Bash(git remote add *)",
+      "Bash(git remote set-url *)",
+      "Bash(gh secret *)",
+      "Bash(vercel env *)",
+      "Bash(forge script * --broadcast *)",
+      "Bash(cast send *)",
+      "Bash(npm publish *)"
+    ]
+  }
+}

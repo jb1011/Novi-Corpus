@@ -1,0 +1,10 @@
+# Pre-commit hooks. One-time setup on each machine:
+#   pipx install pre-commit   (or: brew install pre-commit)
+#   pre-commit install
+# After that, every `git commit` scans the staged changes for secrets with the
+# rules in .gitleaks.toml and stops the commit if it finds one.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

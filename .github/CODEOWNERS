@@ -1,0 +1,25 @@
+# Code owners: a pull request touching these paths needs a review from one of them
+# (once branch protection has "Require review from Code Owners" on).
+# Owners must have write access to the repo. Adjust the handles if needed:
+# add Alex (@XanDev3) or others here when they should sign off on these areas too.
+
+# Smart contracts, deploy scripts and the addresses they point at
+/back/src/                    @MBarralDevs @jb1011
+/back/script/                 @MBarralDevs @jb1011
+/back/foundry.toml            @MBarralDevs @jb1011
+/back/addresses.*.json        @MBarralDevs @jb1011
+/back/slither.config.json     @MBarralDevs @jb1011
+
+# CI and repo settings
+/.github/                     @MBarralDevs @jb1011
+
+# Secret and AI-tool guards
+/.gitignore                   @MBarralDevs @jb1011
+/.gitleaks.toml               @MBarralDevs @jb1011
+/.pre-commit-config.yaml      @MBarralDevs @jb1011
+/.cursorignore                @MBarralDevs @jb1011
+/.cursorindexingignore        @MBarralDevs @jb1011
+/.cursor/                     @MBarralDevs @jb1011
+/.claude/                     @MBarralDevs @jb1011
+/CLAUDE.md                    @MBarralDevs @jb1011
+/SECURITY.md                  @MBarralDevs @jb1011
