@@ -45,11 +45,11 @@ export const CARD = {
   noName: "Your agent",
   noCompanyName: "Your company",
   noAgent: "No agent yet",
-  noAgentNote: "Its place on this card stays open.",
+  noAgentNote: "You can add it later.",
   lines: {
     name: "Name",
     does: "What it does",
-    may: "May, on its own",
+    may: "Allowed on its own",
     company: "Company",
     guardian: "Guardian",
     kit: "Recovery kit",
@@ -110,11 +110,11 @@ export const CARD = {
   } satisfies Record<CheckKey, string>,
   checkPassed: (check: string) => `${check}: passed`,
   checkTodo: (check: string) => `${check}: not yet`,
-  kit: { none: "Not kept yet", kept: "Kept", recoverable: "Recoverable" },
+  kit: { none: "Not kept yet", kept: "Kept", recoverable: "Kept and active" },
   filingNumber: (number: string) => `Filing number ${number}`,
   status: {
     draft: "Draft",
-    checking: "Our check",
+    checking: "Checking",
     accepted: "Accepted",
     filing: "Filing",
     filed: "Filed",
@@ -123,16 +123,16 @@ export const CARD = {
   foot: {
     draft: "Nothing is filed yet.",
     own: "Nothing is sent yet.",
-    checking: "With Novi Corpus.",
+    checking: "Novi Corpus is checking it.",
     refused: "Novi Corpus could not accept it.",
-    accepted: "Accepted. Your payment is left.",
-    filing: "With the State of Wyoming.",
-    names: "Three other names are needed.",
-    filed: "Filed. Your approval is left.",
-    alone: "Filed. It waits for its agent.",
-    toSign: "Your approval is left.",
+    accepted: "Accepted. Only your payment is left.",
+    filing: "Wyoming is filing it.",
+    names: "Wyoming needs three other names.",
+    filed: "Filed. Only your approval is left.",
+    alone: "Filed. It needs its agent now.",
+    toSign: "Only your approval is left.",
     another: "Its company is filed.",
-    live: "Recorded on Arc.",
+    live: "Recorded on the Arc network.",
   } satisfies Record<CardFoot, string>,
   seal: "Seal, closed",
   sealEmpty: "The seal goes here",
@@ -149,7 +149,7 @@ export const CARD = {
       text: 'the agent\'s name and what it does, marked "given by the founder". The whole Charter, with what the agent may do. The agent\'s wallet address and your account\'s address. That a verified person stands behind it. Whether the company\'s yearly report is in order.',
     },
     {
-      lead: "Not on that record",
+      lead: "Never public",
       text: "your name, your documents, your address, your email and your phone.",
     },
   ],
@@ -176,7 +176,7 @@ export const PATH = {
     you: "You",
     kit: "Recovery kit",
     pay: "Pay and file",
-    check: "Declare, and we check",
+    check: "Your declaration and our check",
     payAlone: "Pay",
     connect: "Filing, and your agent connects",
     filing: "Filing",
@@ -197,7 +197,7 @@ export const PATH = {
   } satisfies Record<WaitingOn, string>,
   because: {
     names: "Wyoming refused the names",
-    ourCheck: "Not accepted: correct it",
+    ourCheck: "Not accepted: needs a fix",
   },
   after: {
     agent: "After your agent",
@@ -258,7 +258,7 @@ export type Question = {
 export const QUESTIONS: Record<Screen, Question> = {
   comeBack: {
     title: () => "Welcome back.",
-    line: () => "Sign in, and you are where you stopped. It is the same from the button in our emails.",
+    line: () => "Sign in to pick up where you left off. The button in our emails does the same.",
   },
   arrive: {
     title: () => "Give your agent a legal body.",
@@ -266,7 +266,7 @@ export const QUESTIONS: Record<Screen, Question> = {
   },
   name: {
     title: () => "What is your agent called?",
-    line: ({ way, company }) => (way === "agentOnly" ? `It gets its place in ${company}.` : ""),
+    line: ({ way, company }) => (way === "agentOnly" ? `It joins ${company}.` : ""),
   },
   does: {
     title: ({ agent }) => `What does ${agentWord(agent)} do?`,
@@ -282,8 +282,8 @@ export const QUESTIONS: Record<Screen, Question> = {
       way === "companyFirst" ? "Save your company." : `Save ${agentWord(agent)}.`,
     line: ({ way }) =>
       way === "companyFirst"
-        ? "Make your account in one touch. From here on you need it."
-        : "Make your account in one touch, so you can come back to what you just made.",
+        ? "Create your account in one tap. You need it from here on."
+        : "Create your account in one tap, so you can come back to what you just made.",
   },
   hasCompany: {
     title: ({ agent }) => `Does ${agentWord(agent)} already have a company?`,
@@ -302,7 +302,7 @@ export const QUESTIONS: Record<Screen, Question> = {
     line: ({ refused }) =>
       refused
         ? "Wyoming refused the three you gave. You do not pay again: we file with the new ones."
-        : "Three names, in the order you prefer. The state refuses a name that is taken, and then files the next one.",
+        : "Three names, in the order you prefer. If a name is taken, Wyoming files the next one.",
   },
   companyDoes: {
     title: () => "What does the company do?",
@@ -350,7 +350,7 @@ export const QUESTIONS: Record<Screen, Question> = {
     title: ({ own }) => (own ? "Check everything, then sign." : "Check everything, then pay."),
     line: ({ own }) =>
       own
-        ? "You read the Charter, and you sign that you may act for this company. You pay nothing now."
+        ? "Read the Charter, then sign to confirm you may act for this company. You pay nothing now."
         : "Nothing is paid and nothing is filed yet.",
   },
   ourCheck: {
@@ -379,21 +379,21 @@ export const QUESTIONS: Record<Screen, Question> = {
   },
   filed: {
     title: ({ company }) => `${company} is filed.`,
-    line: () => "A company with no agent does nothing yet.",
+    line: () => "It has no agent yet, so it does nothing for now.",
   },
   connect: {
     title: ({ agent }) => `Connect ${agentWord(agent)}.`,
-    line: () => "Its company is ready. Your agent proves its own wallet, then you give the last approval.",
+    line: () => "Its company is ready. Your agent proves it controls its wallet, then you give the last approval.",
   },
   sign: {
     title: ({ company, own, way }) =>
       own || way === "agentOnly" ? "One approval is left." : `Wyoming has filed ${company}.`,
     line: ({ agent }) =>
-      `The last approval adopts the Charter, links ${agentWord(agent)} to its company, and points its identity to its legal body.`,
+      `This last approval adopts the Charter, links ${agentWord(agent)} to its company, and connects its identity to its legal body.`,
   },
   live: {
     title: ({ agent }) => `${agentWordFirst(agent)} has a legal body.`,
-    line: () => "This is its place from now on: you, the company, the agent.",
+    line: () => "This page is its home from now on: you, the company and the agent, in one place.",
   },
 };
 
@@ -474,7 +474,7 @@ export const MAY = {
   withSignature: "Allow more with your signature",
   aboveNote: {
     guardian_signature: "Anything over the limit waits for you to sign it.",
-    not_allowed: "Unticked, it cannot go over the limit.",
+    not_allowed: "Left unticked, it stops at the limit.",
   } satisfies Record<Above, string>,
   repeat: (count: number) =>
     count === 1 ? "Use the same limit for the other one" : `Use the same limit for the other ${count}`,
@@ -482,7 +482,7 @@ export const MAY = {
   signs: {
     title: (agent: string) => `When ${agentWord(agent)} signs`,
     line: (agent: string) =>
-      `${agentWordFirst(agent)} signs with its own wallet. What you turned on decides if that signature counts for the company. There is nothing to switch here.`,
+      `${agentWordFirst(agent)} signs with its own wallet. What you turned on above decides whether that signature is valid for the company. There is nothing to set here.`,
     /** One example of each act. */
     one: {
       provideServices: "A service",
@@ -502,22 +502,22 @@ export const MAY = {
     within: "What you turned on, up to its limit",
     beyond: "Over its limit",
     other: "Anything else",
-    counts: "Counts for the company",
-    countsBeside: "Counts with your signature beside it",
-    asChosen: "As you choose for each",
-    countsNot: "Does not count",
-    notOn: "Does not count: it is not turned on",
+    counts: "Valid for the company",
+    countsBeside: "Valid only if you sign it too",
+    asChosen: "Depends on what you chose for each act",
+    countsNot: "Not valid for the company",
+    notOn: "Not valid: you did not turn it on",
   },
   usdc: "One USDC counts as one US dollar.",
   onlyYou: (agent: string) =>
     `${agentWordFirst(agent)} cannot change what it is allowed to do. Only you can.`,
   narrow:
-    "You can narrow or remove any of this at any time. Allowing more later takes a new legal body.",
+    "You can reduce or remove any of this at any time. To allow more later, you need a new legal body.",
   declared:
-    "These limits are declared: they are written on a record anyone can read. Nothing of Novi Corpus's stops the agent from going over them.",
+    "These limits are declared, not enforced: they are written on a public record, but nothing in Novi Corpus stops the agent from going over them.",
   more: {
     title: "Limits and safeguards",
-    line: "Each one starts as shown.",
+    line: "These start as shown. Press one to edit it.",
     heavier: {
       title: "Riskier acts",
       note: "Employ, borrow, guarantee a debt, transfer property",
@@ -526,7 +526,7 @@ export const MAY = {
     counterparties: { title: "Who it may deal with", note: "Who can be on the other side of a deal" },
     ends: { title: "End date", note: "When these permissions stop by themselves" },
     noEnd: "No end date",
-    noDay: "Give the day",
+    noDay: "Pick a day",
   },
   modes: {
     not_allowed: "Not allowed",
@@ -538,12 +538,12 @@ export const MAY = {
     active_legal_body: "Only an active legal body",
   } satisfies Record<Counterparties, string>,
   counterpartiesNote:
-    "An active legal body: a party whose own legal body reads active on Novi Corpus's record at the time.",
+    "That is, a party that has its own legal body on Novi Corpus, shown as active at the time of the deal.",
   ends: { none: "No end date", date: "Until a day" },
   day: "Day",
   month: "Month",
   year: "Year",
-  endsNote: "The last day it holds, in UTC. You can also end it yourself at any time.",
+  endsNote: "The last day these permissions apply, in UTC. You can also end them yourself at any time.",
 } as const;
 
 export const SAVE = {
@@ -551,7 +551,7 @@ export const SAVE = {
   faceBusy: "Waiting for this device",
   faceNote: "Face ID, a fingerprint or your screen lock: whatever this device uses.",
   invitation: "Your invitation code",
-  invitationNote: "The beta opens by invitation.",
+  invitationNote: "The beta is by invitation only.",
   invitationMissing: "Type your invitation code first.",
   useWallet: "Use my own wallet",
   useFace: "Use Face ID instead",
@@ -562,7 +562,7 @@ export const SAVE = {
     "If you use this wallet for more than one company, anyone can see that they belong together.",
   walletAnother: "Use another address",
   walletSign: "Sign in with this wallet",
-  walletSignNote: "One signature. It costs nothing and moves nothing.",
+  walletSignNote: "One signature. It costs nothing and moves no funds.",
   walletSigning: "Waiting for your wallet",
   later: "Later",
   laterNote: (agent: string) =>
@@ -571,16 +571,16 @@ export const SAVE = {
     faceId: {
       lead: "This code is not on our list.",
       rest: (agent: string) =>
-        `The beta opens by invitation. ${agentWordFirst(agent)} stays here, in this browser. Check the code, or come back when you have one.`,
+        `The beta is by invitation only. ${agentWordFirst(agent)} stays here, in this browser. Check the code, or come back when you have one.`,
     },
     wallet: {
       lead: "This wallet is not on our list.",
       rest: (agent: string) =>
-        `The beta opens by invitation. ${agentWordFirst(agent)} stays here, in this browser. If another address of yours was invited, use that one.`,
+        `The beta is by invitation only. ${agentWordFirst(agent)} stays here, in this browser. If another address of yours was invited, use that one.`,
     },
   },
   cancelled: "Nothing was made. Try again when you are ready.",
-  made: "Your account is made.",
+  made: "Your account is ready.",
   keptOn: {
     passwordManager:
       "Your sign-in is backed up by your password manager, so a new phone still has it.",
@@ -605,7 +605,7 @@ export const COMPANY = {
   endingNote: 'Type it without an ending: "DAO LLC" is added at filing.',
   firstLabel: "The name you want",
   firstPlaceholder: "Atlas Freight",
-  backups: "If Wyoming already has it",
+  backups: "In case the name is taken",
   backupLabels: ["", "Second choice", "Third choice"],
   backupPlaceholder: "Another name",
   /** What Wyoming has refused, over the new names. */
@@ -618,14 +618,14 @@ export const COMPANY = {
   purposeFrom: (agent: string) => `Taken from what ${agentWord(agent)} does.`,
   purposeCount: (count: number, of: number) => `${count} of ${of}`,
   industry: "Its industry",
-  industryNear: "Close to your line",
+  industryNear: "Closest to your description",
   industryChange: "Edit: Its industry",
-  industrySample: "A sample of the filing service's list, which has more than 800.",
+  industrySample: "A sample of the filing service's list. The full list has more than 800.",
 } as const;
 
 /** A company the founder already has. */
 export const OWN = {
-  name: "Its name, whole",
+  name: "Its full legal name",
   namePlaceholder: "Atlas Freight LLC",
   nameNote: "As Wyoming has it, with its ending.",
   number: "Its filing number",
@@ -643,7 +643,7 @@ export const OWN = {
     wrongType: "This is not a PDF or a picture.",
     wrongTypeNote: "Choose a PDF, a PNG or a JPEG.",
   },
-  saveLead: "Save first. What you show us next goes to your account.",
+  saveLead: "Save your account first. The document you give next is kept in it.",
   /** What we refused, over the answers that are corrected. */
   correct: "What to correct",
 } as const;
@@ -655,14 +655,14 @@ export const DECLARE = {
   open: "Open the declaration",
   readAgain: "Read the declaration again",
   confirm: "I have read the declaration",
-  read: "Read. You sign it with the button below.",
+  read: "Read. Sign it with the button below.",
   signed: "Signed and sent",
   go: { faceId: "Sign with Face ID", wallet: "Sign with your wallet" } satisfies Record<
     SignInWay,
     string
   >,
   sending: "Sending it to us",
-  closed: "The signature was closed, so nothing is sent.",
+  closed: "You closed the signature before the end, so nothing was sent.",
   closedNote: "Sign when you are ready.",
   price: "What you pay, and when",
   priceNote:
@@ -681,7 +681,7 @@ export const OUR_CHECK = {
     accepted: { title: "Accepted", note: "Then you pay" },
   },
   now: "Now",
-  email: "You can close this page. We email you our answer, with one button back to here.",
+  email: "You can close this page. We'll email you our answer, with a link back here.",
   why: {
     name_mismatch: {
       lead: "The name on the register is another one.",
@@ -693,7 +693,7 @@ export const OUR_CHECK = {
     },
     not_active: {
       lead: "The register does not show this company as active.",
-      note: "Put it back in order with Wyoming first, then send it again.",
+      note: "Bring it back to good standing with Wyoming first, then send it again.",
     },
     control_not_shown: {
       lead: "The document does not show that the company is yours.",
@@ -722,7 +722,7 @@ export const BACK = {
     },
     wallet: {
       lead: "There is no account with this wallet.",
-      note: "Another address of yours may have one, or your Face ID.",
+      note: "Your account may be on another wallet address, or on Face ID.",
     },
   } satisfies Record<SignInWay, { lead: string; note: string }>,
   cancelled: "You are not signed in. Try again when you are ready.",
@@ -733,7 +733,7 @@ export const BACK = {
   found: "You are back. This browser kept what you made.",
   known: "Welcome back. Your checks and your recovery kit are done, so we skip them.",
   nothingOpen: "What is next?",
-  nothingOpenLine: "Everything you started is done. Your checks and your recovery kit hold for the next one.",
+  nothingOpenLine: "Everything you started is done. Your checks and your recovery kit carry over to the next one.",
   companies: "Your companies",
   addAgent: "Add an agent",
   addAgentTo: (company: string) => `Add an agent to ${company}`,
@@ -762,7 +762,7 @@ export const DIRECTORY = {
 export const BUILT = {
   lines: {
     name: "A name",
-    does: "A job",
+    does: "What it does",
     may: "Its limits",
     company: "A company",
   },
@@ -783,12 +783,12 @@ export const BUILT = {
     text: "You read the Charter and declare that you may act for the company. You pay only once we have accepted it.",
   },
   ownLine: (number: string) => `Filing number ${number}`,
-  saveLead: "Save it first. From here on you need your account.",
+  saveLead: "Save it first. You need your account from here on.",
 } as const;
 
 /** What each check says before it starts: how long it takes, and who sees it. */
 export const FACTS: Record<CheckKey, { time: string; seen: string }> = {
-  person: { time: "About ten seconds", seen: "We learn that you are one person, never who" },
+  person: { time: "About ten seconds", seen: "We learn that you are a real person, never who" },
   residence: { time: "One choice", seen: "Seen by us only" },
   identity: { time: "About two minutes", seen: "Checked by Stripe" },
   reach: { time: "About a minute", seen: "Seen by us and by the filing service" },
@@ -805,11 +805,11 @@ export const PERSON = {
   onPhone: "Open the World App",
   codeOpen: "Use a code",
   codeLead: "Type this in the World App.",
-  codeNote: "No World App yet? Use a code: it still holds once you have installed it.",
+  codeNote: "No World App yet? Use a code: it still works after you install the app.",
   codeBack: "Scan the square instead",
   waiting: "Waiting for the World App",
   passed: "You are a real person.",
-  passedNote: "We know that you are one person. We do not know which one.",
+  passedNote: "We know that you are a real person. We do not know who you are.",
   failed: "The World App did not confirm it.",
   failedNote: "Nothing is lost. Ask for a new code and try again.",
   again: "Show a new code",
@@ -835,7 +835,7 @@ export const RESIDENCE = {
     place === null
       ? "We cannot form a company for residents there yet."
       : `We cannot form a company for residents of ${place} yet.`,
-  notServedNote: "What you made is kept. Choose again if this is not where you live.",
+  notServedNote: "Your answers so far are kept. If this is not where you live, choose again.",
   change: "Choose another place",
 } as const;
 
@@ -856,7 +856,7 @@ export const IDENTITY = {
   passedNote: "Not your name? Write to us before you pay.",
   failed: "Stripe could not confirm your document.",
   failedNote:
-    "The usual reasons: a photo that is not sharp, a document out of date, or a face in the dark.",
+    "The usual reasons: a blurry photo, an expired document, or a selfie in poor light.",
   again: "Start again with Stripe",
 } as const;
 
@@ -880,7 +880,7 @@ export const REACH = {
   send: "Send the code",
   sending: "Sending the code",
   sent: (to: string) => `The code is on its way to ${to}.`,
-  code: "The six digits",
+  code: "The 6-digit code",
   wrong: "This is not the code we sent, or it is too old. Type it again, or ask for a new one.",
   newCode: "Send a new code",
   newCodeSent: "A new code is on its way.",
@@ -898,17 +898,17 @@ export const REACH = {
     placeChange: "Edit: Country",
     search: "Start typing your address",
     searchHint: "Street and number",
-    searching: "Looking",
+    searching: "Searching",
     none: "No address like this one. Type a little more, or fill it in yourself.",
-    silent: "The suggestions do not answer right now. Fill it in yourself.",
+    silent: "Address suggestions are not working right now. Fill it in yourself.",
     privacy: "Google suggests them. It sees only what you type here.",
     byHand: "Fill it in yourself",
     searchAgain: "Look it up instead",
   },
   confirm: "Confirm",
   confirming: "One moment",
-  passed: "It is you. All four passed.",
-  passedNote: "Done once. A second company or agent will not ask again.",
+  passed: "It is you. All four checks passed.",
+  passedNote: "You only do this once. Another company or agent will not ask again.",
   again: "Use another email or phone",
 } as const;
 
@@ -919,7 +919,7 @@ export const KIT = {
     sample: "Sample page: these words open nothing.",
     lines: [
       "This page gets your Novi Corpus account back if you lose your sign-in, after a 7-day wait.",
-      "Keep it where you keep your passport. One kit holds for all your companies.",
+      "Keep it where you keep your passport. One kit covers all your companies.",
       "If anyone else ever uses it, we warn you by email, text and phone during those 7 days, and you stop it with your sign-in.",
       "If you lose both your sign-in and this kit, nobody can get the account back. Not us either.",
     ],
@@ -944,7 +944,7 @@ export const KIT = {
     },
     {
       lead: "A stolen kit that nobody stops",
-      text: "If no warning is read for 7 days, the kit wins.",
+      text: "If nobody acts on our warnings within 7 days, whoever has the kit gets the account.",
     },
     {
       lead: "Companies you want to keep apart",
@@ -956,25 +956,25 @@ export const KIT = {
     },
   ],
   kept: "I have kept it",
-  askLead: "Now two of its words.",
+  askLead: "Now type two of its words.",
   askNote: "Read them on the page you kept. They are checked in this browser and sent nowhere.",
   word: (place: number) => `Word ${place}`,
   check: "Check the two words",
   checking: "One moment",
-  wrong: "These are not the words at those places.",
+  wrong: "These are not the words at those numbers.",
   wrongNote:
     "Look at the numbers on your page. Each time this step opens it makes a new kit, so a page you kept earlier has other words.",
   show: "Show the page again",
-  approveLead: "Last, your approval.",
+  approveLead: "Last step: your approval.",
   approveNote:
     "Only you can give it. Without it, somebody who finds this page open could put in a kit of their own.",
   approveSays: "What you approve",
-  closed: "The approval was closed, so the kit is not kept yet.",
+  closed: "You closed the approval before the end, so the kit is not kept yet.",
   closedNote: "The page you kept is still the right one. Approve when you are ready.",
   done: "Kept.",
   doneNote: "Your account is created after the payment, with this kit named in it.",
   another: "Make a new kit",
-  anotherNote: "The page you kept before then opens nothing.",
+  anotherNote: "The page you kept before will then stop working.",
 } as const;
 
 export const REVIEW = {
@@ -985,7 +985,7 @@ export const REVIEW = {
   kit: "Your recovery kit is kept.",
   charter: "The Charter of the legal body, as a preview",
   charterNote:
-    "Complete but for the company's filed name and its filing number. The company's own operating agreement comes later, with the filing documents.",
+    "Complete except for the company's filed name and filing number, added once Wyoming files. The company's own operating agreement comes later, with the filing documents.",
   charterChanged: "You changed an answer, so the Charter changed.",
   open: "Open and read it",
   readAgain: "Read again",
@@ -996,15 +996,15 @@ export const REVIEW = {
   charterOwnNote:
     "Complete, with your company's name and filing number. You read the final text again before the last approval.",
   charterNoAgent:
-    "The part on what your agent may do is marked: you choose it when you add your agent.",
-  noAgent: "A company with no agent does nothing yet. You can add your agent at any time.",
+    "The part on what your agent may do is left open: you fill it in when you add your agent.",
+  noAgent: "Until it has an agent, the company does nothing. You can add your agent at any time.",
   documentGiven: "The document that shows it is yours is with us.",
   price: "What you pay",
   final: "Once the filing has started it cannot be undone and is not refunded.",
   method: "How you pay",
   methods: {
     card: { title: "By card", line: "On Stripe's own page." },
-    usdc: { title: "In USDC", line: "On Arc, from any wallet." },
+    usdc: { title: "In USDC", line: "On the Arc network, from any wallet." },
   } satisfies Record<PayMethod, { title: string; line: string }>,
 } as const;
 
@@ -1035,7 +1035,7 @@ export const APPROVE = {
     string
   >,
   busyOther: "Waiting for the other wallet",
-  writing: "Writing it on Arc",
+  writing: "Recording it on Arc",
 } as const;
 
 export const CHECKOUT = {
@@ -1049,7 +1049,7 @@ export const CHECKOUT = {
   },
   usdc: {
     lead: "Choose the wallet that pays.",
-    only: "It only pays: it gets no role in your account or your company.",
+    only: "This wallet only pays. It gets no role in your account or your company.",
     from: "This wallet pays",
     another: "Use another wallet",
     go: `Pay ${PRICE} from this wallet`,
@@ -1058,7 +1058,7 @@ export const CHECKOUT = {
   },
   failed: {
     refused: "Your card was refused. Your bank can say why.",
-    closed: "The payment was closed before the end.",
+    closed: "The payment window was closed before the end.",
     funds: "This wallet does not hold enough USDC on Arc.",
     late: "This payment was open for too long, so it closed.",
   } satisfies Record<PaymentProblem, string>,
@@ -1069,8 +1069,8 @@ export const CHECKOUT = {
 
 export const RECEIPT = {
   title: "Receipt",
-  item: "For",
-  method: "How",
+  item: "What for",
+  method: "Paid by",
   methods: { card: "By card", usdc: "In USDC, on Arc" } satisfies Record<PayMethod, string>,
   reference: "Reference",
   copy: (email: string | null) => `A copy goes to ${email ?? "your email"}.`,
@@ -1091,7 +1091,7 @@ export const RECEIPT = {
       text: "With your recovery kit named in it. There is nothing to approve.",
     },
     { lead: "Wyoming files your company", text: "It takes a few days, and it is up to Wyoming." },
-    { lead: "You add its agent", text: "Whenever you are ready. A company with no agent does nothing yet." },
+    { lead: "You add its agent", text: "Whenever you are ready. Until then, the company does nothing." },
   ],
   /** For a company the founder already has. */
   stepsOwn: (agent: string) => [
@@ -1119,8 +1119,8 @@ export const WAIT = {
   stages: {
     paid: { title: "Paid", note: "" },
     inProgress: { title: "Filing in progress", note: "With the State of Wyoming" },
-    filed: { title: "Filed", note: "The name and the number are known" },
-    complete: { title: "Complete", note: "Every filing document is in" },
+    filed: { title: "Filed", note: "Wyoming confirmed the name and filing number" },
+    complete: { title: "Complete", note: "All the filing documents have arrived" },
   } satisfies Record<FilingStop["stage"], { title: string; note: string }>,
   now: "Now",
   stopped: "Refused",
@@ -1135,7 +1135,7 @@ export const WAIT = {
   /** Once Wyoming has filed, the line under the title says what is left. */
   filedLine: (agent: string) => `Wyoming has filed it. Connect ${agentWord(agent)} to go on.`,
   readyLine: (agent: string) =>
-    `Wyoming has filed it, and ${agentWord(agent)} is connected. Your approval is open.`,
+    `Wyoming has filed it, and ${agentWord(agent)} is connected. You can give your approval now.`,
   form: {
     title: "One form for you to sign",
     note: "It asks for the company's tax number. The filing service sends it to you while Wyoming files.",
@@ -1144,10 +1144,10 @@ export const WAIT = {
   },
   connect: (agent: string) => `Connect ${agentWord(agent)}`,
   lead: (agent: string) =>
-    `You give ${agentWord(agent)} one line. It proves its wallet by itself, and that wallet never passes through this page.`,
+    `You give ${agentWord(agent)} one line to run. It proves by itself that it controls its wallet, and the wallet never passes through this page.`,
   ready: "It takes about a minute. Have your agent open and ready.",
   get: "Get the line",
-  getBusy: "Making the line",
+  getBusy: "Preparing the line",
   tools: {
     claudeCode: "Claude Code",
     cursor: "Cursor",
@@ -1159,49 +1159,49 @@ export const WAIT = {
     claudeCode: "Paste this in the session where it runs.",
     cursor: "Paste this in its chat.",
     codex: "Paste this in the session where it runs.",
-    other: "Send it this, in any way it reads your messages.",
+    other: "Send it this, wherever it reads your messages.",
   } satisfies Record<AgentTool, string>,
   copy: "Copy",
   copied: "Copied",
   code: "Or tell it the code",
   left: "Time left",
   listening: (agent: string) => `Listening for ${agentWord(agent)}`,
-  stay: "Stay on this page while it answers: what it proves holds for a few minutes.",
+  stay: "Stay on this page while it answers. Its proof is only valid for a few minutes.",
   ranOut: "This line has run out of time.",
   ranOutNote: "Nothing is lost. Get a new one when your agent is ready.",
   getNew: "Get a new line",
   answered: (agent: string) => `${agentWordFirst(agent)} has answered.`,
   itsWallet: "Its wallet",
   approve: (agent: string) =>
-    `One approval from you writes this wallet on the identity of ${agentWord(agent)}. You own that identity; the agent only holds its wallet.`,
+    `Approve once to record this wallet on the identity of ${agentWord(agent)}. You own that identity. The agent only holds the wallet.`,
   again: (agent: string) =>
     `If the time runs out, this page asks ${agentWord(agent)} again by itself.`,
   askingAgain: (agent: string) => `Asking ${agentWord(agent)} again`,
   askingAgainNote: "The time ran out. You have nothing to do.",
-  closed: "The approval was closed, so nothing is written yet.",
+  closed: "You closed the approval before the end, so nothing is recorded yet.",
   closedNote: "Approve when you are ready.",
   connected: (agent: string) => `${agentWordFirst(agent)} is connected.`,
-  connectedNote: "Its wallet is on its identity, and its mark on the card is filled in.",
+  connectedNote: "Its wallet is now recorded on its identity, so its mark on the card is filled in.",
   brought: (agent: string) => `${agentWordFirst(agent)} came with an identity it already had.`,
   broughtNote:
-    "Another wallet owns that identity, and its wallet is on it already. You have nothing to approve here: the other wallet signs with you at the end.",
+    "That identity is owned by another wallet, and the agent's wallet is already recorded on it. You have nothing to approve here: the owning wallet signs with you at the end.",
   owner: "Owned by",
   away: "You can close this page. We'll email you when Wyoming has filed.",
   byHand: "Do it by hand",
   byHandBack: "Let the agent do it",
   hand: {
-    lead: "Carry the message yourself.",
+    lead: "Pass the message to your agent yourself.",
     note: "For an agent that cannot answer by itself.",
     wallet: "The wallet of your agent",
     walletHint: "0x...",
     get: "Get the message",
-    getBusy: "Making the message",
+    getBusy: "Preparing the message",
     message: "The message it signs",
     signature: "The signature",
     signatureHint: "0x...",
     check: "Check the signature",
     checking: "Checking the signature",
-    wrong: "This is not a signature of that wallet over this message.",
+    wrong: "This signature was not made by that wallet for this message.",
     wrongNote: "Copy the whole message, line by line, and sign it again.",
     ranOut: "The message ran out of time.",
     ranOutNote: "Get a new one: a signature has to be a few minutes old at most.",
@@ -1215,7 +1215,7 @@ export const SIGN = {
   parts: {
     adopting: (agent: string) => `Adopts ${the("adopting", agent)}`,
     linking: (agent: string) => `Links ${the("linking", agent)}`,
-    pointing: (agent: string) => `Points ${the("pointing", agent)}`,
+    pointing: (agent: string) => `Connects ${the("pointing", agent)}`,
   } satisfies Record<SignedStage, (agent: string) => string>,
   by: { you: "You", identityOwner: "The other wallet" } satisfies Record<Approving, string>,
   once: "Face ID asks once, for all three.",
@@ -1242,12 +1242,12 @@ export const SIGN = {
   presenceFailed: "The World App did not confirm it.",
   presenceFailedNote: "Nothing is lost. Ask for a new code and try again.",
   sitting:
-    "Do this in one sitting. Once you ask for the approval, it waits ten minutes. This final text is kept for 24 hours.",
+    "Do this in one go. Once you start the approval, you have ten minutes to finish it. This final text stays valid for 24 hours.",
   stages: {
     adopting: (agent: string) => `Adopting ${the("adopting", agent)}`,
     linking: (agent: string) => `Linking ${the("linking", agent)}`,
     creating: (agent: string) => `Creating ${the("creating", agent)}`,
-    pointing: (agent: string) => `Pointing ${the("pointing", agent)}`,
+    pointing: (agent: string) => `Connecting ${the("pointing", agent)}`,
   } satisfies Record<Exclude<ApprovalStage, "live">, (agent: string) => string>,
   working: "One moment",
   done: "Done",
@@ -1255,7 +1255,7 @@ export const SIGN = {
   now: "Now",
   prompt: (at: number, of: number) => `Approval ${at} of ${of}`,
   closed: "The approval was closed before the end.",
-  closedNote: "What is signed stays signed. Press the button and it goes on from there.",
+  closedNote: "What you already signed is kept. Press the button to carry on from there.",
 } as const;
 
 export const LIVE = {
@@ -1273,17 +1273,17 @@ export const LIVE = {
     label: "The wallet that is paid",
     open: "Declare the wallet",
     done: (agent: string) => `${agentWordFirst(agent)} is paid to`,
-    closed: "The approval was closed, so no wallet is declared yet.",
+    closed: "You closed the approval before the end, so no wallet is declared yet.",
     closedNote: "Approve when you are ready.",
   },
   chain: {
-    title: "Read back from the chain",
+    title: "Checked on Arc",
     reading: "Reading it from Arc",
     again: "Read it again",
     lines: {
       account: () => "Your account is yours, with your recovery kit named in it",
       legalBody: () => "The legal body is active, with the Charter you approved",
-      identity: (agent: string) => `The identity of ${agentWord(agent)} points to this legal body`,
+      identity: (agent: string) => `The identity of ${agentWord(agent)} is connected to this legal body`,
     } satisfies Record<keyof ReadBack, (agent: string) => string>,
     missing: "Not there yet. Read it again in a moment.",
   },
@@ -1309,7 +1309,7 @@ export const LOCKS = {
     per30Days: "Give the amount per 30 days, in whole US dollars.",
     per30DaysBelowPerAct: "The amount per 30 days must be at least the amount per act.",
     above: "Say whether it may do more with your signature.",
-    tooMuch: "The most a limit can say is 1,000,000,000.",
+    tooMuch: "A limit can be at most 1,000,000,000 US dollars.",
     counterparties: "Choose who it may deal with.",
     ends: "Choose whether there is an end date.",
     endsOn: "Give a day that exists: day, month and year.",
@@ -1345,7 +1345,7 @@ export const LOCKS = {
     tooLong: "Keep it to 50 characters: that is the most the filing takes.",
   } satisfies Record<PurposeProblem, string>,
   industry: "Choose its industry.",
-  built: "From here on you need your account.",
+  built: "You need your account to go on.",
   check: {
     person: "Scan the code to go on.",
     residence: "Say where you live.",
@@ -1378,7 +1378,7 @@ export const LOCKS = {
   charter: "Open the Charter, read it and confirm it.",
   charterChanged: "You changed an answer, so the Charter changed. Read it again.",
   declaration: "Open the declaration, read it and confirm it.",
-  toSign: "Your signature on the declaration is left.",
+  toSign: "Only your signature on the declaration is left.",
   ourCheck: "Waiting on Novi Corpus.",
   payMethod: "Choose how you pay.",
   payer: "Choose the wallet that pays.",
@@ -1391,11 +1391,11 @@ export const LOCKS = {
     yours: "This is your own wallet. Your agent signs with another one.",
   } satisfies Record<WalletProblem, string>,
   signature: "Paste the whole signature.",
-  walletApproval: "One approval from you writes its wallet on its identity.",
+  walletApproval: "Approve once to record its wallet on its identity.",
   wyoming: "Waiting on the State of Wyoming.",
   names: "Wyoming needs three other names.",
   finalCharter: "Read the final Charter and confirm it.",
-  notice: "The notice to your email has not left yet.",
+  notice: "We have not sent the notice to your email yet.",
   presence: "Confirm in the World App that you are here in person.",
   approval: "Everything is ready. The last approval is left.",
 } as const;
