@@ -400,7 +400,7 @@ export const QUESTIONS: Record<Screen, Question> = {
 export const ARRIVE = {
   price: `${PRICE} to start. Nothing to pay until you have seen everything.`,
   yearly:
-    "That covers the filing and the first year's registered agent. Each year after: Wyoming's annual report and licence tax, and the registered agent.",
+    "That covers the filing and the registered agent for the first year. From the second year, the company owes Wyoming an annual report and licence tax every year, and its registered agent is no longer included.",
   yearlyOpen: "What it covers",
   yearlyClose: "Hide what it covers",
 } as const;
@@ -1263,7 +1263,9 @@ export const LIVE = {
   you: "You",
   guardian: "Guardian, a verified person",
   company: "Company",
-  treasury: "Treasury: not open yet",
+  /** design/pages/wallet-options.html: a managed treasury belongs to a later product, not to the
+   *  live legal body. */
+  treasury: "No treasury yet. A company account for funds, with limits and a pause, comes in a later product.",
   others: "Also in this company",
   addAgent: "Add an agent",
   addCompany: "Add a company",
