@@ -1,0 +1,51 @@
+# Files Cursor must not index for codebase search. Cursor can still open
+# them if asked, which is why .cursorignore (which also blocks AI access)
+# lists the same paths. Keep both files in sync.
+
+# Env files with real values (the *.example files are fine to read)
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# Keys, certificates and keystores
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/keystore/
+**/keystores/
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+
+# Secret folders and recovery files (back/backend/src/secrets/ is source code, not secrets)
+**/secrets/
+!back/backend/src/secrets/
+**/.secrets/
+**/*-recovery-file.json
+**/recovery_file_*.dat
+back/backend/recovery/
+**/credentials.json
+**/service-account*.json
+
+# Local chain keys and local runtime data (SQLite with personal data, generated documents)
+back/backend/.local-chain/
+back/backend/data/
+back/backend/documents/
+**/legalbody.db*
+back/backend/test/world/fixtures/attest-verify-response.json
+back/backend/test/fixtures/*.local.json
+
+# Foundry deployment records
+**/broadcast/
+
+# Local AI tool settings
+**/.claude/settings.local.json
+.cursor/mcp.json

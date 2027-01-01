@@ -1,3 +1,41 @@
 node_modules/
 .vite/
 .superpowers/
+
+# ---------------------------------------------------------------------------
+# Secrets. Never commit these, in any folder. Keep real values in 1Password
+# (or your shell), and commit only the *.example files with names, no values.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore/
+keystores/
+id_rsa*
+id_ecdsa*
+id_ed25519*
+*-recovery-file.json
+recovery_file_*.dat
+.secrets/
+credentials.json
+service-account*.json
+
+# Foundry output (broadcast/ records deployer transactions per chain)
+broadcast/
+cache/
+out/
+
+# Local AI tool settings (personal permissions, may hold tokens)
+.claude/settings.local.json
+.cursor/mcp.json
+
+# Editor / OS
+.DS_Store
+*.log
