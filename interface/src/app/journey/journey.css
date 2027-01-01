@@ -1057,7 +1057,7 @@ html[data-theme="dark"] .journey .j-brand img {
 }
 .journey .j-setting > button {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) 52px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) 32px;
   align-items: center;
   gap: 14px;
   width: 100%;
@@ -1078,18 +1078,19 @@ html[data-theme="dark"] .journey .j-brand img {
 .journey .j-setting-now[data-changed="true"] {
   color: var(--blue);
 }
-.journey .j-setting-open {
+.journey .j-setting > button .j-edit {
   justify-self: end;
-  font-size: 14px;
-  color: var(--muted);
-  text-decoration: underline;
-  text-decoration-color: var(--line-2);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 4px;
 }
-.journey .j-setting > button:hover .j-setting-open {
+.journey .j-setting > button:hover {
+  border-radius: 10px;
+  background: var(--wash);
+  box-shadow: 0 0 0 8px var(--wash);
+}
+.journey .j-setting > button:hover .j-edit,
+.journey .j-setting[data-open="true"] > button .j-edit {
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line-2);
   color: var(--ink);
-  text-decoration-color: currentColor;
 }
 .journey .j-setting .j-reveal-in {
   display: grid;
@@ -1590,6 +1591,44 @@ html[data-theme="dark"] .journey .j-brand img {
   margin-left: 8px;
 }
 
+/* Something that can be changed: a small pencil and no word. In a row marked j-editable the
+   pencil's press covers the whole row, and the row lights up under the pointer. */
+.journey .j-edit {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.journey .j-editable {
+  position: relative;
+}
+.journey .j-editable .j-edit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+}
+.journey .j-editable:has(.j-edit:not(:disabled):hover) {
+  border-radius: 10px;
+  background: var(--wash);
+  box-shadow: 0 0 0 8px var(--wash);
+}
+.journey .j-editable:has(.j-edit:not(:disabled):hover) .j-edit,
+.journey .j-edit:focus-visible {
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+}
+.journey .j-edit:disabled {
+  opacity: 0.4;
+}
+.journey .j-chosen .j-edit {
+  margin-left: 4px;
+}
+
 /* Built */
 .journey .j-recap li {
   display: grid;
@@ -1619,8 +1658,8 @@ html[data-theme="dark"] .journey .j-brand img {
   font-weight: 400;
   letter-spacing: 0;
 }
-.journey .j-recap .j-quiet {
-  padding: 2px 0;
+.journey .j-recap .j-edit {
+  margin-top: -4px;
 }
 .journey .j-late-save {
   display: grid;
@@ -1908,8 +1947,8 @@ html[data-theme="dark"] .journey .j-brand img {
   gap: 0 18px;
   overflow-wrap: anywhere;
 }
-.journey .j-stop-says .j-quiet {
-  padding: 4px 0;
+.journey .j-stop-says {
+  align-items: center;
 }
 .journey .j-stop-in {
   display: grid;
@@ -2256,6 +2295,7 @@ html[data-theme="dark"] .journey .j-brand img {
 }
 .journey .j-window h2 {
   margin-bottom: 10px;
+  padding-right: 36px;
   font-size: 22px;
   letter-spacing: -0.025em;
 }

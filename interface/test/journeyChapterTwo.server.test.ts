@@ -239,7 +239,8 @@ describe("the review", () => {
       REVIEW.final,
     ])
       expect(html).toContain(says);
-    expect(count(html, /aria-label="Change: /g)).toBe(3);
+    expect(count(html, /aria-label="Edit: /g)).toBe(3);
+    expect(html).not.toMatch(/>Change</);
   });
 
   test("the price is a placeholder, and the button says it", () => {
@@ -288,7 +289,7 @@ describe("the review", () => {
     ] as const) {
       const html = drawn("review", { ...read, taxNumber });
       expect(html).toContain(says);
-      expect(html).toContain(`aria-label="${TAX_NUMBER.change}: ${TAX_NUMBER.title}"`);
+      expect(html).toContain(`aria-label="${TAX_NUMBER.change(TAX_NUMBER.title)}"`);
       expect(html).not.toContain('type="password"');
       expect(lockOf({ ...read, taxNumber })).toBe(LOCKS.payMethod);
     }

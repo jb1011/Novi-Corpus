@@ -1,6 +1,7 @@
 import type { Screen } from "@/lib/journey/state";
 import { canOpen } from "@/lib/journey/steps";
 import { BUILT } from "@/lib/journey/words";
+import { Edit } from "./Edit";
 import { TickIcon } from "./icons";
 import type { JourneyActions } from "./useJourney";
 
@@ -18,7 +19,7 @@ export function Recap({ journey, lines }: { journey: JourneyActions; lines: read
   return (
     <ul className="j-recap">
       {lines.map(({ label, says, more = [], opens }) => (
-        <li key={label}>
+        <li key={label} className={canOpen(journey.state, opens) ? "j-editable" : undefined}>
           <span className="j-dot">
             <TickIcon size={14} />
           </span>
@@ -32,14 +33,7 @@ export function Recap({ journey, lines }: { journey: JourneyActions; lines: read
             ))}
           </span>
           {canOpen(journey.state, opens) && (
-            <button
-              type="button"
-              className="j-quiet"
-              aria-label={BUILT.change(label)}
-              onClick={() => journey.go(opens)}
-            >
-              {BUILT.changeShort}
-            </button>
+            <Edit label={BUILT.change(label)} onClick={() => journey.go(opens)} />
           )}
         </li>
       ))}

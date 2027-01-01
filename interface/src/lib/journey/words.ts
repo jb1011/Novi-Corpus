@@ -60,7 +60,7 @@ export const CARD = {
     may: "Not chosen yet",
     company: "No company yet",
   },
-  change: (line: string) => `Change: ${line}`,
+  change: (line: string) => `Edit: ${line}`,
   /** The lines of the table of what the agent may do. */
   acts: {
     provideServices: "Provide its services",
@@ -80,9 +80,9 @@ export const CARD = {
   allowed: "Allowed",
   unit: "In US dollars.",
   above: {
-    guardian_signature: "Above that, with your signature.",
-    not_allowed: "Nothing above that.",
-    some: "Marked: above that, with your signature. The others: nothing above.",
+    guardian_signature: "More with your signature.",
+    not_allowed: "Nothing more.",
+    some: "Marked: more with your signature. The others: nothing more.",
   } satisfies Record<Above | "some", string>,
   withSignature: "With your signature",
   dealsWith: "Deals with",
@@ -371,7 +371,7 @@ export const QUESTIONS: Record<Screen, Question> = {
         ? WAIT.refusedLine
         : way === "companyFirst"
           ? WAIT.waitLine
-          : `${WAIT.waitLine} Meanwhile, connect ${agentWord(agent)}.`,
+          : `${WAIT.waitLine} In the meantime, connect ${agentWord(agent)}.`,
   },
   filed: {
     title: ({ company }) => `${company} is filed.`,
@@ -466,10 +466,10 @@ export const MAY = {
   per30DaysLabel: "US dollars over thirty days",
   amount: "amount",
   /** One box under the limit: ticked, the agent may go above it with the founder's signature. */
-  withSignature: "Above that, allow it with your signature",
+  withSignature: "Allow more with your signature",
   aboveNote: {
-    guardian_signature: "Each act above the limit waits for you to sign it.",
-    not_allowed: "Unticked, it cannot go above the limit.",
+    guardian_signature: "Anything over the limit waits for you to sign it.",
+    not_allowed: "Unticked, it cannot go over the limit.",
   } satisfies Record<Above, string>,
   repeat: (count: number) =>
     count === 1 ? "Use the same limit for the other one" : `Use the same limit for the other ${count}`,
@@ -493,9 +493,9 @@ export const MAY = {
       transferProperty: "A transfer of property",
     } satisfies Record<ActKey | HeavyAct, string>,
     upTo: (one: string, amount: string) => `${one} up to ${amount}`,
-    over: (one: string, amount: string) => `${one} above ${amount}`,
+    over: (one: string, amount: string) => `${one} over ${amount}`,
     within: "What you turned on, up to its limit",
-    beyond: "Above that limit",
+    beyond: "Over its limit",
     other: "Anything else",
     counts: "Counts for the company",
     countsBeside: "Counts with your signature beside it",
@@ -512,7 +512,7 @@ export const MAY = {
     "These limits are declared: they are written on a record anyone can read. Nothing of Novi Corpus's stops the agent from going over them.",
   more: {
     title: "Limits and safeguards",
-    line: "Each one starts as shown. Change it only if you need to.",
+    line: "Each one starts as shown.",
     heavier: {
       title: "Riskier acts",
       note: "Employ, borrow, guarantee a debt, transfer property",
@@ -522,8 +522,6 @@ export const MAY = {
     ends: { title: "End date", note: "When these permissions stop by themselves" },
     noEnd: "No end date",
     noDay: "Give the day",
-    change: "Change",
-    close: "Close",
   },
   modes: {
     not_allowed: "Not allowed",
@@ -612,11 +610,11 @@ export const COMPANY = {
   startWithAgent: "Start with my agent instead",
   prefer: (name: string) => `Prefer ${name || "this one"}`,
   purposeLabel: "What the company does",
-  purposeFrom: (agent: string) => `Taken from what ${agentWord(agent)} does. Change it if you like.`,
+  purposeFrom: (agent: string) => `Taken from what ${agentWord(agent)} does.`,
   purposeCount: (count: number, of: number) => `${count} of ${of}`,
   industry: "Its industry",
   industryNear: "Close to your line",
-  industryChange: "Change the industry",
+  industryChange: "Edit: Its industry",
   industrySample: "A sample of the filing service's list, which has more than 800.",
 } as const;
 
@@ -767,8 +765,7 @@ export const BUILT = {
   mayUpTo: (amount: string) => `, up to ${amount} US dollars per act`,
   mayOwn: ", each with its own limit",
   backups: (second: string, third: string) => `Then ${second}, then ${third}`,
-  change: (line: string) => `Change: ${line}`,
-  changeShort: "Change",
+  change: (line: string) => `Edit: ${line}`,
   next: "What comes next",
   steps: [
     { lead: "Confirm it is you", text: "Four checks, about five minutes." },
@@ -882,7 +879,7 @@ export const REACH = {
   wrong: "This is not the code we sent, or it is too old. Type it again, or ask for a new one.",
   newCode: "Send a new code",
   newCodeSent: "A new code is on its way.",
-  change: "Change",
+  change: (line: string) => `Edit: ${line}`,
   address: {
     title: "Your address",
     note: "It goes on the filing.",
@@ -893,7 +890,7 @@ export const REACH = {
     area: "Province or region, if there is one",
     postalCode: "Postal code",
     place: "Country",
-    placeChange: "Change the country",
+    placeChange: "Edit: Country",
     search: "Start typing your address",
     searchHint: "Street and number",
     searching: "Looking",
@@ -907,7 +904,7 @@ export const REACH = {
   confirming: "One moment",
   passed: "It is you. All four passed.",
   passedNote: "Done once. A second company or agent will not ask again.",
-  again: "Change how we reach you",
+  again: "Use another email or phone",
 } as const;
 
 export const KIT = {
@@ -1018,7 +1015,7 @@ export const TAX_NUMBER = {
   without: "That is fine. You sign one form while Wyoming files, and the tax number takes longer.",
   given: "Given. We do not show it again.",
   declined: "Not given. You sign one form while Wyoming files.",
-  change: "Change",
+  change: (line: string) => `Edit: ${line}`,
   sending: "Sending the number",
 } as const;
 
@@ -1078,7 +1075,7 @@ export const RECEIPT = {
       lead: "We create your account",
       text: "With your recovery kit named in it. There is nothing to approve.",
     },
-    { lead: "Wyoming files your company", text: "It takes a few days. Wyoming controls this part." },
+    { lead: "Wyoming files your company", text: "It takes a few days, and it is up to Wyoming." },
     { lead: `${agentWordFirst(agent)} connects`, text: "You can do this while Wyoming files." },
     { lead: "You give the last approval", text: "Then the legal body is live." },
   ],
@@ -1088,7 +1085,7 @@ export const RECEIPT = {
       lead: "We create your account",
       text: "With your recovery kit named in it. There is nothing to approve.",
     },
-    { lead: "Wyoming files your company", text: "It takes a few days. Wyoming controls this part." },
+    { lead: "Wyoming files your company", text: "It takes a few days, and it is up to Wyoming." },
     { lead: "You add its agent", text: "Whenever you are ready. A company with no agent does nothing yet." },
   ],
   /** For a company the founder already has. */
@@ -1113,7 +1110,7 @@ const the = (stage: SignedStage | "creating", agent: string): string =>
 export const WAIT = {
   filing: "The filing",
   /** The line under the title while Wyoming files and nothing is left for the founder. */
-  waitLine: "Wyoming controls this part. Nothing will move here for a few days, and that is normal.",
+  waitLine: "This part is up to Wyoming. It takes a few days.",
   stages: {
     paid: { title: "Paid", note: "" },
     inProgress: { title: "Filing in progress", note: "With the State of Wyoming" },
@@ -1129,7 +1126,7 @@ export const WAIT = {
     `Wyoming refused your ${at === 1 ? "first choice" : "first two choices"}, so your ${NTH[at]} is the company's name.`,
   /** For a company whose agent comes later. */
   aloneLine: "Wyoming has filed it.",
-  email: "Every change here sends you an email, with one button to what is yours to do.",
+  email: "We'll email you at each step, and whenever we need something from you.",
   /** Once Wyoming has filed, the line under the title says what is left. */
   filedLine: (agent: string) => `Wyoming has filed it. Connect ${agentWord(agent)} to go on.`,
   readyLine: (agent: string) =>
@@ -1184,7 +1181,7 @@ export const WAIT = {
   broughtNote:
     "Another wallet owns that identity, and its wallet is on it already. You have nothing to approve here: the other wallet signs with you at the end.",
   owner: "Owned by",
-  away: "You can close this page. We email you when Wyoming has filed.",
+  away: "You can close this page. We'll email you when Wyoming has filed.",
   byHand: "Do it by hand",
   byHandBack: "Let the agent do it",
   hand: {
@@ -1306,7 +1303,7 @@ export const LOCKS = {
     perAct: "Give the amount per act, in whole US dollars.",
     per30Days: "Give the amount over thirty days, in whole US dollars.",
     per30DaysBelowPerAct: "The thirty-day amount must be at least the amount per act.",
-    above: "Say whether it may go above the amount with your signature.",
+    above: "Say whether it may do more with your signature.",
     tooMuch: "The most a limit can say is 1,000,000,000.",
     counterparties: "Choose who it may deal with.",
     ends: "Choose whether there is an end date.",
@@ -1510,5 +1507,5 @@ export const PREVIEW = {
   stripeDocumentDone: "Sample: finish the check",
   stripeCard: "There, you give your card to Stripe. This sample asks for no card.",
   stripeCardDone: "Sample: pay by card",
-  stripeClose: "Close this page",
+  stripeClose: "Close",
 } as const;

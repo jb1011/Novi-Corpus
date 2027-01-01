@@ -17,6 +17,7 @@ import {
 } from "@/lib/legalBody/grantForm";
 import { LineProblem } from "../LineProblem";
 import { Amount, Reveal, Segments } from "../fields";
+import { EditIcon } from "../icons";
 
 /** The limits and safeguards that start with a value: each says plainly what it is now, and opens
  *  to be changed. */
@@ -181,8 +182,8 @@ function Setting({
         <span key={now} className="j-setting-now j-word" data-changed={changed}>
           {now}
         </span>
-        <span className="j-setting-open" aria-hidden="true">
-          {held ? "" : open ? MAY.more.close : MAY.more.change}
+        <span className="j-edit" aria-hidden="true">
+          <EditIcon />
         </span>
       </button>
       <div id={id}>

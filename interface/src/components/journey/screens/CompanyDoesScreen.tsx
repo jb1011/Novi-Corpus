@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { PURPOSE_MAX, industriesNear, purposeProblem } from "@/lib/journey/company";
 import { COMPANY } from "@/lib/journey/words";
 import { Directory } from "../Directory";
+import { Edit } from "../Edit";
 import { WriteLine, useFocusNext } from "../fields";
 import { TickIcon } from "../icons";
 import { Question } from "../Question";
@@ -87,22 +88,19 @@ function Industry({
     return (
       <section className="j-industry" aria-label={COMPANY.industry}>
         <h2>{COMPANY.industry}</h2>
-        <p className="j-chosen j-appear">
+        <p className="j-chosen j-editable j-appear">
           <span className="j-dot">
             <TickIcon size={14} />
           </span>
           <strong>{chosen}</strong>
-          <button
+          <Edit
             ref={change}
-            type="button"
-            className="j-quiet"
+            label={COMPANY.industryChange}
             onClick={() => {
               setChanging(true);
               focusSearch();
             }}
-          >
-            {COMPANY.industryChange}
-          </button>
+          />
         </p>
       </section>
     );

@@ -22,6 +22,7 @@ import type { JourneyServer } from "@/lib/journey/server";
 import { placeInWords } from "@/lib/legalBody/residence";
 import { AddressSearch } from "../AddressSearch";
 import { BigStamp, Facts, PlacePicker } from "../checks";
+import { Edit } from "../Edit";
 import { useFocusNext } from "../fields";
 import { TickIcon } from "../icons";
 import { Question, type Act } from "../Question";
@@ -176,13 +177,11 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
               <div>
                 <h2>{REACH_TITLE[stop]}</h2>
                 {kind === "done" && (
-                  <p className="j-stop-says">
+                  <p className="j-stop-says j-editable">
                     <span>{summary(contact, stop)}</span>
-                    <button
-                      type="button"
-                      className="j-quiet"
+                    <Edit
                       disabled={busy !== null}
-                      aria-label={`${REACH.change}: ${REACH_TITLE[stop]}`}
+                      label={REACH.change(REACH_TITLE[stop])}
                       onClick={() => {
                         if (isCodeWay(stop))
                           setContact({
@@ -191,9 +190,7 @@ function ContactForm({ journey, onKept }: { journey: JourneyActions; onKept: () 
                           });
                         open(stop);
                       }}
-                    >
-                      {REACH.change}
-                    </button>
+                    />
                   </p>
                 )}
                 {kind === "open" && (
@@ -428,19 +425,16 @@ function AddressStop({
           onChoose={onPlace}
         />
       ) : (
-        <p className="j-chosen">
+        <p className="j-chosen j-editable">
           <strong>{placeInWords(address.place.country, address.place.region)}</strong>
-          <button
-            type="button"
-            className="j-quiet"
+          <Edit
+            label={A.placeChange}
             onClick={() => {
               // An address found in one country is not one in another.
               if (way === "found") search();
               onOpenPlace();
             }}
-          >
-            {A.placeChange}
-          </button>
+          />
         </p>
       )}
       {way === "search" && address.place !== null && (

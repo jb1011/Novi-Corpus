@@ -76,6 +76,15 @@ export function PenIcon({ size = 18 }: { size?: number }) {
   );
 }
 
+/** A pencil: this answer can be changed. Unlike the pen, it has no line to sign on. */
+export function EditIcon({ size = 15 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M4.5 19.5l1-4.2L15.6 5.2a1.9 1.9 0 0 1 2.7 0l.5.5a1.9 1.9 0 0 1 0 2.7L8.7 18.5zM13.6 7.2l3.2 3.2" />
+    </Icon>
+  );
+}
+
 /** A page anyone can read. */
 export function RecordIcon({ size = 18 }: { size?: number }) {
   return (

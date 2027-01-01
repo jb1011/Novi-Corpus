@@ -106,12 +106,12 @@ describe("what the agent may do", () => {
     ]);
     expect(lines(drawn("may", { permissions }))).toEqual([
       ["counts", "An invoice up to 5,000", signs.counts],
-      ["beside", "An invoice above 5,000", signs.countsBeside],
+      ["beside", "An invoice over 5,000", signs.countsBeside],
       ["not", "A loan", signs.notOn],
     ]);
     const issueInvoice = { ...acts.issueInvoice, above: "not_allowed" as const };
     const closed = drawn("may", { permissions: { ...permissions, acts: { ...acts, issueInvoice } } });
-    expect(lines(closed)[1]).toEqual(["not", "An invoice above 5,000", signs.countsNot]);
+    expect(lines(closed)[1]).toEqual(["not", "An invoice over 5,000", signs.countsNot]);
   });
 
   test("says the three things that never change", () => {
@@ -212,7 +212,11 @@ describe("the company", () => {
 describe("the end of the chapter", () => {
   test("shows the four things made, each with a way to change it", () => {
     const html = drawn("built");
-    expect(count(html, new RegExp(`>${BUILT.changeShort}</button>`, "g"))).toBe(4);
+    // Each is a row with a pencil, and no word "Change" anywhere.
+    expect(count(html, /class="j-edit" aria-label="Edit: /g)).toBe(4);
+    for (const label of Object.values(BUILT.lines))
+      expect(html).toContain(`aria-label="${BUILT.change(label)}"`);
+    expect(html).not.toMatch(/>Change</);
     expect(html).toContain("5 things allowed, each with its own limit");
     expect(html).toContain("Then Atlas Shipping Desk DAO LLC, then Northline Freight DAO LLC");
     expect(html).not.toContain(SAVE.invitation);
